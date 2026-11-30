@@ -76,7 +76,7 @@ struct StoryPatternView: View {
                 Spacer(minLength: 0)
                 Text("\(position(controller.currentBeat)) / \(bars(controller.timeline.totalBeats)) bars")
                     .monospacedDigit()
-                Button("Reload JSON", systemImage: "arrow.clockwise") { controller.reload() }
+                Button("Reload KDL", systemImage: "arrow.clockwise") { controller.reload() }
                     .help(StoryStore.defaultURL.path)
             }
             HStack {

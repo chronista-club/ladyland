@@ -30,7 +30,7 @@ package enum StoryCLI {
             if command == "eval" {
                 return try json(store.document.resolve(atStoryBeat: options.double("beat", in: 0...Double.greatestFiniteMagnitude)))
             }
-            return try json(store.document)
+            return store.document.encodeKDL()
         case "story-clear":
             return try store.update {
                 $0.steps.removeAll()

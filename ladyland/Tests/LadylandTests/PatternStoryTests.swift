@@ -9,8 +9,9 @@ struct PatternStoryTests {
         var story = StoryDocument.starter
         story.patterns.append(Pattern(id: "audio", name: "Take", trackIndex: 63, lengthBeats: 128,
             kind: .rawAudio(clip: RawAudioClip(filePath: "/take.wav", durationSeconds: 64, peaks: [0.4]))))
-        let restored = try JSONDecoder().decode(StoryDocument.self, from: JSONEncoder().encode(story))
+        let restored = try StoryDocument.decodeKDL(story.encodeKDL())
         #expect(restored == story)
+        #expect(StoryStore.defaultURL.lastPathComponent == "story.kdl")
         #expect(story.patterns.contains { if case .midi = $0.kind { true } else { false } })
         #expect(story.patterns.contains { if case .parametric = $0.kind { true } else { false } })
     }
@@ -147,7 +148,7 @@ struct PatternStoryTests {
     @MainActor @Test func playbackCrossesShortNotesAndRearticulatesRepeatedSteps() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = StoryStore(url: directory.appendingPathComponent("story.json"))
+        let store = StoryStore(url: directory.appendingPathComponent("story.kdl"))
         let pattern = Pattern(name: "Short", trackIndex: 0, lengthBeats: 1, kind: .midi(notes: [
             .init(beat: 0, durationBeats: 0.125, note: 60, velocity: 80),
             .init(beat: 0.875, durationBeats: 0.125, note: 60, velocity: 90)
@@ -171,7 +172,7 @@ struct PatternStoryTests {
     @MainActor @Test func controllerAutomaticallyReloadsValidExternalEdits() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("story.json")
+        let url = directory.appendingPathComponent("story.kdl")
         let controller = PatternStoryController(store: StoryStore(url: url))
         controller.beginMonitoring()
         _ = try StoryCLI.run(arguments: ["story-clear"], storeURL: url)
@@ -185,7 +186,7 @@ struct PatternStoryTests {
     @Test func concurrentCLIAddsPreserveBothEdits() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("story.json")
+        let url = directory.appendingPathComponent("story.kdl")
         let ids = try await withThrowingTaskGroup(of: String.self, returning: Set<String>.self) { group in
             for track in 1...8 {
                 group.addTask {
@@ -206,10 +207,10 @@ struct PatternStoryTests {
     @Test func cliCommandsAndExternalReload() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("story.json")
+        let url = dir.appendingPathComponent("story.kdl")
         let store = StoryStore(url: url)
         func run(_ args: String...) throws -> String { try StoryCLI.run(arguments: args, storeURL: url) }
-        #expect(try JSONDecoder().decode(StoryDocument.self, from: Data(run("list").utf8)) == .starter)
+        #expect(try StoryDocument.decodeKDL(run("list")) == .starter)
         _ = try run("story-clear")
         let midi = try run("add-midi", "--track", "64", "--notes", "0:4:60:100")
         let param = try run("add-parametric", "--track", "64", "--knob", "8", "--wave", "sawUp",
