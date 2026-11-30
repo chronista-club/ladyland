@@ -12,7 +12,7 @@
 
 ## CLI
 
-Ladyland の実行ファイルへの `story` 引数、または Swift パッケージの RigBench から同じ `~/Library/Application Support/ladyland/story.json` を扱える。書き換えると開いている Story Pane に反映される。読み込み状況を確かめたいときは **Reload JSON** を押す。
+Ladyland の実行ファイルへの `story` 引数、または Swift パッケージの RigBench から同じ `~/Library/Application Support/ladyland/story.kdl` を扱える。書き換えると開いている Story Pane に反映される。読み込み状況を確かめたいときは **Reload KDL** を押す。
 
 ```sh
 cd ladyland

@@ -4,7 +4,7 @@ import Foundation
 
 package final class StoryStore {
     package static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ladyland/story.json")
+        .appendingPathComponent("Library/Application Support/ladyland/story.kdl")
 
     package let url: URL
     package private(set) var document = StoryDocument.starter
@@ -40,7 +40,7 @@ package final class StoryStore {
         var next = try decode(currentData)
         let result = try change(&next)
         try next.validate()
-        let encoded = try Self.encoder().encode(next)
+        let encoded = Data(next.encodeKDL().utf8)
         if encoded != currentData { try encoded.write(to: url, options: .atomic) }
         document = next
         data = encoded
@@ -60,7 +60,10 @@ package final class StoryStore {
 
     private func decode(_ bytes: Data?) throws -> StoryDocument {
         guard let bytes else { return .starter }
-        let decoded = try JSONDecoder().decode(StoryDocument.self, from: bytes)
+        guard let text = String(data: bytes, encoding: .utf8) else {
+            throw StoryCLI.Error("story.kdl is not valid UTF-8.")
+        }
+        let decoded = try StoryDocument.decodeKDL(text)
         try decoded.validate()
         return decoded
     }
@@ -69,6 +72,203 @@ package final class StoryStore {
 }
 
 extension StoryDocument {
+    package func encodeKDL() -> String {
+        var lines: [String] = []
+        for pattern in patterns {
+            let head = "pattern \(Self.kdlQuote(pattern.id)) name=\(Self.kdlQuote(pattern.name)) track=\(pattern.trackIndex + 1) beats=\(Self.kdlNumber(pattern.lengthBeats)) {"
+            lines.append(head)
+            switch pattern.kind {
+            case let .midi(notes):
+                if notes.isEmpty {
+                    lines.append("    midi")
+                } else {
+                    lines.append("    midi {")
+                    for n in notes {
+                        lines.append("        note beat=\(Self.kdlNumber(n.beat)) duration=\(Self.kdlNumber(n.durationBeats)) note=\(n.note) velocity=\(n.velocity)")
+                    }
+                    lines.append("    }")
+                }
+            case let .parametric(rule, points):
+                let ruleProps = "knob=\(rule.knob + 1) waveform=\(Self.kdlQuote(rule.waveform.rawValue)) cycles=\(Self.kdlNumber(rule.cyclesPerPattern)) min=\(Self.kdlNumber(rule.minValue)) max=\(Self.kdlNumber(rule.maxValue)) phase=\(Self.kdlNumber(rule.phase)) skew=\(Self.kdlNumber(rule.skew)) steps=\(rule.steps)"
+                if points.isEmpty {
+                    lines.append("    parametric \(ruleProps)")
+                } else {
+                    lines.append("    parametric \(ruleProps) {")
+                    for p in points {
+                        lines.append("        point beat=\(Self.kdlNumber(p.beat)) value=\(Self.kdlNumber(p.value))")
+                    }
+                    lines.append("    }")
+                }
+            case let .rawAudio(clip):
+                var props = "duration=\(Self.kdlNumber(clip.durationSeconds))"
+                if let path = clip.filePath {
+                    props = "path=\(Self.kdlQuote(path)) " + props
+                }
+                if clip.peaks.isEmpty {
+                    lines.append("    raw-audio \(props)")
+                } else {
+                    lines.append("    raw-audio \(props) {")
+                    for peak in clip.peaks {
+                        lines.append("        peak \(Self.kdlNumber(peak))")
+                    }
+                    lines.append("    }")
+                }
+            }
+            lines.append("}")
+        }
+        lines.append("story {")
+        for step in steps {
+            lines.append("    step \(Self.kdlQuote(step.id)) pattern=\(Self.kdlQuote(step.patternID))")
+        }
+        for region in overrides {
+            lines.append("    override \(Self.kdlQuote(region.id)) start-beat=\(Self.kdlNumber(region.startBeat)) beats=\(Self.kdlNumber(region.lengthBeats)) pattern=\(Self.kdlQuote(region.overridePatternID)) mode=\(Self.kdlQuote(region.mode.rawValue))")
+        }
+        lines.append("}")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    package static func decodeKDL(_ text: String) throws -> StoryDocument {
+        let nodes = try KDLNode.parseDocument(text)
+        var patterns: [Pattern] = []
+        var steps: [StoryStep] = []
+        var overrides: [StoryOverride] = []
+        var sawStory = false
+
+        for node in nodes {
+            switch node.name {
+            case "pattern":
+                guard let id = node.args.first,
+                      let name = node.props["name"],
+                      let track1 = node.props["track"].flatMap(Int.init),
+                      let beats = node.props["beats"].flatMap(Double.init),
+                      node.children.count == 1,
+                      let kindNode = node.children.first else {
+                    throw StoryCLI.Error("Invalid pattern node in story.kdl.")
+                }
+                let kind: PatternKind
+                switch kindNode.name {
+                case "midi":
+                    var notes: [MIDINoteEvent] = []
+                    for child in kindNode.children {
+                        guard child.name == "note",
+                              let beat = child.props["beat"].flatMap(Double.init),
+                              let duration = child.props["duration"].flatMap(Double.init),
+                              let note = child.props["note"].flatMap(UInt8.init),
+                              let velocity = child.props["velocity"].flatMap(UInt8.init) else {
+                            throw StoryCLI.Error("Invalid midi note node in pattern \(id).")
+                        }
+                        notes.append(MIDINoteEvent(beat: beat, durationBeats: duration, note: note, velocity: velocity))
+                    }
+                    kind = .midi(notes: notes)
+                case "parametric":
+                    guard let knob1 = kindNode.props["knob"].flatMap(Int.init),
+                          let waveRaw = kindNode.props["waveform"],
+                          let waveform = ParametricWaveform(rawValue: waveRaw),
+                          let cycles = kindNode.props["cycles"].flatMap(Double.init),
+                          let minValue = kindNode.props["min"].flatMap(Float.init),
+                          let maxValue = kindNode.props["max"].flatMap(Float.init),
+                          let phase = kindNode.props["phase"].flatMap(Double.init),
+                          let skew = kindNode.props["skew"].flatMap(Double.init),
+                          let stepsCount = kindNode.props["steps"].flatMap(Int.init) else {
+                        throw StoryCLI.Error("Invalid parametric rule in pattern \(id).")
+                    }
+                    var points: [ParametricPoint] = []
+                    for child in kindNode.children {
+                        guard child.name == "point",
+                              let beat = child.props["beat"].flatMap(Double.init),
+                              let value = child.props["value"].flatMap(Float.init) else {
+                            throw StoryCLI.Error("Invalid parametric point in pattern \(id).")
+                        }
+                        points.append(ParametricPoint(beat: beat, value: value))
+                    }
+                    let rule = ParametricRule(
+                        knob: knob1 - 1, waveform: waveform, cyclesPerPattern: cycles,
+                        minValue: minValue, maxValue: maxValue, phase: phase, skew: skew, steps: stepsCount)
+                    kind = .parametric(rule: rule, points: points)
+                case "raw-audio":
+                    guard let duration = kindNode.props["duration"].flatMap(Double.init) else {
+                        throw StoryCLI.Error("Invalid raw-audio node in pattern \(id).")
+                    }
+                    let path = kindNode.props["path"]
+                    var peaks: [Float] = []
+                    for child in kindNode.children {
+                        guard child.name == "peak",
+                              let value = child.args.first.flatMap(Float.init) else {
+                            throw StoryCLI.Error("Invalid audio peak in pattern \(id).")
+                        }
+                        peaks.append(value)
+                    }
+                    kind = .rawAudio(clip: RawAudioClip(filePath: path, durationSeconds: duration, peaks: peaks))
+                default:
+                    throw StoryCLI.Error("Unknown pattern kind \(kindNode.name) in pattern \(id).")
+                }
+                patterns.append(Pattern(id: id, name: name, trackIndex: track1 - 1, lengthBeats: beats, kind: kind))
+            case "story":
+                sawStory = true
+                for child in node.children {
+                    switch child.name {
+                    case "step":
+                        guard let id = child.args.first,
+                              let patternID = child.props["pattern"] else {
+                            throw StoryCLI.Error("Invalid story step node in story.kdl.")
+                        }
+                        steps.append(StoryStep(id: id, patternID: patternID))
+                    case "override":
+                        guard let id = child.args.first,
+                              let startBeat = child.props["start-beat"].flatMap(Double.init),
+                              let lengthBeats = child.props["beats"].flatMap(Double.init),
+                              let patternID = child.props["pattern"],
+                              let modeRaw = child.props["mode"],
+                              let mode = OverrideMode(rawValue: modeRaw) else {
+                            throw StoryCLI.Error("Invalid story override node in story.kdl.")
+                        }
+                        overrides.append(StoryOverride(
+                            id: id, startBeat: startBeat, lengthBeats: lengthBeats,
+                            overridePatternID: patternID, mode: mode))
+                    default:
+                        throw StoryCLI.Error("Unknown node \(child.name) inside story block.")
+                    }
+                }
+            default:
+                throw StoryCLI.Error("Unknown top-level node \(node.name) in story.kdl.")
+            }
+        }
+        guard sawStory || !patterns.isEmpty else {
+            throw StoryCLI.Error("story.kdl is empty.")
+        }
+        let doc = StoryDocument(patterns: patterns, steps: steps, overrides: overrides)
+        try doc.validate()
+        return doc
+    }
+
+    private static func kdlQuote(_ string: String) -> String {
+        var out = "\""
+        for char in string {
+            switch char {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default: out.append(char)
+            }
+        }
+        out += "\""
+        return out
+    }
+
+    private static func kdlNumber(_ value: Double) -> String {
+        value.truncatingRemainder(dividingBy: 1) == 0 && abs(value) < Double(Int64.max)
+            ? String(Int64(value))
+            : String(value)
+    }
+
+    private static func kdlNumber(_ value: Float) -> String {
+        value.truncatingRemainder(dividingBy: 1) == 0 && abs(value) < Float(Int32.max)
+            ? String(Int32(value))
+            : String(value)
+    }
+
     fileprivate func validate() throws {
         guard Set(patterns.map(\.id)).count == patterns.count,
               Set(steps.map(\.id)).count == steps.count,
@@ -113,6 +313,131 @@ extension StoryDocument {
             lengths[$0.overridePatternID] != nil && $0.startBeat >= 0
                 && $0.lengthBeats > 0 && ($0.startBeat + $0.lengthBeats).isFinite
         }) else { throw StoryCLI.Error("Invalid Story length, override range or pattern reference.") }
+    }
+}
+
+private struct KDLNode {
+    var name: String
+    var args: [String] = []
+    var props: [String: String] = [:]
+    var children: [KDLNode] = []
+
+    static func parseDocument(_ text: String) throws -> [KDLNode] {
+        var rootStack: [[KDLNode]] = [[]]
+        var pendingStack: [KDLNode] = []
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let tokens = try tokenize(String(rawLine))
+            guard !tokens.isEmpty else { continue }
+            if tokens == ["}"] {
+                guard let finished = pendingStack.popLast(), rootStack.count > 1 else {
+                    throw StoryCLI.Error("Unexpected closing brace in story.kdl.")
+                }
+                let children = rootStack.removeLast()
+                var node = finished
+                node.children = children
+                rootStack[rootStack.count - 1].append(node)
+                continue
+            }
+            var slice = tokens[...]
+            var opensBlock = false
+            if slice.last == "{" {
+                opensBlock = true
+                slice = slice.dropLast()
+            }
+            guard let name = slice.first, name != "{", name != "}" else {
+                throw StoryCLI.Error("Malformed node in story.kdl.")
+            }
+            var node = KDLNode(name: name)
+            for item in slice.dropFirst() {
+                if let eq = item.firstIndex(of: "="), eq != item.startIndex {
+                    let key = String(item[..<eq])
+                    let value = String(item[item.index(after: eq)...])
+                    node.props[key] = value
+                } else {
+                    node.args.append(item)
+                }
+            }
+            if opensBlock {
+                pendingStack.append(node)
+                rootStack.append([])
+            } else {
+                rootStack[rootStack.count - 1].append(node)
+            }
+        }
+        guard pendingStack.isEmpty, rootStack.count == 1 else {
+            throw StoryCLI.Error("Unclosed block in story.kdl.")
+        }
+        return rootStack[0]
+    }
+
+    private static func tokenize(_ line: String) throws -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var inQuotes = false
+        var iterator = line.makeIterator()
+        var previousSlash = false
+
+        while let ch = iterator.next() {
+            if inQuotes {
+                if ch == "\\" {
+                    guard let escaped = iterator.next() else {
+                        throw StoryCLI.Error("Unterminated escape in story.kdl.")
+                    }
+                    switch escaped {
+                    case "\\": current.append("\\")
+                    case "\"": current.append("\"")
+                    case "n": current.append("\n")
+                    case "r": current.append("\r")
+                    case "t": current.append("\t")
+                    default: current.append(escaped)
+                    }
+                } else if ch == "\"" {
+                    inQuotes = false
+                } else {
+                    current.append(ch)
+                }
+                continue
+            }
+            if previousSlash {
+                if ch == "/" {
+                    break
+                } else {
+                    current.append("/")
+                    previousSlash = false
+                }
+            }
+            if ch == "/" {
+                previousSlash = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes = true
+                continue
+            }
+            if ch.isWhitespace {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+                continue
+            }
+            if ch == "{" || ch == "}" {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+                tokens.append(String(ch))
+                continue
+            }
+            current.append(ch)
+        }
+        if previousSlash { current.append("/") }
+        guard !inQuotes else {
+            throw StoryCLI.Error("Unterminated string literal in story.kdl.")
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
     }
 }
 
