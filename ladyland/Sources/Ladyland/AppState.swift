@@ -53,6 +53,7 @@ final class AppState: ObservableObject {
     let keystage = KeystageService()
     /// Field への供給（design/07 クライアント① — fieldd が居なくても音は無関係）
     let fieldLink = FieldLink()
+    let floorBurst = FloorBurstLink()
     let lpd8Editor = Lpd8EditorModel()
     let debugLog = DebugLog()
     let debugWindow = DebugWindowController()
@@ -607,6 +608,7 @@ final class AppState: ObservableObject {
         bindMIDIUseSession()
         startCoreRuntime()
         startFieldProjection()
+        startFloorBurst()
         observeOutputDevices()
         bindMIDIRouter()
         startLedFeedback()
@@ -736,6 +738,36 @@ final class AppState: ObservableObject {
                     level: slot.level)
             }
         }
+    }
+
+    private func startFloorBurst() {
+        floorBurst.start(setTap: { [weak rack] in rack?.setFloorBurstTap($0) }) { [weak self] includeTracks in
+            guard let self else {
+                return .init(pulse: .init(bpm: nil, playing: false, storyBeat: nil),
+                             selectedTrack: 1, activeTracks: [])
+            }
+            let storyPlaying = storyController.isPlaying
+            let pulse = FloorBurstPulse(
+                bpm: rack.hostTempo.bpm ?? (storyPlaying ? (clockBPM ?? FloorBurstTimeline.defaultBPM) : nil),
+                playing: storyPlaying || (rack.hostTempo.running && rack.hostTempo.positionSeconds != nil),
+                storyBeat: storyPlaying ? storyController.currentBeat : nil)
+            let tracks: [FloorBurstEnergy.Track] = includeTracks
+                ? (rack.slots + [rack.drumSlot]).compactMap { slot in
+                    guard slot.audioUnit != nil, slot.effectiveGain > 0 else { return nil }
+                    return .init(
+                        track: slot.index + 1, name: slot.trackName ?? "T\(slot.index + 1)",
+                        level: Double(max(0, min(1, slot.level))),
+                        color: slot.rotoColor.map { index in
+                            String(format: "#%06X", Roto.Color.palette[Int(index) % Roto.Color.palette.count])
+                        })
+                }
+                : []
+            return .init(pulse: pulse, selectedTrack: rack.selected + 1, activeTracks: tracks)
+        }
+    }
+
+    func sendFloorBurstCue(_ kind: String, label: String? = nil) {
+        floorBurst.sendCue(kind, label: label)
     }
 
     private func observeOutputDevices() {
@@ -1432,6 +1464,7 @@ final class AppState: ObservableObject {
         case .play:
             rack.hostTempo.declareDownbeat()
             storyController.start()
+            floorBurst.declareDownbeat()
             NSLog("transport: PLAY — 小節の頭を宣言")
         case .stop:
             rack.hostTempo.resetBeat()
