@@ -505,6 +505,9 @@ final class InstrumentRack: ObservableObject {
     /// ステージで起きたことを後から読めることが、この仕組みの目的だった
     private var samplerEventTimer: Timer?
 
+    private var floorBurstTap: FloorBurstLink.Tap?
+    private var floorBurstTapInstalled = false
+
     let masterLimiter: AVAudioUnitEffect = {
         var desc = AudioComponentDescription()
         desc.componentType = kAudioUnitType_Effect
@@ -610,6 +613,7 @@ final class InstrumentRack: ObservableObject {
         // その値で繋いでいたので**明示フォーマット自体が 44.1kHz だった**。
         // 掛かった後にもう一度読んで、食い違っていれば繋ぎ直す
         realignMixerChain()
+        installFloorBurstTapIfReady()
         logMixerFormat(at: "起動")
     }
 
@@ -627,6 +631,7 @@ final class InstrumentRack: ObservableObject {
         let current = engine.mainMixerNode.outputFormat(forBus: 0)
         guard current.sampleRate != target.sampleRate else { return }  // 既に合っている
 
+        defer { installFloorBurstTapIfReady() }
         NSLog(
             "mixer: 合流点が %.0f Hz のまま — %.0f Hz へ揃え直す",
             current.sampleRate, target.sampleRate)
@@ -643,8 +648,30 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
+    func setFloorBurstTap(_ handler: FloorBurstLink.Tap?) {
+        removeFloorBurstTap()
+        floorBurstTap = handler
+        installFloorBurstTapIfReady()
+    }
+
+    private func removeFloorBurstTap() {
+        guard floorBurstTapInstalled else { return }
+        masterLimiter.removeTap(onBus: 0)
+        floorBurstTapInstalled = false
+    }
+
+    private func installFloorBurstTapIfReady() {
+        guard !floorBurstTapInstalled, let floorBurstTap, engine.isRunning else { return }
+        let format = masterLimiter.outputFormat(forBus: 0)
+        guard format.commonFormat == .pcmFormatFloat32,
+              format.sampleRate > 0, format.channelCount > 0 else { return }
+        masterLimiter.installTap(onBus: 0, bufferSize: 512, format: nil, block: floorBurstTap)
+        floorBurstTapInstalled = true
+    }
+
     /// `mainMixer → masterLimiter → outputNode` を繋ぐ（起動時と追従で同じ手順）
     private func connectMixerChain(format: AVAudioFormat?) {
+        removeFloorBurstTap()
         engine.connect(engine.mainMixerNode, to: masterLimiter, format: format)
         engine.connect(masterLimiter, to: engine.outputNode, format: format)
     }
@@ -725,6 +752,8 @@ final class InstrumentRack: ObservableObject {
         // 切替の瞬断でノートが残らないように先に消音する
         slots.forEach { $0.allNotesOff() }
         drumSlot.allNotesOff()
+        removeFloorBurstTap()
+        defer { installFloorBurstTapIfReady() }
         guard OutputDevice.select(id: device.id, engine: engine) else { return false }
         outputDeviceUID = uid
         followOutputRate()
@@ -860,6 +889,7 @@ final class InstrumentRack: ObservableObject {
                 BusFollow(unit: unit, instrument: instrument, previous: previous))
         }
         guard !targets.isEmpty else { return }
+        defer { installFloorBurstTapIfReady() }
 
         // ⚠️ **エンジンを止めてからやる**（2026-08-06、fail-open の穴を塞ぐ）。
         //

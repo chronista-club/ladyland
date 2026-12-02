@@ -436,6 +436,9 @@ struct ContentView: View {
             // ⌘⏎=draft 昇格 ←→=順送り ↑↓=音量 番号ドラッグ=並び替え Esc=全消音）
             HStack {
                 rotoStatusFooter
+                FloorBurstFooter(link: appState.floorBurst) { kind, label in
+                    appState.sendFloorBurstCue(kind, label: label)
+                }
                 Spacer()
 
                 // PC キーボード演奏モード中の常駐表示（Tab で切替。
@@ -1221,5 +1224,42 @@ struct LevelBar: View {
         }
         .frame(width: 4, height: height)
         .animation(.linear(duration: 0.05), value: level)
+    }
+}
+
+private struct FloorBurstFooter: View {
+    @Environment(\.creoTheme) private var theme
+    @ObservedObject var link: FloorBurstLink
+    let sendCue: (String, String) -> Void
+    @State private var showing = false
+
+    private var status: String {
+        if link.connected { return "● FloorBurst: LIVE" }
+        return link.enabled ? "FloorBurst: 待機" : "FloorBurst: OFF"
+    }
+
+    var body: some View {
+        Button(status) { showing.toggle() }
+            .buttonStyle(.plain)
+            .font(LadylandFont.caption)
+            .foregroundColor(link.connected ? theme.semanticSuccessText : theme.textTertiary)
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                    Toggle("FloorBurst 送出", isOn: Binding(
+                        get: { link.enabled }, set: { link.setEnabled($0) }))
+                        .disabled(!link.canEnable)
+                    Divider()
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                        ForEach(["Drop", "Break", "Blackout", "Downbeat"], id: \.self) { label in
+                            Button("Cue: \(label)") {
+                                sendCue(label.lowercased(), label)
+                                showing = false
+                            }
+                        }
+                    }
+                    .disabled(!link.connected)
+                }
+                .padding(CreoUITokens.spacingM)
+            }
     }
 }
