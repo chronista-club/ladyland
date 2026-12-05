@@ -313,4 +313,14 @@ mod tests {
         let first = tokio::time::timeout(Duration::from_millis(1500), rx.recv()).await;
         assert!(first.is_ok(), "1 秒ハートビートが来ない");
     }
+
+    /// club-unison 2.3+ の厳格 KDL schema 検査を schemas/field.kdl が通過すること
+    #[tokio::test]
+    async fn field_kdl_schemaがdiscovery検査を通る() {
+        let server = ProtocolServer::with_identity("field", "0.1.0", "ladyland.field");
+        server
+            .enable_discovery(FIELD_KDL)
+            .await
+            .expect("schemas/field.kdl must pass club-unison 2.5 schema validation");
+    }
 }

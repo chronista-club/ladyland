@@ -1,13 +1,13 @@
 {
-  "originHash" : "37028c0f4b71a7e409eea1679009fb47e9c436fb83b4a91316dc578b22337d80",
+  "originHash" : "555d12e346261a60da39600b2c98b6bbc9e94f492ca4acaf98b924b5a5e921a1",
   "pins" : [
     {
       "identity" : "club-unison",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/chronista-club/club-unison.git",
       "state" : {
-        "revision" : "b9a2d20c29c8bfa50420b2be2a9c1f0b0f67738a",
-        "version" : "2.4.1"
+        "revision" : "8948105270c13bd8c824f17a15c5e96ca48b022d",
+        "version" : "2.5.0"
       }
     },
     {
