@@ -329,19 +329,72 @@ struct ContentView: View {
 
     private var workspaceTabs: some View {
         let selected = appState.windowPlacement.workspaceTab
-        return HStack(spacing: 2) {
-            ForEach(WorkspaceTab.allCases, id: \.self) { tab in
-                tabButton(tab.title, icon: tab.icon, selected: selected == tab) {
-                    appState.windowPlacement.workspaceTab = tab
+        let hud = WorkspaceHUD(
+            clockBPM: appState.clockBPM,
+            tempoSyncEnabled: appState.tempoSyncEnabled,
+            transport: appState.transportReadout,
+            latchEngaged: appState.latchEngaged,
+            latchSustaining: appState.latchSustaining
+        )
+        return HStack(spacing: CreoUITokens.spacingS) {
+            HStack(spacing: 2) {
+                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
+                    tabButton(tab.title, icon: tab.icon, selected: selected == tab) {
+                        appState.windowPlacement.workspaceTab = tab
+                    }
                 }
             }
             Spacer(minLength: 0)
+            workspaceStatusPills(hud)
             if let pane = selected.paneID {
                 panePopOutButton(pane)
             }
         }
         .padding(.horizontal, CreoUITokens.spacingM)
         .padding(.vertical, CreoUITokens.spacingXs)
+    }
+
+    @ViewBuilder
+    private func workspaceStatusPills(_ hud: WorkspaceHUD) -> some View {
+        if let bpmText = hud.bpmText {
+            Label(bpmText, systemImage: "metronome")
+                .font(LadylandFont.captionNumber)
+                .foregroundColor(hud.tempoSyncEnabled ? theme.textSecondary : theme.textTertiary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(theme.surfaceBgEmphasis))
+                .help(
+                    hud.tempoSyncEnabled
+                        ? "Keystage のテンポ。プラグインへ渡している"
+                        : "Keystage のテンポ。同期は切ってある（プラグインは自前の既定で動く）"
+                )
+        }
+        if let transportText = hud.transportText, let transport = hud.transport {
+            HStack(spacing: 4) {
+                Image(systemName: "play.fill")
+                Text(transportText)
+                if transport.recordArmed {
+                    Circle().fill(theme.semanticError).frame(width: 7, height: 7)
+                }
+            }
+            .font(LadylandFont.captionNumber)
+            .foregroundColor(theme.textSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(theme.surfaceBgEmphasis))
+            .help(
+                "PLAY からの位置（小節.拍）。経過 \(transport.elapsedText)"
+                    + (transport.recordArmed ? "。REC 待機中" : "")
+            )
+        }
+        if let latchText = hud.latchText {
+            Label(latchText, systemImage: "hand.raised.fill")
+                .font(LadylandFont.caption.bold())
+                .foregroundColor(theme.semanticWarningText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(theme.semanticWarningSubtle))
+        }
     }
 
     @ViewBuilder
@@ -385,33 +438,11 @@ struct ContentView: View {
         }
     }
 
-    /// ノブ、ワークスペース、64 Track レーンを上から並べる。
+    /// ワークスペース（タブ + 主役面）と 64 Track レーンを上下に並べる。
     @ViewBuilder
     private var mainColumn: some View {
-        // 三段構え（mako 裁定 2026-08-02）:
-        //   上  ノブストリップ — 手が触れているものが最上段
-        //   中  プラグイン表示（縦を最大に取る主役）
-        //   下  トラックを**横一列**。focus は常に定位置に居座る
-        // 操作ガイド + ユーティリティはウィンドウ下端の footer に常駐
         ZStack(alignment: .bottom) {
             VStack(spacing: CreoUITokens.spacingM) {
-                // ── 上: ノブストリップ ──────────────────────────────
-                KnobStripView(
-                    slot: appState.rack.selectedSlot,
-                    page: appState.activeKnobPage,
-                    controller: appState.faceKnobs,
-                    latchEngaged: appState.latchEngaged,
-                    latchSustaining: appState.latchSustaining,
-                    pedal: appState.pedalMode,
-                    clockBPM: appState.clockBPM,
-                    tempoSyncEnabled: appState.tempoSyncEnabled,
-                    transport: appState.transportReadout,
-                    // 席の明示色（パラメータ色 > 席色）を弧に映し、右クリックで
-                    // 付けられる（mako 要望 2026-08-16「アイコンに色をつける動線」）
-                    cellColor: { appState.rotoSeatCellColors()[$0] },
-                    setCellColor: { appState.setCellColor($0, to: $1) }
-                )
-
                 VStack(spacing: 0) {
                     workspaceTabs
                     Divider()
