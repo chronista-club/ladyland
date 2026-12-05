@@ -85,7 +85,6 @@ struct MIDIUseSettingsView: View {
                 }
             }
         }
-        .padding(.top, CreoUITokens.spacingM)
         .alert(language.text("Switch to Ladyland?", "Ladyland に切り替えますか？", "Zu Ladyland wechseln?"), isPresented: Binding(
             get: { takeover != nil }, set: { if !$0 { takeover = nil } }
         ), presenting: takeover) { device in

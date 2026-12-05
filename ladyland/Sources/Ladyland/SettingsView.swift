@@ -37,20 +37,26 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             MIDIUseSettingsView(session: appState.midiUse)
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.midiGear.title(in: language), systemImage: "pianokeys") }
             AudioOutputSettingsView()
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.audioOutput.title(in: language), systemImage: "speaker.wave.2") }
             Lpd8SettingsView()
                 .tabItem { Label(SettingsTab.lpd8.title(in: language), systemImage: "circle.grid.2x2") }
             // Keystage は R sidebar の面へ移した（2026-08-14 — ROTO と同じ道。
             // 冒頭の「同じものが 2 か所にあると分からなくなる」裁定に従いここから撤去）
             KeyScaleSettingsView()
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.keyScale.title(in: language), systemImage: "music.note") }
             AppearanceSettingsView()
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.appearance.title(in: language), systemImage: "paintpalette") }
             WindowSettingsView()
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.window.title(in: language), systemImage: "macwindow") }
             SnapshotSettingsView()
+                .padding(CreoUITokens.spacingL)
                 .tabItem { Label(SettingsTab.snapshots.title(in: language), systemImage: "square.and.arrow.up.on.square") }
         }
         .padding(CreoUITokens.spacingL)
@@ -126,8 +132,11 @@ struct AppearanceSettingsView: View {
                     Text(option.displayName).tag(option)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
+            .frame(maxWidth: 220)
+
+            Divider()
 
             Text(language.text("Color Theme", "色の系統", "Farbthema"))
                 .font(LadylandFont.deskHeading)
@@ -301,7 +310,7 @@ struct Lpd8SettingsView: View {
 
                 Lpd8EditorView(editor: appState.lpd8Editor)
             }
-            .padding(.bottom, CreoUITokens.spacingL)
+            .padding(CreoUITokens.spacingL)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
