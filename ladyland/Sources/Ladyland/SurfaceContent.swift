@@ -7,6 +7,7 @@ import CreoUI
 import SwiftUI
 
 struct SurfaceContent: View {
+    @Environment(\.appLanguage) private var language
     let pane: PaneID
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
@@ -41,11 +42,11 @@ struct SurfaceContent: View {
             // なので、「ROTO の割り当て」というものは存在しない。
             // 3 つ並ぶと誤解されるので、1 行で言い切っておく
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text(
-                    "ROTO **本体**の面（色・パレット・埋め方）。\n"
-                    + "SMART 面が映すのは**選択中の席の割り当て**"
-                    + "（Keystage タブで編集）。"
-                )
+                Text(language.text(
+                    "ROTO hardware: colors, palette and empty cells.\nSMART shows assignments for the selected Track. Edit them in the Keystage tab.",
+                    "ROTO 本体の面（色・パレット・埋め方）。\nSMART 面には選択中の席の割り当てが表示されます（Keystage タブで編集）。",
+                    "ROTO-Gerät: Farben, Palette und leere Zellen.\nSMART zeigt die Zuweisungen des ausgewählten Tracks. Bearbeitung im Keystage-Tab."
+                ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -67,18 +68,19 @@ struct SurfaceContent: View {
 
 /// 切り離し中のサイドバー側 — 文字は 1 行、操作は「戻す」だけ
 struct DetachedPaneStub: View {
+    @Environment(\.appLanguage) private var language
     let pane: PaneID
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            Text("別ウィンドウで表示中")
+            Text(language.text("Open in Separate Window", "別ウィンドウで表示中", "In eigenem Fenster geöffnet"))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
             HStack(spacing: CreoUITokens.spacingS) {
-                Button("前面へ") { appState.panes.open(pane, appState: appState) }
-                Button("ここに戻す") { appState.panes.close(pane) }
+                Button(language.text("Bring to Front", "前面へ", "In den Vordergrund")) { appState.panes.open(pane, appState: appState) }
+                Button(language.text("Dock Here", "ここに戻す", "Hier andocken")) { appState.panes.close(pane) }
             }
             .font(LadylandFont.deskCaption)
             Spacer()

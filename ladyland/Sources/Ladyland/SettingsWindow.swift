@@ -5,11 +5,13 @@
 //! （WindowGroup を増やすと @StateObject の AppState を再注入できないため）。
 
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class SettingsWindowController {
     private var window: NSWindow?
+    private var titleObservation: AnyCancellable?
 
     /// 設定ウィンドウが key かどうか（キーモニタのガード判定に使う）
     var isKeyWindow: Bool { window?.isKeyWindow ?? false }
@@ -24,7 +26,9 @@ final class SettingsWindowController {
             rootView: ThemedRoot { SettingsView().environmentObject(appState) }
         )
         let window = NSWindow(contentViewController: host)
-        window.title = "ladyland 設定"
+        titleObservation = LanguageStore.shared.bindTitle(of: window) {
+            $0.text("ladyland Settings", "ladyland 設定", "ladyland Einstellungen")
+        }
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
@@ -33,9 +37,10 @@ final class SettingsWindowController {
         // 閉じられたら管理から外す（次回は作り直す）
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.window = nil
+                self?.titleObservation = nil
             }
         }
     }

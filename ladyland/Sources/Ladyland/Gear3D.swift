@@ -148,6 +148,10 @@ enum VirtualComponent: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    func localizedTitle(in language: AppLanguage) -> String {
+        self == .trackKnobs ? language.text("Track Knobs", title, "Track-Regler") : title
+    }
+
     /// 要求する能力（spec/09 の契約）
     var requires: GearSection.Kind {
         switch self {

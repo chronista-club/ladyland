@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct StoryPatternView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     @ObservedObject var controller: PatternStoryController
@@ -63,31 +64,47 @@ struct StoryPatternView: View {
     private var transport: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
             HStack {
-                Button(controller.isPlaying ? "Stop" : "Play",
+                Button(controller.isPlaying ? language.text("Stop", "停止", "Stop") : language.text("Play", "再生", "Play"),
                        systemImage: controller.isPlaying ? "stop.fill" : "play.fill") {
                     appState.transport(controller.isPlaying ? .stop : .play)
                 }
                 .disabled(!controller.isPlaying && controller.timeline.totalBeats == 0)
-                Toggle("Loop", isOn: $controller.loop).toggleStyle(.button)
-                Button(controller.isRecording ? "Finish Rec" : "Rec", systemImage: "record.circle") {
+                Toggle(language.text("Loop", "ループ", "Loop"), isOn: $controller.loop).toggleStyle(.button)
+                Button(controller.isRecording ? language.text(
+                    "Finish Rec",
+                    "録音を終了",
+                    "Aufnahme beenden"
+                ) : language.text(
+                    "Rec",
+                    "録音",
+                    "Aufnahme"
+                ), systemImage: "record.circle") {
                     appState.transport(.record)
                 }
                 .tint(controller.isRecording ? .red : theme.brandPrimary)
                 Spacer(minLength: 0)
-                Text("\(position(controller.currentBeat)) / \(bars(controller.timeline.totalBeats)) bars")
+                Text(language.text(
+                    "\(position(controller.currentBeat)) / \(bars(controller.timeline.totalBeats)) bars",
+                    "\(position(controller.currentBeat)) / \(bars(controller.timeline.totalBeats)) 小節",
+                    "\(position(controller.currentBeat)) / \(bars(controller.timeline.totalBeats)) Takte"
+                ))
                     .monospacedDigit()
-                Button("Reload KDL", systemImage: "arrow.clockwise") { controller.reload() }
+                Button(language.text("Reload KDL", "KDL を再読み込み", "KDL neu laden"), systemImage: "arrow.clockwise") { controller.reload() }
                     .help(StoryStore.defaultURL.path)
             }
             HStack {
-                Picker("Record", selection: $controller.recording) {
+                Picker(language.text("Record", "録音", "Aufnahme"), selection: $controller.recording) {
                     ForEach(PatternStoryController.Recording.allCases, id: \.self) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(mode.localizedTitle(in: language)).tag(mode)
                     }
                 }
                 .fixedSize()
                 if controller.recording == .punchIn {
-                    Stepper("\(controller.punchBars) bars", value: $controller.punchBars, in: 1...64)
+                    Stepper(language.text(
+                        "\(controller.punchBars) bars",
+                        "\(controller.punchBars) 小節",
+                        "\(controller.punchBars) Takte"
+                    ), value: $controller.punchBars, in: 1...64)
                         .fixedSize()
                 }
             }
@@ -98,12 +115,12 @@ struct StoryPatternView: View {
     private var pool: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack {
-                Text("Pattern Pool").font(LadylandFont.bodyBold)
+                Text(language.text("Pattern Pool", "パターンプール", "Pattern-Pool")).font(LadylandFont.bodyBold)
                 Spacer()
-                Menu("Add Pattern", systemImage: "plus") {
-                    Button("Parametric") { add(.parametric(rule: .init(knob: 0, steps: 0), points: [])) }
+                Menu(language.text("Add Pattern", "パターンを追加", "Pattern hinzufügen"), systemImage: "plus") {
+                    Button(language.text("Parametric", "パラメトリック", "Parametrisch")) { add(.parametric(rule: .init(knob: 0, steps: 0), points: [])) }
                     Button("MIDI") { add(.midi(notes: [])) }
-                    Button("Raw Audio") { add(.rawAudio(clip: .init())) }
+                    Button(language.text("Raw Audio", "オーディオ素材", "Roh-Audio")) { add(.rawAudio(clip: .init())) }
                 }
                 .labelStyle(.iconOnly)
             }
@@ -140,7 +157,7 @@ struct StoryPatternView: View {
         if let pattern = selectedPattern {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
                 Text(pattern.name).font(LadylandFont.bodyBold)
-                Picker("Track", selection: Binding(get: { pattern.trackIndex }, set: { track in
+                Picker(language.text("Track", "トラック", "Track"), selection: Binding(get: { pattern.trackIndex }, set: { track in
                     edit(pattern.id) { $0.trackIndex = track }
                 })) {
                     ForEach(0..<StoryDocument.trackCount, id: \.self) { Text("T\($0 + 1)").tag($0) }
@@ -153,7 +170,11 @@ struct StoryPatternView: View {
                 }
             }
         } else {
-            Text("Add a pattern to begin.").foregroundStyle(theme.textSecondary)
+            Text(language.text(
+                "Add a pattern to begin.",
+                "パターンを追加してください。",
+                "Ein Pattern hinzufügen, um zu beginnen."
+            )).foregroundStyle(theme.textSecondary)
         }
     }
 
@@ -162,20 +183,24 @@ struct StoryPatternView: View {
             let samples = rule.preview(lengthBeats: pattern.lengthBeats, points: points, segments: 160)
             curve(samples, points: points, length: pattern.lengthBeats)
             HStack {
-                Picker("Knob", selection: Binding(get: { rule.knob }, set: { knob in
+                Picker(language.text("Knob", "ノブ", "Regler"), selection: Binding(get: { rule.knob }, set: { knob in
                     let updated = changing(rule, \.knob, to: knob)
                     controller.stageRule(updated, for: pattern.id)
                 })) {
-                    ForEach(0..<StoryDocument.knobCount, id: \.self) { Text("Knob \($0 + 1)").tag($0) }
+                    ForEach(0..<StoryDocument.knobCount, id: \.self) { Text(language.text(
+                        "Knob \($0 + 1)",
+                        "ノブ \($0 + 1)",
+                        "Regler \($0 + 1)"
+                    )).tag($0) }
                 }
-                Picker("Waveform", selection: Binding(get: { rule.waveform }, set: { wave in
+                Picker(language.text("Waveform", "波形", "Wellenform"), selection: Binding(get: { rule.waveform }, set: { wave in
                     controller.stageRule(changing(rule, \.waveform, to: wave), for: pattern.id)
                 })) {
-                    ForEach(ParametricWaveform.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(ParametricWaveform.allCases, id: \.self) { Text($0.localizedTitle(in: language)).tag($0) }
                 }
             }
             Grid(alignment: .leading, horizontalSpacing: CreoUITokens.spacingS, verticalSpacing: CreoUITokens.spacingXs) {
-                ruleRow("Cycles", rule.cyclesPerPattern, in: 0.25...max(8, rule.cyclesPerPattern)) {
+                ruleRow(language.text("Cycles", "周期", "Zyklen"), rule.cyclesPerPattern, in: 0.25...max(8, rule.cyclesPerPattern)) {
                     controller.stageRule(changing(rule, \.cyclesPerPattern, to: $0), for: pattern.id)
                 }
                 ruleRow("Min", Double(rule.minValue), in: 0...1) {
@@ -184,19 +209,23 @@ struct StoryPatternView: View {
                 ruleRow("Max", Double(rule.maxValue), in: 0...1) {
                     controller.stageRule(changing(rule, \.maxValue, to: max(Float($0), rule.minValue)), for: pattern.id)
                 }
-                ruleRow("Phase", rule.phase, in: 0...1) {
+                ruleRow(language.text("Phase", "位相", "Phase"), rule.phase, in: 0...1) {
                     controller.stageRule(changing(rule, \.phase, to: $0), for: pattern.id)
                 }
-                ruleRow("Skew", rule.skew, in: -1...1) {
+                ruleRow(language.text("Skew", "歪み", "Asymmetrie"), rule.skew, in: -1...1) {
                     controller.stageRule(changing(rule, \.skew, to: $0), for: pattern.id)
                 }
-                ruleRow("Steps", Double(rule.steps), in: 0...32, decimals: 0) {
+                ruleRow(language.text("Steps", "ステップ", "Schritte"), Double(rule.steps), in: 0...32, decimals: 0) {
                     controller.stageRule(changing(rule, \.steps, to: Int($0.rounded())), for: pattern.id)
                 }
             }
             let source = appState.rack.selectedSlot
             let liveValue = FaceKnobController.normalizedValue(knob: rule.knob, in: source)
-            Button("Sample T\(source.index + 1) Knob \(rule.knob + 1)", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+            Button(language.text(
+                "Sample T\(source.index + 1) Knob \(rule.knob + 1)",
+                "T\(source.index + 1) のノブ \(rule.knob + 1) を取得",
+                "T\(source.index + 1), Regler \(rule.knob + 1) abtasten"
+            ), systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                 guard let value = FaceKnobController.normalizedValue(knob: rule.knob, in: appState.rack.selectedSlot)
                 else { return }
                 let head = controller.currentBeat
@@ -213,7 +242,11 @@ struct StoryPatternView: View {
                 }
             }
             .disabled(liveValue == nil)
-            Toggle("Shape waveform with ROTO / face knobs", isOn: $controller.sculptsWithKnobs)
+            Toggle(language.text(
+                "Shape waveform with ROTO / face knobs",
+                "ROTO・面のノブで波形を編集",
+                "Wellenform mit ROTO- oder Oberflächenreglern formen"
+            ), isOn: $controller.sculptsWithKnobs)
         }
     }
 
@@ -251,11 +284,11 @@ struct StoryPatternView: View {
             }
             .frame(height: 96)
             .background(theme.surfaceBgBase)
-            .accessibilityLabel("MIDI roll, \(notes.count) notes")
+            .accessibilityLabel(language.text("MIDI roll, \(notes.count) notes", "MIDI ロール、\(notes.count) 音", "MIDI-Roll, \(notes.count) Noten"))
             HStack {
-                Stepper("Note \(midiNote)", value: $midiNote, in: 0...127).fixedSize()
+                Stepper(language.text("Note \(midiNote)", "ノート \(midiNote)", "Note \(midiNote)"), value: $midiNote, in: 0...127).fixedSize()
                 let nextBeat = notes.map(\.beat).max().map { $0 + 0.25 } ?? 0
-                Button("Add Note") {
+                Button(language.text("Add Note", "ノートを追加", "Note hinzufügen")) {
                     let note = UInt8(midiNote)
                     edit(pattern.id) {
                         guard case var .midi(current) = $0.kind, nextBeat < $0.lengthBeats else { return }
@@ -265,10 +298,14 @@ struct StoryPatternView: View {
                     }
                 }
                 .disabled(nextBeat >= pattern.lengthBeats)
-                Button("Clear Notes") { edit(pattern.id) { $0.kind = .midi(notes: []) } }
+                Button(language.text("Clear Notes", "ノートを消去", "Noten löschen")) { edit(pattern.id) { $0.kind = .midi(notes: []) } }
                     .disabled(notes.isEmpty)
             }
-            Text("Use Rec and play your keyboard to create a MIDI take.").foregroundStyle(theme.textSecondary)
+            Text(language.text(
+                "Use Rec and play your keyboard to create a MIDI take.",
+                "Rec を押して鍵盤を弾くと MIDI テイクを録音できます。",
+                "Mit Rec und der Tastatur einen MIDI-Take aufnehmen."
+            )).foregroundStyle(theme.textSecondary)
         }
     }
 
@@ -278,7 +315,15 @@ struct StoryPatternView: View {
             if let path = clip.filePath {
                 Text(URL(fileURLWithPath: path).lastPathComponent).lineLimit(1)
             }
-            Button(importing ? "Reading…" : "Choose Audio File", systemImage: "waveform") {
+            Button(importing ? language.text(
+                "Reading…",
+                "読み込み中…",
+                "Wird gelesen …"
+            ) : language.text(
+                "Choose Audio File",
+                "オーディオファイルを選ぶ",
+                "Audiodatei auswählen"
+            ), systemImage: "waveform") {
                 audioImportID = pattern.id
                 importsAudio = true
             }
@@ -289,20 +334,20 @@ struct StoryPatternView: View {
     private var arrangement: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack {
-                Text("Story Timeline").font(LadylandFont.bodyBold)
+                Text(language.text("Story Timeline", "ストーリーのタイムライン", "Story-Timeline")).font(LadylandFont.bodyBold)
                 Spacer()
-                Button("Append Pattern", systemImage: "plus") {
+                Button(language.text("Append Pattern", "パターンを末尾に追加", "Pattern anhängen"), systemImage: "plus") {
                     if let pattern = selectedPattern {
                         let step = StoryStep(patternID: pattern.id)
                         if controller.edit({ $0.steps.append(step) }) != nil { selectedStep = step.id }
                     }
                 }
                 .disabled(selectedPattern == nil)
-                Button("Earlier", systemImage: "arrow.left") { moveStep(-1) }.labelStyle(.iconOnly)
+                Button(language.text("Earlier", "前へ", "Weiter nach vorn"), systemImage: "arrow.left") { moveStep(-1) }.labelStyle(.iconOnly)
                     .disabled(stepIndex.map { $0 == 0 } ?? true)
-                Button("Later", systemImage: "arrow.right") { moveStep(1) }.labelStyle(.iconOnly)
+                Button(language.text("Later", "後ろへ", "Weiter nach hinten"), systemImage: "arrow.right") { moveStep(1) }.labelStyle(.iconOnly)
                     .disabled(stepIndex.map { $0 + 1 >= controller.document.steps.count } ?? true)
-                Button("Remove Step", systemImage: "trash") {
+                Button(language.text("Remove Step", "ステップを削除", "Schritt entfernen"), systemImage: "trash") {
                     let id = selectedStep
                     controller.edit { $0.steps.removeAll { $0.id == id } }
                     selectedStep = nil
@@ -321,23 +366,23 @@ struct StoryPatternView: View {
     @ViewBuilder
     private var overrideControls: some View {
         HStack {
-            LabeledContent("Start Bar") {
-                TextField("Start Bar", value: $startBar, format: .number).frame(width: 52)
-                    .help("1 = first bar")
+            LabeledContent(language.text("Start Bar", "開始小節", "Starttakt")) {
+                TextField(language.text("Start Bar", "開始小節", "Starttakt"), value: $startBar, format: .number).frame(width: 52)
+                    .help(language.text("1 = first bar", "1 = 最初の小節", "1 = erster Takt"))
             }
             .fixedSize()
-            LabeledContent("Bars") {
-                TextField("Bars", value: $overrideBars, format: .number).frame(width: 45)
+            LabeledContent(language.text("Bars", "小節数", "Takte")) {
+                TextField(language.text("Bars", "小節数", "Takte"), value: $overrideBars, format: .number).frame(width: 45)
             }
             .fixedSize()
-            Picker("Mode", selection: $overrideMode) {
-                Text("Replace").tag(OverrideMode.replace)
-                Text("Layer").tag(OverrideMode.layer)
+            Picker(language.text("Mode", "モード", "Modus"), selection: $overrideMode) {
+                Text(OverrideMode.replace.localizedTitle(in: language)).tag(OverrideMode.replace)
+                Text(OverrideMode.layer.localizedTitle(in: language)).tag(OverrideMode.layer)
             }
             .fixedSize()
         }
         HStack {
-            Button("Place Override", systemImage: "plus.rectangle.on.rectangle") {
+            Button(language.text("Place Override", "オーバーライドを追加", "Override einsetzen"), systemImage: "plus.rectangle.on.rectangle") {
                 guard let pattern = selectedPattern else { return }
                 let region = StoryOverride(startBeat: (startBar - 1) * StoryDocument.beatsPerBar,
                     lengthBeats: overrideBars * StoryDocument.beatsPerBar, overridePatternID: pattern.id, mode: overrideMode)
@@ -345,7 +390,7 @@ struct StoryPatternView: View {
             }
             .disabled(selectedPattern == nil || !startBar.isFinite || startBar < 1 ||
                       !overrideBars.isFinite || overrideBars <= 0)
-            Button("Remove Override", systemImage: "trash") {
+            Button(language.text("Remove Override", "オーバーライドを削除", "Override entfernen"), systemImage: "trash") {
                 let id = selectedOverride
                 controller.edit { $0.overrides.removeAll { $0.id == id } }
                 selectedOverride = nil
@@ -386,10 +431,10 @@ struct StoryPatternView: View {
                         controller.seek(to: step.startBeat)
                     }
                 }
-                Text("Partial Overrides").foregroundStyle(theme.textSecondary)
+                Text(language.text("Partial Overrides", "区間オーバーライド", "Abschnitts-Overrides")).foregroundStyle(theme.textSecondary)
                     .padding(.leading, 4).offset(y: rowHeight * 2 + 4)
                 ForEach(Array(controller.timeline.overrides.enumerated()), id: \.element.id) { index, region in
-                    block("\(region.pattern.name) · T\(region.pattern.trackIndex + 1) \(region.pattern.kind.label) · \(region.mode?.rawValue ?? "")",
+                    block("\(region.pattern.name) · T\(region.pattern.trackIndex + 1) \(region.pattern.kind.label) · \(region.mode?.localizedTitle(in: language) ?? "")",
                           step: region, width: width, total: total, row: index + 3,
                           selected: region.id == selectedOverride, color: theme.brandSecondary) {
                         selectedOverride = region.id
@@ -452,7 +497,15 @@ struct StoryPatternView: View {
         }
         .frame(height: 82)
         .background(theme.surfaceBgBase)
-        .accessibilityLabel(mirror ? "Audio waveform" : "Parametric waveform")
+        .accessibilityLabel(mirror ? language.text(
+            "Audio waveform",
+            "オーディオ波形",
+            "Audio-Wellenform"
+        ) : language.text(
+            "Parametric waveform",
+            "パラメトリック波形",
+            "Parametrische Wellenform"
+        ))
     }
 
     private var stepIndex: Int? { controller.document.steps.firstIndex { $0.id == selectedStep } }
@@ -518,5 +571,38 @@ struct StoryPatternView: View {
         let bar = floor(beat / StoryDocument.beatsPerBar) + 1
         let beatInBar = floor(beat.truncatingRemainder(dividingBy: StoryDocument.beatsPerBar)) + 1
         return "\(bar.formatted(.number.grouping(.never))).\(Int(beatInBar))"
+    }
+}
+
+private extension PatternStoryController.Recording {
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .pattern: language.text("New Pattern", "新規パターン", "Neues Pattern")
+        case .punchIn: language.text("Punch In", "パンチイン", "Punch-In")
+        }
+    }
+}
+
+private extension ParametricWaveform {
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .sine: language.text(title, "サイン波", "Sinus")
+        case .triangle: language.text(title, "三角波", "Dreieck")
+        case .sawUp: language.text(title, "上昇のこぎり波", "Sägezahn aufwärts")
+        case .sawDown: language.text(title, "下降のこぎり波", "Sägezahn abwärts")
+        case .square: language.text(title, "矩形波", "Rechteck")
+        case .step: language.text(title, "ステップ", "Stufe")
+        case .smoothRandom: language.text(title, "滑らかなランダム", "Zufall (weich)")
+        case .manual: language.text(title, "手動", "Manuell")
+        }
+    }
+}
+
+private extension OverrideMode {
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .replace: language.text("Replace", "置き換え", "Ersetzen")
+        case .layer: language.text("Layer", "重ねる", "Überlagern")
+        }
     }
 }

@@ -78,6 +78,13 @@ enum PedalMode: String, Codable, CaseIterable {
         case .assign: return "割当（パラメータを動かす）"
         }
     }
+
+    func localizedLabel(in language: AppLanguage) -> String {
+        switch self {
+        case .keep: language.text("Hold Notes", label, "Noten halten")
+        case .assign: language.text("Assign Parameter", label, "Parameter zuweisen")
+        }
+    }
 }
 
 /// 表示名の解決 — 純関数（テスト対象）。

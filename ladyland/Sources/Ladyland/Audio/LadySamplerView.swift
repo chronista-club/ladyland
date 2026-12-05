@@ -14,6 +14,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LadySamplerView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     let sampler: LadySampler
 
@@ -93,7 +94,11 @@ struct LadySamplerView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .help("CC モードのパッド 1-4 で切り替わる（Note モードは再生 / STOP）")
+            .help(language.text(
+                "Switch with pads 1–4 in CC mode. Note mode plays or stops.",
+                "CC モードのパッド 1-4 で切り替わる（Note モードは再生 / STOP）",
+                "Mit Pads 1–4 im CC-Modus wechseln. Note-Modus startet oder stoppt die Wiedergabe."
+            ))
 
             // **全体の進み具合**（mako 要望「デバイス切替直後になぜ鳴らないかが
             // 画面だけで分かること」）。再変換中だけ現れる — 平時は何も出ない
@@ -208,7 +213,11 @@ struct LadySamplerView: View {
                     // どのノブが効くかを出す（実機を見ながら合わせられる）。
                     // **位置で引く**ので、PROG が変わっても K1-K8 の対応は変わらない
                     CreoBadge("K\(pad + 1)", variant: .neutral, size: .s, shape: .square)
-                        .help("LPD8 の \(pad + 1) 番目のノブ（どの PROG でも同じ位置が効く）")
+                        .help(language.text(
+                            "LPD8 knob \(pad + 1) (same position in every program)",
+                            "LPD8 の \(pad + 1) 番目のノブ（どの PROG でも同じ位置が効く）",
+                            "LPD8-Regler \(pad + 1) (gleiche Position in jedem Programm)"
+                        ))
 
                     // **未割り当ては `‐`**（mako 裁定 2026-08-06。ノブ HUD と同じ規則）。
                     // ⚠️ 「クリックで割り当てられる」ことが分からなくなるので、
@@ -221,8 +230,12 @@ struct LadySamplerView: View {
                         .lineLimit(1)
                         .help(
                             names[pad] == nil
-                                ? "未割り当て — クリックで音声ファイルを選ぶ"
-                                : "クリックで音声ファイルを選ぶ")
+                                ? language.text(
+                                    "Unassigned — click to choose an audio file",
+                                    "未割り当て — クリックで音声ファイルを選ぶ",
+                                    "Nicht zugewiesen — klicken, um eine Audiodatei auszuwählen"
+                                )
+                                : language.text("Click to choose an audio file", "クリックで音声ファイルを選ぶ", "Klicken, um eine Audiodatei auszuwählen"))
 
                     Spacer(minLength: 0)
                     readinessBadge(pad)
@@ -235,7 +248,7 @@ struct LadySamplerView: View {
                             Image(systemName: "xmark.circle")
                         }
                         .buttonStyle(.borderless)
-                        .help("この枠を空にする")
+                        .help(language.text("Clear Pad", "この枠を空にする", "Pad leeren"))
                     }
                 }
 
@@ -290,7 +303,15 @@ struct LadySamplerView: View {
                                 .monospacedDigit()
                         }
                     }
-                    .help(playingPads[pad] ? "再生中" : "一時停止中 — 叩くとここから再開")
+                    .help(playingPads[pad] ? language.text(
+                        "Playing",
+                        "再生中",
+                        "Wiedergabe läuft"
+                    ) : language.text(
+                        "Paused — hit the pad to resume",
+                        "一時停止中 — 叩くとここから再開",
+                        "Pausiert — Pad anschlagen, um fortzufahren"
+                    ))
                 }
 
                 // ── 下段: 音量 ────────────────────────────────
@@ -368,10 +389,14 @@ struct LadySamplerView: View {
             EmptyView()
         case .paused:
             // **一時停止**は空とも再生中とも違う顔にする
-            CreoBadge("一時停止", variant: .info, size: .s)
+            CreoBadge(language.text("Paused", "一時停止", "Pausiert"), variant: .info, size: .s)
         case .preparing(let target):
             // ⚠️ **何 Hz へ**まで言う（`158a985` のペイロードが効くところ）
-            CreoBadge("\(Int(target)) Hz へ変換中", variant: .warning, size: .s)
+            CreoBadge(language.text(
+                "Converting to \(Int(target)) Hz",
+                "\(Int(target)) Hz へ変換中",
+                "Konvertierung auf \(Int(target)) Hz"
+            ), variant: .warning, size: .s)
         }
     }
 
@@ -407,7 +432,11 @@ struct LadySamplerView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false
-        panel.message = "パッド \(pad + 1) に割り当てる音を選ぶ"
+        panel.message = language.text(
+            "Choose an Audio File for Pad \(pad + 1)",
+            "パッド \(pad + 1) に割り当てる音を選ぶ",
+            "Audiodatei für Pad \(pad + 1) auswählen"
+        )
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in load(pad: pad, url: url) }
@@ -440,7 +469,11 @@ struct LadySamplerView: View {
             }
         }
         guard preparing > 0, let target else { return nil }
-        return "エンジン \(Int(target)) Hz へ再変換中 \(occupied - preparing)/\(occupied)"
+        return language.text(
+            "Converting to engine rate \(Int(target)) Hz: \(occupied - preparing)/\(occupied)",
+            "エンジン \(Int(target)) Hz へ再変換中 \(occupied - preparing)/\(occupied)",
+            "Konvertierung auf Engine-Rate \(Int(target)) Hz: \(occupied - preparing)/\(occupied)"
+        )
     }
 
     /// 1 行で読める素性。**元 → 対応済み**の順で並べる（比が読めることが目的）
@@ -466,11 +499,35 @@ struct LadySamplerView: View {
 
     private func detailLine(_ info: LadySampler.SampleInfo) -> String {
         let mb = Double(info.bytes) / 1_048_576
-        let source = "元: \(Int(info.sourceRate)) Hz / \(info.formatLabel)"
-            + " / \(info.sourceChannels) ch / \(info.sourceFrames) フレーム / .\(info.fileType)"
-        let memory = "メモリ: \(Int(info.preparedRate)) Hz mono"
-            + " / \(info.preparedFrames) フレーム / \(String(format: "%.1f", mb)) MB"
-        let note = info.wasResampled ? "エンジンのレートへ変換済み" : "元のまま（変換不要）"
+        let source = language.text(
+            "Source: \(Int(info.sourceRate)) Hz / \(info.formatLabel)",
+            "元: \(Int(info.sourceRate)) Hz / \(info.formatLabel)",
+            "Quelle: \(Int(info.sourceRate)) Hz / \(info.formatLabel)"
+        )
+            + language.text(
+                " / \(info.sourceChannels) ch / \(info.sourceFrames) frames / .\(info.fileType)",
+                " / \(info.sourceChannels) ch / \(info.sourceFrames) フレーム / .\(info.fileType)",
+                " / \(info.sourceChannels) Kanäle / \(info.sourceFrames) Frames / .\(info.fileType)"
+            )
+        let memory = language.text(
+            "Memory: \(Int(info.preparedRate)) Hz mono",
+            "メモリ: \(Int(info.preparedRate)) Hz mono",
+            "Speicher: \(Int(info.preparedRate)) Hz mono"
+        )
+            + language.text(
+                " / \(info.preparedFrames) frames / \(String(format: "%.1f", mb)) MB",
+                " / \(info.preparedFrames) フレーム / \(String(format: "%.1f", mb)) MB",
+                " / \(info.preparedFrames) Frames / \(String(format: "%.1f", mb)) MB"
+            )
+        let note = info.wasResampled ? language.text(
+            "Converted to engine rate",
+            "エンジンのレートへ変換済み",
+            "Auf Engine-Rate konvertiert"
+        ) : language.text(
+            "Original sample rate",
+            "元のまま（変換不要）",
+            "Originale Samplerate"
+        )
         return [source, memory, note].joined(separator: "\n")
     }
 

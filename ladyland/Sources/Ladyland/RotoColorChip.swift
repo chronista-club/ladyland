@@ -13,6 +13,7 @@ import CreoUI
 import SwiftUI
 
 struct RotoColorChip: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
 
     /// いまの色（nil = 未設定 — 破線の空チップ）
@@ -63,7 +64,7 @@ struct RotoColorChip: View {
                             Image(systemName: "square.slash")
                                 .foregroundColor(theme.textSecondary)
                         }
-                        .help("未設定に戻す")
+                        .help(language.text("Reset to Default", "未設定に戻す", "Auf Standard zurücksetzen"))
                     }
                     Button {
                         isOpen = false
@@ -71,7 +72,7 @@ struct RotoColorChip: View {
                         Image(systemName: "xmark")
                             .foregroundColor(theme.textSecondary)
                     }
-                    .help("閉じる")
+                    .help(language.text("Close", "閉じる", "Schließen"))
                 }
                 .buttonStyle(.borderless)
             }

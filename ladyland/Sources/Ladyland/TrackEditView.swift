@@ -13,6 +13,7 @@ import CreoUI
 import SwiftUI
 
 struct TrackEditPanel: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
     let onColorChanged: (UInt8?) -> Void
@@ -48,11 +49,15 @@ struct TrackEditPanel: View {
                 RotoColorChip(
                     current: slot.rotoColor, onPick: { onColorChanged($0) }, size: 16)
                 TextField(
-                    slot.displayName ?? "トラック名", text: $nameDraft,
+                    slot.displayName ?? language.text("Track Name", "トラック名", "Track-Name"), text: $nameDraft,
                     onCommit: { onNameChanged(nameDraft) }
                 )
                 .textFieldStyle(.roundedBorder)
-                .help("トラック名（空 = プラグイン名。MIXER 冊の席名にも出る）")
+                .help(language.text(
+                    "Track name. Leave blank to use the plug-in name. Also shown on the ROTO MIXER setup.",
+                    "トラック名（空 = プラグイン名。MIXER 冊の席名にも出る）",
+                    "Track-Name. Leer lassen, um den Plug-in-Namen zu verwenden. Erscheint auch im ROTO-MIXER-Setup."
+                ))
             }
 
             // ── 出音（gain + ミュート）──────────────────────
@@ -62,7 +67,15 @@ struct TrackEditPanel: View {
                         .foregroundColor(slot.mute ? theme.semanticError : theme.textSecondary)
                 }
                 .buttonStyle(.borderless)
-                .help(slot.mute ? "ミュート解除" : "ミュート（ROTO MIXER 冊のボタンと連動）")
+                .help(slot.mute ? language.text(
+                    "Unmute",
+                    "ミュート解除",
+                    "Mute aufheben"
+                ) : language.text(
+                    "Mute (linked to the ROTO MIXER button)",
+                    "ミュート（ROTO MIXER 冊のボタンと連動）",
+                    "Mute (mit der ROTO-MIXER-Taste gekoppelt)"
+                ))
 
                 Slider(
                     value: Binding(
@@ -94,21 +107,33 @@ struct TrackEditPanel: View {
                     // Page 既定の保存 / ロード（プラグイン単位。空スロットでは出ない）
                     Menu {
                         if slot.displayName != nil {
-                            Button("いまの Page を default に保存", action: onSavePageDefault)
-                            Button("default をロード（上書き）", action: onLoadPageDefault)
+                            Button(language.text(
+                                "Save Current Page as Default",
+                                "いまの Page を default に保存",
+                                "Aktuelle Seite als Standard speichern"
+                            ), action: onSavePageDefault)
+                            Button(language.text(
+                                "Load Default and Overwrite",
+                                "default をロード（上書き）",
+                                "Standard laden und überschreiben"
+                            ), action: onLoadPageDefault)
                                 .disabled(!hasPageDefault)
                             Divider()
                         }
                         // 環境のコピー（mako 要望 2026-08-14）— default 一式を
                         // ファイルで持ち運ぶ。読み込みは丸ごと置き換え
-                        Button("default 一式を書き出す…", action: onExportDefaults)
-                        Button("default 一式を読み込む…", action: onImportDefaults)
+                        Button(language.text("Export Defaults…", "default 一式を書き出す…", "Standards exportieren …"), action: onExportDefaults)
+                        Button(language.text("Import Defaults…", "default 一式を読み込む…", "Standards importieren …"), action: onImportDefaults)
                     } label: {
                         Image(systemName: "square.on.square.dashed")
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("Page 配置をプラグインの default として保存 / ロード / 持ち運び")
+                    .help(language.text(
+                        "Save, load and transfer page layouts as plug-in defaults.",
+                        "Page 配置をプラグインの default として保存 / ロード / 持ち運び",
+                        "Seitenbelegungen als Plug-in-Standards speichern, laden und übertragen."
+                    ))
                 }
             }
 

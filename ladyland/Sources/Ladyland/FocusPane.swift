@@ -157,6 +157,7 @@ struct FocusPaneHost: NSViewRepresentable {
 
 /// focus pane 本体 — 選択トラックに追従する画面中央の常設領域
 struct FocusPaneView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
     let hosted: NSView?
@@ -185,15 +186,23 @@ struct FocusPaneView: View {
                 FocusPaneHost(hosted: hosted, audioUnit: slot.audioUnit?.auAudioUnit)
                     .padding(4)
             case .empty:
-                Label("空トラック — タイルのメニューからロード", systemImage: "square.dashed")
+                Label(language.text(
+                    "Empty Track — load an instrument from its menu",
+                    "空トラック — タイルのメニューからロード",
+                    "Leerer Track — Instrument über das Track-Menü laden"
+                ), systemImage: "square.dashed")
                     .font(LadylandFont.body)
                     .foregroundColor(theme.textTertiary)
             case .editingInWindow:
                 placeholder(
-                    text: "別ウィンドウで編集中",
-                    icon: "macwindow", action: ("前面へ", onOpenWindow))
+                    text: language.text("Editing in Separate Window", "別ウィンドウで編集中", "Bearbeitung in eigenem Fenster"),
+                    icon: "macwindow", action: (language.text("Bring to Front", "前面へ", "In den Vordergrund"), onOpenWindow))
             case .waiting:
-                placeholder(text: "プラグイン画面を準備中…", icon: nil, action: nil)
+                placeholder(text: language.text(
+                    "Preparing Plug-in Window…",
+                    "プラグイン画面を準備中…",
+                    "Plug-in-Fenster wird vorbereitet …"
+                ), icon: nil, action: nil)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

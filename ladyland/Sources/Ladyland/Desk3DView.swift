@@ -97,6 +97,7 @@ enum Desk3DMath {
 }
 
 struct Desk3DView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     @State private var scene = Desk3DScene()
@@ -112,6 +113,7 @@ struct Desk3DView: View {
                     scene.tick(appState: appState)
                 }
             }
+            .onChange(of: language, initial: true) { _, language in scene.setLanguage(language) }
             .onChange(of: geometry.size) { _, size in scene.resizeCamera(to: size) }
             .gesture(
                 DragGesture(minimumDistance: 2)
@@ -137,7 +139,11 @@ struct Desk3DView: View {
                     }
             )
             .overlay(alignment: .bottomLeading) {
-                Text("部品を掴んで機材の上へ。合う場所にだけ載る（外すときは手前へ）")
+                Text(language.text(
+                    "Drag a component onto a matching device slot. Drag it forward to remove it.",
+                    "部品を掴んで機材の上へ。合う場所にだけ載る（外すときは手前へ）",
+                    "Bauteil auf einen passenden Geräteplatz ziehen. Zum Entfernen nach vorn ziehen."
+                ))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textTertiary)
                     .padding(CreoUITokens.spacingS)
@@ -167,6 +173,8 @@ final class Desk3DScene {
     var subscription: EventSubscription?
     private var root = Entity()
     private var theme: CreoTheme?
+    private var language: AppLanguage = .en
+    private let componentLabelName = "component-label"
     /// 「機材 id / 部品名」→ エンティティ（フェーダーのつまみ・M ボタン）と初期位置。
     /// 部品名（knob_1 など）は機材をまたいで重なるので、機材 id を前に付ける
     private var parts: [String: Entity] = [:]
@@ -423,10 +431,27 @@ final class Desk3DScene {
         return material
     }
 
+    func setLanguage(_ language: AppLanguage) {
+        guard self.language != language else { return }
+        self.language = language
+        for component in VirtualComponent.allCases {
+            for entity in [flats[component], wraps[component]?.entity].compactMap({ $0 }) {
+                let label = entity.findEntity(named: componentLabelName) as? ModelEntity
+                label?.model?.mesh = labelMesh(for: component)
+            }
+        }
+    }
+
+    private func labelMesh(for component: VirtualComponent) -> MeshResource {
+        .generateText(component.localizedTitle(in: language), extrusionDepth: 0.0004,
+                      font: .systemFont(ofSize: 0.011))
+    }
+
     private func label(_ component: VirtualComponent, at: SIMD3<Float>) -> ModelEntity {
         let text = ModelEntity(
-            mesh: .generateText(component.title, extrusionDepth: 0.0004, font: .systemFont(ofSize: 0.011)),
+            mesh: labelMesh(for: component),
             materials: [UnlitMaterial(color: .white)])
+        text.name = componentLabelName
         text.orientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])
         text.position = at
         return text

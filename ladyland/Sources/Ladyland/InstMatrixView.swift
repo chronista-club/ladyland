@@ -25,6 +25,7 @@ import RotoKit
 import SwiftUI
 
 struct InstMatrix: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
     /// そのセルに実機で出ている色（AppState.cellColor — 解決順込み）
@@ -90,7 +91,11 @@ struct InstMatrix: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .contextMenu { pageMenu(page) }
-                .help("P\(page + 1) — 右クリックで交換 / コピー")
+                .help(language.text(
+                    "P\(page + 1) — right-click to swap or copy",
+                    "P\(page + 1) — 右クリックで交換 / コピー",
+                    "P\(page + 1) — Rechtsklick zum Tauschen oder Kopieren"
+                ))
             let half = KnobPages.perPage / 2
             VStack(spacing: 2) {
                 HStack(spacing: 2) {
@@ -112,7 +117,7 @@ struct InstMatrix: View {
     /// 次段）。コピーは上書きだが、直前の状態を 1 段だけ覚えていて戻せる
     @ViewBuilder
     private func pageMenu(_ page: Int) -> some View {
-        Menu("P\(page + 1) と交換") {
+        Menu(language.text("Swap with P\(page + 1)", "P\(page + 1) と交換", "Mit P\(page + 1) tauschen")) {
             ForEach(otherPages(than: page), id: \.self) { other in
                 Button("P\(other + 1)") {
                     beforePageEdit = slot.knobMappings
@@ -122,9 +127,9 @@ struct InstMatrix: View {
                 }
             }
         }
-        Menu("P\(page + 1) をコピー") {
+        Menu(language.text("Copy P\(page + 1)", "P\(page + 1) をコピー", "P\(page + 1) kopieren")) {
             ForEach(otherPages(than: page), id: \.self) { other in
-                Button("P\(other + 1) へ（上書き）") {
+                Button(language.text("To P\(other + 1) (overwrite)", "P\(other + 1) へ（上書き）", "Nach P\(other + 1) (überschreiben)")) {
                     beforePageEdit = slot.knobMappings
                     slot.knobMappings = FaceKnobAssignment.copyingPage(
                         slot.knobMappings, from: page, to: other)
@@ -134,7 +139,7 @@ struct InstMatrix: View {
         }
         if beforePageEdit != nil {
             Divider()
-            Button("直前のページ操作を戻す") {
+            Button(language.text("Undo Last Page Action", "直前のページ操作を戻す", "Letzte Seitenaktion rückgängig machen")) {
                 if let before = beforePageEdit {
                     slot.knobMappings = before
                     beforePageEdit = nil
@@ -201,7 +206,11 @@ struct InstMatrix: View {
                     lineWidth: isDropTarget ? 2 : 0.5)
         )
         .opacity(isDragSource ? 0.35 : 1)
-        .help(mapping.map { "\(seatName($0)) — CC\(cc)" } ?? "空き — CC\(cc)（クリックで割当）")
+        .help(mapping.map { "\(seatName($0)) — CC\(cc)" } ?? language.text(
+            "Empty — CC\(cc) (click to assign)",
+            "空き — CC\(cc)（クリックで割当）",
+            "Leer — CC\(cc) (zum Zuweisen klicken)"
+        ))
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(
@@ -252,11 +261,11 @@ struct InstMatrix: View {
                 }
                 if mapping != nil {
                     Divider()
-                    Button("別名をつける…") {
+                    Button(language.text("Set Alias…", "別名をつける…", "Alias vergeben …")) {
                         aliasDraft = mapping?.alias ?? ""
                         aliasCC = cc
                     }
-                    Button("この席を空ける") {
+                    Button(language.text("Clear Assignment", "この席を空ける", "Zuweisung löschen")) {
                         slot.knobMappings = slot.knobMappings.filter { $0.knob != cc }
                         onChanged()
                     }

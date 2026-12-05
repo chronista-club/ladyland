@@ -61,6 +61,7 @@ final class Lpd8EditorModel: ObservableObject {
     @Published var program: Lpd8Program?
     /// 実機から最後に読んだ状態（dirty 判定の基準）
     @Published private(set) var deviceCopy: Lpd8Program?
+    private(set) var failureCopy: AppCopy?
     @Published private(set) var phase: Phase = .idle
     @Published var presets: [String] = Lpd8PresetStore.list()
 
@@ -83,7 +84,9 @@ final class Lpd8EditorModel: ObservableObject {
         burnTask?.cancel()
         burnTask = nil
         deviceCopy = nil
-        fail("機材の使用を解除しました。再開時は実機を読み直してください。")
+        fail(AppCopy("Device use was disabled. Read the device again after enabling it.",
+                     "機材の使用を解除しました。再開時は実機を読み直してください。",
+                     "Geräteverwendung wurde deaktiviert. Gerät nach dem Aktivieren erneut auslesen."))
     }
 
     // MARK: - read / write
@@ -146,7 +149,8 @@ final class Lpd8EditorModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     NSLog("lpd8: ⚠️ PROG %d の読み込みで止まった（phase=%@）",
                         program, String(describing: self.phase))
-                    self.phase = .error("PROG \(program) の読み込みで止まった")
+                    self.setFailure(AppCopy("Read stopped at PROG \(program).", "PROG \(program) の読み込みで止まった",
+                                             "Lesen bei PROG \(program) abgebrochen."))
                     return
                 }
                 self.applyLadylandNumbers()
@@ -159,7 +163,8 @@ final class Lpd8EditorModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     NSLog("lpd8: ⚠️ PROG %d の書き込みで止まった（phase=%@）",
                         program, String(describing: self.phase))
-                    self.phase = .error("PROG \(program) の書き込みで止まった")
+                    self.setFailure(AppCopy("Write stopped at PROG \(program).", "PROG \(program) の書き込みで止まった",
+                                             "Schreiben bei PROG \(program) abgebrochen."))
                     return
                 }
                 if case .error(let message) = self.phase {
@@ -216,7 +221,7 @@ final class Lpd8EditorModel: ObservableObject {
         beginSysEx(.writing)
         pendingWrite = program
         guard send(program.encodeSetFrame()) else {
-            fail("送信できない（LPD8 が見つからない）")
+            fail(AppCopy("Cannot send: LPD8 not found.", "送信できない（LPD8 が見つからない）", "Senden fehlgeschlagen: LPD8 nicht gefunden."))
             return
         }
         // SET には応答がない → 少し置いて GET-back 照合
@@ -249,7 +254,9 @@ final class Lpd8EditorModel: ObservableObject {
             if let pendingWrite, decoded == pendingWrite {
                 phase = .verified
             } else {
-                phase = .error("書き込み照合が一致しない — 実機の状態を read で確認して")
+                setFailure(AppCopy("Write verification failed. Read the current settings from the device.",
+                                   "書き込み照合が一致しない — 実機の状態を read で確認して",
+                                   "Schreibprüfung fehlgeschlagen. Aktuelle Geräteeinstellungen auslesen."))
             }
             pendingWrite = nil
             onEndSysEx?()
@@ -266,7 +273,9 @@ final class Lpd8EditorModel: ObservableObject {
             try Lpd8PresetStore.save(program, name: name)
             presets = Lpd8PresetStore.list()
         } catch {
-            phase = .error("プリセット保存に失敗: \(error.localizedDescription)")
+            let detail = error.localizedDescription
+            setFailure(AppCopy("Could not save preset: \(detail)", "プリセット保存に失敗: \(detail)",
+                               "Preset konnte nicht gespeichert werden: \(detail)"))
         }
     }
 
@@ -288,7 +297,7 @@ final class Lpd8EditorModel: ObservableObject {
 
     private func sendGetWithTimeout(retriesLeft: Int) {
         guard send(Lpd8SysEx.programGetRequest(program: selectedProgram)) else {
-            fail("送信できない（LPD8 が見つからない）")
+            fail(AppCopy("Cannot send: LPD8 not found.", "送信できない（LPD8 が見つからない）", "Senden fehlgeschlagen: LPD8 nicht gefunden."))
             return
         }
         let gen = generation
@@ -298,15 +307,20 @@ final class Lpd8EditorModel: ObservableObject {
             if retriesLeft > 0 {
                 self.sendGetWithTimeout(retriesLeft: retriesLeft - 1)
             } else {
-                self.fail("応答なし（タイムアウト）")
+                self.fail(AppCopy("No response (timeout).", "応答なし（タイムアウト）", "Keine Antwort (Zeitlimit)."))
             }
         }
     }
 
-    private func fail(_ message: String) {
+    private func setFailure(_ copy: AppCopy) {
+        failureCopy = copy
+        phase = .error(copy.ja)
+    }
+
+    private func fail(_ message: AppCopy) {
         generation += 1
         pendingWrite = nil
-        phase = .error(message)
+        setFailure(message)
         onEndSysEx?()
     }
 }

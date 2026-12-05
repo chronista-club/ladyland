@@ -80,6 +80,7 @@ struct MixerView: View {
 
 /// チャンネルストリップ 1 本
 struct MixerStrip: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
     let isSelected: Bool
@@ -133,7 +134,7 @@ struct MixerStrip: View {
                     .foregroundColor(slot.mute ? theme.textPrimary : theme.textSecondary)
             }
             .buttonStyle(.plain)
-            .help(slot.mute ? "ミュート解除" : "ミュート")
+            .help(slot.mute ? language.text("Unmute", "ミュート解除", "Mute aufheben") : language.text("Mute", "ミュート", "Mute"))
         }
         .padding(CreoUITokens.spacingS)
         .frame(width: Self.width)
