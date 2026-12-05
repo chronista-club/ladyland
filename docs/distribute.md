@@ -2,6 +2,87 @@
 
 > 対象: **Apple Silicon (arm64) / macOS 15 以降**（mako 裁定 2026-08-02 で Intel は対象外。2026-10-04 に 3D の机のため 14 → 15）
 
+配布は二系統。日常開発の `--reinstall` と Developer ID 直販の `--dist` / `--publish`
+では Sparkle を使う。Mac App Store / TestFlight の `--mas` では Sparkle を依存・UI・
+バンドル・リンクから外し、更新を App Store に任せる。
+
+## Mac App Store / TestFlight
+
+```bash
+scripts/build-app.sh --mas
+python3 scripts/test-app-bundle.py --mas
+```
+
+`dist/Ladyland.app` を release ビルドする。通常版と同じ出力先を使うため、必要な成果物は
+次のビルド前に退避する。`--mas` は `--install` / `--reinstall` / `--run` / `--dist` /
+`--publish` と併用できない。lane では `dist` の検査まで行い、インストール・実機起動は lead が担当する。
+
+証明書がない Mac でも Sandbox entitlements 付きの ad-hoc `.app` を作り、ローカル検査後に
+終了する。**これは提出用署名でも TestFlight の動作証明でもない**。提出準備は次の順序で行う。
+
+1. Apple Developer の Certificates, Identifiers & Profiles で、macOS の明示 App ID
+   `club.chronista.ladyland` を登録し、App Store Connect に同じ Bundle ID のアプリを作成する。
+2. Xcode の Accounts → Manage Certificates、または Developer サイトで、
+   Apple Distribution（旧名 `3rd Party Mac Developer Application`）と
+   Mac Installer Distribution（Keychain 上の名前は `3rd Party Mac Developer Installer`）を準備する。
+   ビルド Mac の Keychain には証明書と対応する秘密鍵の両方が必要。秘密情報の正本は 1Password に置く。
+3. 上記 App ID と Application 証明書に対応する **Mac App Store 配布用 Provisioning Profile** を作成・ダウンロードする。
+   `LADYLAND_MAS_PROFILE` にパスを指定するか、`~/.config/ladyland/mas.provisionprofile` に置く。
+   profile は署名前に `Contents/embedded.provisionprofile` に入る。期限切れ・App ID 不一致・開発用は拒否する。
+4. 提出用 pkg を生成する。証明書は Keychain から自動検出するが、複数チームがある場合は明示する。
+
+```bash
+LADYLAND_MAS_PROFILE="$HOME/.config/ladyland/mas.provisionprofile" \
+LADYLAND_MAS_APP_IDENTITY="Apple Distribution: Your Company (TEAMID)" \
+LADYLAND_MAS_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: Your Company (TEAMID)" \
+  scripts/build-app.sh --mas-pkg
+```
+
+`--mas` も三点（アプリ証明書・Installer 証明書・profile）が揃えば
+`dist/Ladyland-<version>-mas.pkg` まで作る。`--mas-pkg` は不足時に exit 1、`--mas` は案内して exit 0。
+ローカル検証だけを強制する場合は `LADYLAND_MAS_APP_IDENTITY=-` を指定する。
+`.pkg` の生成後も自動アップロードはしない。直販の公証・staple・DMG・appcast 作成とは独立している。
+
+Transporter で pkg を追加し、検証してから「デリバリ」を実行する。CLI を使う場合は以下。
+`LADYLAND_ASC_PASSWORD` は事前に Keychain に保存したアプリ用パスワードの項目名で、秘密値をコマンドやログに書かない。
+
+```bash
+xcrun altool --validate-app -f 'dist/Ladyland-<version>-mas.pkg' -t macos \
+  -u 'your-apple-id@example.com' -p '@keychain:LADYLAND_ASC_PASSWORD'
+xcrun altool --upload-app -f 'dist/Ladyland-<version>-mas.pkg' -t macos \
+  -u 'your-apple-id@example.com' -p '@keychain:LADYLAND_ASC_PASSWORD'
+```
+
+App Store Connect の処理が完了したら TestFlight でビルドを選び、テスターへ配布する。
+アップロード前に Bundle ID・version・build number を確認し、既存ビルドと重複させない。
+`ITSAppUsesNonExemptEncryption=false` は標準暗号（QUIC TLS）のみを使う前提。独自暗号を導入したら再評価する。
+手順の一次資料: [Apple のアップロード手順](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)、
+[Mac の配布パッケージ](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)。
+
+### Sandbox と AU の実機確認
+
+`fieldd` は通常版も含めて `Contents/Helpers/fieldd` に配置する。MAS では
+`app-sandbox` + `inherit` だけで子プロセスを署名し、親の権限を継承する。
+ログは通常 `/tmp/fieldd.log`、Sandbox 内または従来パスが書込不可なら
+`FileManager.default.temporaryDirectory/fieldd.log` へ出す。
+
+初回は `temporary-exception.audio-unit-host` を付けて外部 AU をホストする。
+例外なしで検証するビルドは以下。署名から例外を取り除き、Info.plist に外部 AU の
+`.loadOutOfProcess` を固定するため、Finder 起動にも反映される。
+
+```bash
+LADYLAND_AU_OUT_OF_PROCESS=1 scripts/build-app.sh --mas
+```
+
+実行時の `LADYLAND_AU_OUT_OF_PROCESS=1` でも外部 AU を切り替えられるが、署名済みの entitlement は変わらない。
+内蔵 LadySynth / LadySampler はプロセス内登録のまま保つ。通常版の既定オプションは従来の `[]`。
+MAS には `disable-library-validation` を入れない。
+
+自動検査は Sparkle 非同梱・非リンク、SU キー無し、Resources 内の Mach-O 不在、署名と Sandbox 権限を確認する。
+TestFlight インストール後の外部 AU・内蔵音源の発音、USB/serial/MIDI、QUIC、fieldd の起動とログ、
+ファイル選択による `.kdl` / `.wav` の読み書き・再起動後の再アクセスは別途実機確認が必要。
+審査の受理・AU 例外の承認は、このローカル検査では確認できない。
+
 ## 配る側の手順
 
 ### 初回だけ: 公証の資格情報を登録

@@ -565,6 +565,7 @@ struct ContentView: View {
                 .keyboardShortcut("d", modifiers: .command)
                 .help(language.text("Debug Log (⌘D)", "Debug ログ（Cmd+D）", "Debug-Protokoll (⌘D)"))
 
+                #if !LADYLAND_APP_STORE
                 if let version = appDelegate.availableUpdateVersion {
                     Button(action: appDelegate.checkForUpdates) {
                         Label(language.text("Update Available", "更新あり", "Update verfügbar"), systemImage: "arrow.down.circle")
@@ -578,6 +579,8 @@ struct ContentView: View {
                         "Version \(version) prüfen. Danach Installation und Neustart auswählen."
                     ))
                 }
+
+                #endif
 
                 Menu {
                     ForEach(AppLanguage.allCases) { option in

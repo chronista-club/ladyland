@@ -35,10 +35,14 @@ final class FieldLink: ObservableObject {
     /// fieldd の場所（fieldd 側 DEFAULT_ADDR と対。台帳の block 取得は宿題）
     static let port: UInt16 = 7879
 
-    /// アプリ同梱の fieldd（build-app.sh が Resources へ入れる。
+    /// アプリ同梱の fieldd（build-app.sh が Helpers へ入れる。
     /// swift run の開発起動には無い — その場合 spawn はしない = 手動 cargo run）
-    private static let bundledFieldd: URL? = Bundle.main.url(
-        forResource: "fieldd", withExtension: nil)
+    private static let bundledFieldd: URL? = {
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fieldd")
+        if FileManager.default.isExecutableFile(atPath: helper.path) { return helper }
+        // 旧バンドルとの互換。
+        return Bundle.main.url(forResource: "fieldd", withExtension: nil)
+    }()
 
     /// 同梱 fieldd の版（`fieldd --version` を 1 回だけ叩いて控える）
     private static let bundledVersion: String? = {
@@ -172,7 +176,7 @@ final class FieldLink: ObservableObject {
         lastSpawn = Date()
         let process = Process()
         process.executableURL = binary
-        // ログの置き場は手動運用（cargo run | tee /tmp/fieldd.log）と揃える
+        // 通常は手動運用と揃え、Sandbox ではコンテナの一時領域へ。
         if let log = try? FileHandle(
             forWritingTo: Self.preparedLogURL()) {
             log.seekToEndOfFile()
@@ -188,11 +192,24 @@ final class FieldLink: ObservableObject {
     }
 
     private static func preparedLogURL() -> URL {
-        let url = URL(fileURLWithPath: "/tmp/fieldd.log")
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
+        let fm = FileManager.default
+        let legacyPath = "/tmp/fieldd.log"
+        let url = logURL(environment: ProcessInfo.processInfo.environment,
+                         temporaryDirectory: fm.temporaryDirectory,
+                         legacyWritable: fm.isWritableFile(atPath: fm.fileExists(atPath: legacyPath) ? legacyPath : "/tmp"))
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil)
         }
         return url
+    }
+
+    nonisolated static func logURL(
+        environment: [String: String], temporaryDirectory: URL, legacyWritable: Bool
+    ) -> URL {
+        if environment["APP_SANDBOX_CONTAINER_ID"] != nil || !legacyWritable {
+            return temporaryDirectory.appendingPathComponent("fieldd.log")
+        }
+        return URL(fileURLWithPath: "/tmp/fieldd.log")
     }
 
     /// 期限つき await（超えたら CancellationError — session が仕切り直す）

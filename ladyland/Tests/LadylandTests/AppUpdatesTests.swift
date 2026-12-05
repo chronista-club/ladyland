@@ -1,3 +1,4 @@
+#if !LADYLAND_APP_STORE
 // mem_1CgGUt6c4wBCNzowECCFsR — 演奏中は更新のダイアログでフォーカスを奪わない。
 import Sparkle
 import Testing
@@ -22,3 +23,5 @@ struct AppUpdatesTests {
             item, andInImmediateFocus: immediateFocus) == false)
     }
 }
+
+#endif

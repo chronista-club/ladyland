@@ -18,6 +18,8 @@
 #   scripts/build-app.sh              # ビルドして ./dist/Ladyland.app を作る
 #   scripts/build-app.sh --install    # さらに /Applications へ配置
 #   scripts/build-app.sh --run        # 作ってそのまま起動
+#   scripts/build-app.sh --mas        # App Store / TestFlight（署名が揃えば pkg も生成）
+#   scripts/build-app.sh --mas-pkg    # 提出用 pkg 必須（署名・profile 不足なら失敗）
 #   scripts/build-app.sh --dist       # 配布物を作る（公証 + staple + DMG）
 #   scripts/build-app.sh --publish    # --dist + その tag の Release へ DMG と署名付き appcast を添付
 #   scripts/build-app.sh --reinstall  # 開発の輪: 終了 → ビルド → 差し替え → 起動
@@ -62,8 +64,12 @@ RUN=0
 MAKE_DIST=0
 PUBLISH=0
 REINSTALL=0
+MAS=0
+MAS_PKG=0
 for arg in "$@"; do
     case "$arg" in
+        --mas) MAS=1 ;;
+        --mas-pkg) MAS=1; MAS_PKG=1 ;;
         --install) INSTALL=1 ;;
         --run) RUN=1 ;;
         --dist) MAKE_DIST=1 ;;
@@ -72,6 +78,29 @@ for arg in "$@"; do
         *) echo "不明な引数: $arg" >&2; exit 2 ;;
     esac
 done
+
+if [ "$MAS" = "1" ] && { [ "$MAKE_DIST" = "1" ] || [ "$INSTALL" = "1" ] || [ "$RUN" = "1" ]; }; then
+    echo "--mas / --mas-pkg は --dist / --publish / --install / --reinstall / --run と併用できません" >&2
+    exit 2
+fi
+# 呼び出し元に残った環境変数で通常ビルドを Store 版にしない。
+export LADYLAND_APP_STORE="$MAS"
+if [ "$MAS" = "1" ]; then
+    MAS_TEMP="$(mktemp -d)"
+    # Sparkle を外すと SwiftPM が pins を書き換える。通常配布の固定版を保持する。
+    if [ -f "$PACKAGE_DIR/Package.resolved" ]; then
+        cp "$PACKAGE_DIR/Package.resolved" "$MAS_TEMP/Package.resolved"
+    fi
+    cleanup_mas() {
+        if [ -f "$MAS_TEMP/Package.resolved" ]; then
+            cp "$MAS_TEMP/Package.resolved" "$PACKAGE_DIR/Package.resolved"
+        else
+            rm -f "$PACKAGE_DIR/Package.resolved"
+        fi
+        rm -rf "$MAS_TEMP"
+    }
+    trap cleanup_mas EXIT
+fi
 
 if [ "$PUBLISH" = "1" ]; then
     # 前提は**ビルドの前に**全部確かめる — 公証まで済んでから落ちると数分が無駄になる
@@ -131,7 +160,9 @@ swift build -c release --product Ladyland
 BIN_DIR="$(swift build -c release --product Ladyland --show-bin-path)"
 BINARY="$BIN_DIR/Ladyland"
 test -x "$BINARY" || { echo "バイナリが見つかりません: $BINARY" >&2; exit 1; }
-test -d "$BIN_DIR/Sparkle.framework" || { echo "Sparkle.framework がありません" >&2; exit 1; }
+if [ "$MAS" = "0" ]; then
+    test -d "$BIN_DIR/Sparkle.framework" || { echo "Sparkle.framework がありません" >&2; exit 1; }
+fi
 if [ "$PUBLISH" = "1" ]; then
     SIGNING_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p)"
     [ "$SIGNING_PUBLIC_KEY" = "$SPARKLE_PUBLIC_KEY" ] || {
@@ -148,11 +179,13 @@ test -x "$FIELDD" || { echo "fieldd が見つかりません: $FIELDD" >&2; exit
 
 echo "==> バンドルを組む"
 rm -rf "$APP"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks" "$CONTENTS/Helpers"
 cp "$BINARY" "$CONTENTS/MacOS/Ladyland"
-ditto "$BIN_DIR/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/Ladyland"
-cp "$FIELDD" "$CONTENTS/Resources/fieldd"
+if [ "$MAS" = "0" ]; then
+    ditto "$BIN_DIR/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/Ladyland"
+fi
+cp "$FIELDD" "$CONTENTS/Helpers/fieldd"
 
 echo "==> AppIcon を生成"
 ICONSET="$(mktemp -d)/Ladyland.iconset"
@@ -173,13 +206,6 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>${SHORT_VERSION#v}</string>
     <key>CFBundleVersion</key><string>${BUILD_VERSION}</string>
     <key>LadylandCommit</key><string>${BUILD_COMMIT}</string>
-    <key>SUFeedURL</key><string>${FEED_URL}</string>
-    <key>SUPublicEDKey</key><string>${SPARKLE_PUBLIC_KEY}</string>
-    <key>SUEnableAutomaticChecks</key><true/>
-    <key>SUScheduledCheckInterval</key><integer>86400</integer>
-    <!-- 演奏中に勝手に適用しない。自動ダウンロード・終了時インストールも許可しない -->
-    <key>SUAllowsAutomaticUpdates</key><false/>
-    <key>SUAutomaticallyUpdate</key><false/>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
@@ -192,6 +218,22 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
+if [ "$MAS" = "1" ]; then
+    /usr/libexec/PlistBuddy -c 'Add :ITSAppUsesNonExemptEncryption bool false' "$CONTENTS/Info.plist"
+    AU_OUT_OF_PROCESS=false
+    if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then AU_OUT_OF_PROCESS=true; fi
+    /usr/libexec/PlistBuddy -c "Add :LadylandAUOutOfProcess bool $AU_OUT_OF_PROCESS" "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Ladyland uses audio input for live performance.' "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :NSLocalNetworkUsageDescription string Ladyland connects to your local MIDI and performance services.' "$CONTENTS/Info.plist"
+else
+    /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $FEED_URL" "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :SUEnableAutomaticChecks bool true' "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :SUScheduledCheckInterval integer 86400' "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :SUAllowsAutomaticUpdates bool false' "$CONTENTS/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :SUAutomaticallyUpdate bool false' "$CONTENTS/Info.plist"
+fi
+
 # 署名: Developer ID があればそれを使い、無ければ ad-hoc に落ちる。
 #
 # Developer ID + Hardened Runtime にすると**公証に出せる** = 他の Mac へ
@@ -201,8 +243,56 @@ PLIST
 # ⚠️ Hardened Runtime は既定で library validation を効かせ、**別 Team の
 # dylib（= 第三者 AU プラグイン）の読み込みを拒否する**。ladyland は AU ホスト
 # なので Ladyland.entitlements で明示的に外す（DAW が軒並みそうしているのと同じ）。
+if [ "$MAS" = "1" ]; then
+    # find-identity の検索結果が 0 件でも set -e / pipefail で終了しない。
+    IDENTITY="${LADYLAND_MAS_APP_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -nE '/"(3rd Party Mac Developer Application|Apple Distribution):/s/.*"(.*)"/\1/p' | head -1)}"
+    IDENTITY="${IDENTITY:--}"
+    MAS_PROFILE="${LADYLAND_MAS_PROFILE:-$HOME/.config/ladyland/mas.provisionprofile}"
+    if [ -n "${LADYLAND_MAS_PROFILE:-}" ] && [ ! -f "$MAS_PROFILE" ]; then
+        echo "LADYLAND_MAS_PROFILE が見つかりません: $MAS_PROFILE" >&2
+        exit 1
+    fi
+    cp "$REPO_ROOT/scripts/Ladyland-mas.entitlements" "$MAS_TEMP/app.entitlements"
+    if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then
+        /usr/libexec/PlistBuddy -c 'Delete :com.apple.security.temporary-exception.audio-unit-host' "$MAS_TEMP/app.entitlements"
+    fi
+    if [ -f "$MAS_PROFILE" ]; then
+        # profile の App ID / Team ID を署名へ引き継ぐ（TestFlight の識別に必要）。
+        security cms -D -i "$MAS_PROFILE" > "$MAS_TEMP/profile.plist"
+        python3 "$REPO_ROOT/scripts/mas-profile.py" "$MAS_TEMP/profile.plist" "$MAS_TEMP/app.entitlements"
+        cp "$MAS_PROFILE" "$CONTENTS/embedded.provisionprofile"
+    fi
+    echo "==> MAS 署名: $IDENTITY"
+    codesign --force --sign "$IDENTITY" \
+        --entitlements "$REPO_ROOT/scripts/fieldd-mas.entitlements" "$CONTENTS/Helpers/fieldd"
+    codesign --force --sign "$IDENTITY" --entitlements "$MAS_TEMP/app.entitlements" "$APP"
+    codesign --verify --deep --strict --verbose=1 "$APP"
+    python3 "$REPO_ROOT/scripts/test-app-bundle.py" --mas
+    INSTALLER_IDENTITY="${LADYLAND_MAS_INSTALLER_IDENTITY:-$(security find-identity -v 2>/dev/null \
+        | sed -nE '/"3rd Party Mac Developer Installer:/s/.*"(.*)"/\1/p' | head -1)}"
+    PKG="$DIST/Ladyland-${SHORT_VERSION}-mas.pkg"
+    # 前回の pkg を今回の成果物として取り違えない。
+    rm -f "$PKG"
+    if [ "$IDENTITY" != "-" ] && [ -n "$INSTALLER_IDENTITY" ] && [ "$INSTALLER_IDENTITY" != "-" ] && [ -f "$MAS_PROFILE" ]; then
+        productbuild --component "$APP" /Applications --sign "$INSTALLER_IDENTITY" "$PKG"
+        pkgutil --check-signature "$PKG"
+        echo "==> MAS pkg: $PKG（未アップロード）"
+    else
+        cat <<GUIDE
+==> MAS .app のローカル検証まで完了: $APP
+TestFlight 提出には Apple Distribution（または 3rd Party Mac Developer Application）、
+3rd Party Mac Developer Installer の証明書と秘密鍵、および Mac App Store 用 Provisioning Profile が必要です。
+LADYLAND_MAS_APP_IDENTITY / LADYLAND_MAS_INSTALLER_IDENTITY / LADYLAND_MAS_PROFILE を指定し、
+scripts/build-app.sh --mas-pkg で提出用 pkg を作成してください。
+Transporter に pkg を追加して検証・デリバリ、または xcrun altool --upload-app を使います。
+認証情報の扱いと手順: docs/distribute.md（このスクリプトはアップロードしません）。
+GUIDE
+        if [ "$MAS_PKG" = "1" ]; then exit 1; fi
+    fi
+else
 IDENTITY="${LADYLAND_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
-    | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/')}"
+    | sed -nE '/"Developer ID Application:/s/.*"(.*)"/\1/p' | head -1)}"
 
 if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
     echo "==> Developer ID で署名 + Hardened Runtime"
@@ -216,7 +306,7 @@ if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$CONTENTS/Frameworks/Sparkle.framework"
     # 同梱 fieldd（ネスト実行ファイル）も個別に署名 — 公証はこれが無いと弾く
     codesign --force --options runtime \
-        --sign "$IDENTITY" "$CONTENTS/Resources/fieldd"
+        --sign "$IDENTITY" "$CONTENTS/Helpers/fieldd"
     codesign --force --options runtime \
         --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
         --sign "$IDENTITY" "$CONTENTS/MacOS/Ladyland"
@@ -228,6 +318,8 @@ else
     echo "==> ad-hoc 署名（Developer ID 未指定、または LADYLAND_SIGN_IDENTITY=-）"
     codesign --force --deep --sign - "$APP" 2>/dev/null
 fi
+
+fi # MAS / Developer ID 署名
 
 # Finder / Dock にアイコンを認識させる（キャッシュが古いままだと白いまま）
 touch "$APP"

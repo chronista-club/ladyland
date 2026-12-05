@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 
 import PackageDescription
+import Foundation
+
+let appStore = ProcessInfo.processInfo.environment["LADYLAND_APP_STORE"] == "1"
+let distributionSettings: [SwiftSetting] = appStore ? [.define("LADYLAND_APP_STORE")] : []
 
 let package = Package(
     name: "ladyland",
@@ -10,7 +14,6 @@ let package = Package(
         .macOS(.v15)
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
         .package(url: "https://github.com/chronista-club/lnx.git", exact: "0.3.0"),
         // creo-ui デザインシステム（Creo エコシステム共通の視覚言語）。
         // GitHub URL 参照はルートに Package.swift が無いため未対応 — 艦隊の
@@ -22,7 +25,7 @@ let package = Package(
         // SQLite ツールキット — 接続を直接触らせない設計（DatabaseQueue が
         // 書き込みを直列化）なので、競合を「解決」せず存在させない構造に載る
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
-    ],
+    ] + (appStore ? [] : [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0")]),
     targets: [
         .target(name: "StoryKit", swiftSettings: [.swiftLanguageMode(.v5)]),
         // LPD8 mk2 SysEx の純粋層 + CoreMIDI 送信（design/06 §8）。
@@ -60,18 +63,17 @@ let package = Package(
                 "Lpd8Kit",
                 "RotoKit",
                 "KeystageKit",
-                .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "LnxClient", package: "lnx"),
                 .product(name: "CreoUI", package: "swift"),
                 .product(name: "UnisonClient", package: "club-unison"),
                 .product(name: "GRDB", package: "GRDB.swift")
-            ],
+            ] + (appStore ? [] : [.product(name: "Sparkle", package: "Sparkle")]),
             path: "Sources/Ladyland",
             swiftSettings: [
                 // Swift Testing の swift test 統合には tools 6.0 が必要。
                 // 言語モードは v5 に留め、strict concurrency への移行は別途判断する
                 .swiftLanguageMode(.v5)
-            ]
+            ] + distributionSettings
         ),
         // 機材測定ベンチ集（本体とは独立、8/8 本番には不使用）。
         // cortex の rigcheck の Swift 側相棒 — swift run RigBench で一覧
@@ -89,7 +91,7 @@ let package = Package(
             path: "Tests/LadylandTests",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
-            ]
+            ] + distributionSettings
         ),
     ]
 )
