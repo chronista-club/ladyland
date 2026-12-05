@@ -41,6 +41,8 @@ Ladyland メニューから新しい公開版を確認し、利用者が選ん�
 
 ## やってはいけない
 
+- MAS 版に Sparkle、SU キー、`disable-library-validation` を混ぜる。
+
 - Midistage の `SUAutomaticallyUpdate=true` をそのまま移す。
 - 定期確認で `immediateFocus=true` を理由にダイアログを許可する。
 - 更新のためにアプリを kill し、保存や MIDI 切断を飛ばす。
@@ -59,3 +61,10 @@ Ladyland メニューから新しい公開版を確認し、利用者が選ん�
 ## Status log
 
 - 2026-10-22: 導入実装。適用・再起動は手動、定期通知はフッターに限定する裁定を記録。
+- 2026-12-06: MAS / TestFlight 系統を追加（`mem_1ChjJcKJWi4fM4KsYKVJnf`）。
+  `LADYLAND_APP_STORE=1` では Package.swift の依存から Sparkle を除外し、本体・テスト双方へ
+  同名の条件コンパイルを適用。メニューとフッターの更新 UI も生成しない。
+  `--mas` は通常配布と排他的で、Sandbox 署名と pkg 生成を担う。両系統とも fieldd は
+  `Contents/Helpers` に置き、旧 Resources 配置の読み取り互換を保つ。外部 AU の別プロセス化は
+  build 時の `LADYLAND_AU_OUT_OF_PROCESS=1` で plist と署名を揃え、内蔵音源は対象外にする。
+  提出・実機の検証境界と証明書の準備は [配布手順](../docs/distribute.md) に記載。

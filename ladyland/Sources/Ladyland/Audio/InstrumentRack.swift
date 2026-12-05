@@ -12,6 +12,23 @@
 import AVFoundation
 import Combine
 
+enum AudioUnitLoading {
+    static func options(
+        for description: AudioComponentDescription,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        outOfProcessRequired: Bool = Bundle.main.object(forInfoDictionaryKey: "LadylandAUOutOfProcess") as? Bool ?? false
+    ) -> AudioComponentInstantiationOptions {
+        // プロセス内登録の自作音源は hosting service から見えない。
+        let builtIn = [LadySynth.registeredDescription, LadySampler.registeredDescription].contains {
+            $0.componentType == description.componentType
+                && $0.componentSubType == description.componentSubType
+                && $0.componentManufacturer == description.componentManufacturer
+        }
+        return !builtIn && (outOfProcessRequired || environment["LADYLAND_AU_OUT_OF_PROCESS"] == "1")
+            ? .loadOutOfProcess : []
+    }
+}
+
 /// MIDI バイト列の生成 — 純関数（テスト対象）
 enum MIDIBytes {
     /// 全 16ch への All Notes Off (CC123) + サスティンオフ (CC64=0)。
@@ -1140,7 +1157,8 @@ final class InstrumentRack: ObservableObject {
         // 差し替え時は旧ノードを外す
         unload(slot)
 
-        let unit = try await AVAudioUnit.instantiate(with: description, options: [])
+        let unit = try await AVAudioUnit.instantiate(
+            with: description, options: AudioUnitLoading.options(for: description))
         guard unit is AVAudioUnitMIDIInstrument else {
             throw NSError(
                 domain: "ladyland", code: 1,
