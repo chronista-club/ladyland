@@ -66,4 +66,27 @@ struct WorkspaceLayoutTests {
             #expect(tab.inspectorTab == .track)
         }
     }
+
+    // mem_1ChiPVMuekqJvenvAN1NfM
+    @Test("上部 8 ノブ帯を廃止しても BPM・トランスポート・キープバッジがタブヘッダに導出される")
+    func workspaceHeaderHUD() {
+        let idle = WorkspaceHUD()
+        #expect(idle.bpmText == nil)
+        #expect(idle.transportText == nil)
+        #expect(idle.latchText == nil)
+
+        let active = WorkspaceHUD(
+            clockBPM: 124.26,
+            tempoSyncEnabled: false,
+            transport: TransportReadout.make(positionSeconds: 2.0, bpm: 120.0, recordArmed: true),
+            latchEngaged: true,
+            latchSustaining: 4
+        )
+        #expect(active.bpmText == "124.3")
+        #expect(active.transportText == "2.1")
+        #expect(active.latchText == "キープ中 4 音")
+
+        let latchZero = WorkspaceHUD(latchEngaged: true, latchSustaining: 0)
+        #expect(latchZero.latchText == "キープ中")
+    }
 }

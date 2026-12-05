@@ -52,6 +52,29 @@ enum WorkspaceTab: String, Codable, CaseIterable {
     }
 }
 
+/// ワークスペース上部タブバー右側に統合する演奏状態バッジの純粋導出。
+struct WorkspaceHUD: Equatable {
+    var clockBPM: Double?
+    var tempoSyncEnabled: Bool = true
+    var transport: TransportReadout?
+    var latchEngaged: Bool = false
+    var latchSustaining: Int = 0
+
+    var bpmText: String? {
+        clockBPM.map { String(format: "%.1f", $0) }
+    }
+
+    var transportText: String? {
+        guard let transport else { return nil }
+        return transport.barBeatText ?? transport.elapsedText
+    }
+
+    var latchText: String? {
+        guard latchEngaged else { return nil }
+        return latchSustaining > 0 ? "キープ中 \(latchSustaining) 音" : "キープ中"
+    }
+}
+
 /// window.json と Pane が参照する面（mako 裁定 2026-08-06 → `Surface` の doc）。
 ///
 /// ⚠️ **raw 値は `window.json` に保存される**。変えると保存済みの設定が
