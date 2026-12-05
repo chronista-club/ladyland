@@ -13,28 +13,45 @@
 import CreoUI
 import SwiftUI
 
+enum SettingsTab {
+    case midiGear, audioOutput, lpd8, keyScale, appearance, window, snapshots
+
+    func title(in language: AppLanguage) -> String {
+        switch self {
+        case .midiGear: language.text("MIDI Gear", "MIDI 機材", "MIDI-Geräte")
+        case .audioOutput: language.text("Audio Output", "オーディオ出力", "Audio-Ausgang")
+        case .lpd8: language.text("LPD8", "LPD8", "LPD8")
+        case .keyScale: language.text("Key & Scale", "キー・スケール", "Tonart & Skala")
+        case .appearance: language.text("Appearance", "外観", "Darstellung")
+        case .window: language.text("Window", "ウィンドウ", "Fenster")
+        case .snapshots: language.text("Snapshots", "スナップショット", "Snapshots")
+        }
+    }
+}
+
 struct SettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         TabView {
             MIDIUseSettingsView(session: appState.midiUse)
-                .tabItem { Label("MIDI 機材", systemImage: "pianokeys") }
+                .tabItem { Label(SettingsTab.midiGear.title(in: language), systemImage: "pianokeys") }
             AudioOutputSettingsView()
-                .tabItem { Label("オーディオ出力", systemImage: "speaker.wave.2") }
+                .tabItem { Label(SettingsTab.audioOutput.title(in: language), systemImage: "speaker.wave.2") }
             Lpd8SettingsView()
-                .tabItem { Label("LPD8", systemImage: "circle.grid.2x2") }
+                .tabItem { Label(SettingsTab.lpd8.title(in: language), systemImage: "circle.grid.2x2") }
             // Keystage は R sidebar の面へ移した（2026-08-14 — ROTO と同じ道。
             // 冒頭の「同じものが 2 か所にあると分からなくなる」裁定に従いここから撤去）
             KeyScaleSettingsView()
-                .tabItem { Label("キー・スケール", systemImage: "music.note") }
+                .tabItem { Label(SettingsTab.keyScale.title(in: language), systemImage: "music.note") }
             AppearanceSettingsView()
-                .tabItem { Label("外観", systemImage: "paintpalette") }
+                .tabItem { Label(SettingsTab.appearance.title(in: language), systemImage: "paintpalette") }
             WindowSettingsView()
-                .tabItem { Label("ウィンドウ", systemImage: "macwindow") }
+                .tabItem { Label(SettingsTab.window.title(in: language), systemImage: "macwindow") }
             SnapshotSettingsView()
-                .tabItem { Label("スナップショット", systemImage: "square.and.arrow.up.on.square") }
+                .tabItem { Label(SettingsTab.snapshots.title(in: language), systemImage: "square.and.arrow.up.on.square") }
         }
         .padding(CreoUITokens.spacingL)
         .frame(minWidth: 720, minHeight: 560)
@@ -44,20 +61,25 @@ struct SettingsView: View {
 
 /// オーディオ出力タブ — デバイス一覧から選んで即切替（design/06 §8）
 struct AudioOutputSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-            Text("出力デバイス")
+            Text(language.text("Output Device", "出力デバイス", "Ausgabegerät"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
-            Picker("出力デバイス", selection: Binding(
+            Picker(language.text("Output Device", "出力デバイス", "Ausgabegerät"), selection: Binding(
                 get: { appState.rack.outputDeviceUID ?? "" },
                 set: { appState.switchOutput(uid: $0) }
             )) {
-                Text("既定（L6max 優先 → OS 既定）").tag("")
+                Text(language.text(
+                    "Default (prefer L6max, then system default)",
+                    "既定（L6max 優先 → OS 既定）",
+                    "Standard (bevorzugt L6max, sonst Systemstandard)"
+                )).tag("")
                 ForEach(appState.outputDevices) { device in
                     Text(device.name).tag(device.uid)
                 }
@@ -65,7 +87,11 @@ struct AudioOutputSettingsView: View {
             .pickerStyle(.radioGroup)
             .labelsHidden()
 
-            Text("切替時に音が一瞬途切れます。選択は保存され、次回起動時に再適用（デバイス不在時は既定へフォールバック）。")
+            Text(language.text(
+                "Switching briefly interrupts audio. Your choice is restored at launch, with the default used if the device is unavailable.",
+                "切替時に音が一瞬途切れます。選択は保存され、次回起動時に再適用（デバイス不在時は既定へフォールバック）。",
+                "Beim Umschalten wird der Ton kurz unterbrochen. Beim Start wird die Auswahl wiederhergestellt. Fehlt das Gerät, greift der Standard."
+            ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -85,12 +111,25 @@ struct AudioOutputSettingsView: View {
 /// （stage / desk / chip / log）は**視距離と役割で決まっていて好みではない** —
 /// ステージから読めるかどうかは調整で壊せてはいけない。
 struct AppearanceSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject private var store = ThemeStore.shared
+    @ObservedObject private var languageStore = LanguageStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-            Text("色の系統")
+            Text(language.text("Language", "言語", "Sprache"))
+                .font(LadylandFont.deskHeading)
+                .foregroundColor(theme.textPrimary)
+            Picker(language.text("Language", "言語", "Sprache"), selection: $languageStore.language) {
+                ForEach(AppLanguage.allCases) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Text(language.text("Color Theme", "色の系統", "Farbthema"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
@@ -104,7 +143,7 @@ struct AppearanceSettingsView: View {
                         )
                         .foregroundColor(
                             store.family == family ? theme.brandPrimary : theme.textTertiary)
-                        Text(family.label)
+                        Text(family.localizedLabel(in: language))
                             .font(LadylandFont.deskBody)
                             .foregroundColor(theme.textPrimary)
                         Spacer(minLength: CreoUITokens.spacingS)
@@ -121,28 +160,25 @@ struct AppearanceSettingsView: View {
 
             Divider()
 
-            Text("明暗")
+            Text(language.text("Appearance Mode", "明暗", "Hell / Dunkel"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
-            Picker("明暗", selection: Binding(
+            Picker(language.text("Appearance Mode", "明暗", "Hell / Dunkel"), selection: Binding(
                 get: { store.appearance }, set: { store.appearance = $0 }
             )) {
                 ForEach(ThemeAppearance.allCases) { appearance in
-                    Text(appearance.label).tag(appearance)
+                    Text(appearance.localizedLabel(in: language)).tag(appearance)
                 }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
 
-            Text(
-                """
-                いま切り替わり、次回起動にも引き継がれます（`rack.json` に同居）。
-                **既定はダーク** — 客席が暗いので、明るい画面はステージで目が眩みます。
-                レベルメーターの色（緑 → 黄 → 赤）も系統に合わせて変わりますが、\
-                **何 dB で赤くなるかは変わりません** — それは音の事実で、見た目の好みではないためです。
-                """
-            )
+            Text(language.text(
+                "Theme changes apply immediately and are restored at launch. Dark is the default for stage use. Meter colors follow the theme, with the same dB thresholds.",
+                "テーマは即座に切り替わり、次回起動時に復元されます。舞台向けの既定はダークです。メーターの色はテーマに従い、dB のしきい値は共通です。",
+                "Das Thema wechselt sofort und wird beim Start wiederhergestellt. Dunkel ist der Standard für die Bühne. Die Pegelfarben folgen dem Thema bei gleichen dB-Schwellen."
+            ))
             .font(LadylandFont.deskCaption)
             .foregroundColor(theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
@@ -156,32 +192,31 @@ struct AppearanceSettingsView: View {
 /// ウィンドウタブ — 起動時の表示モード（mako 裁定 2026-08-01）。
 /// 切替は即座に効き、そのまま次回起動の既定になる
 struct WindowSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-            Text("表示モード")
+            Text(language.text("Window Mode", "表示モード", "Fenstermodus"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
-            Picker("表示モード", selection: Binding(
+            Picker(language.text("Window Mode", "表示モード", "Fenstermodus"), selection: Binding(
                 get: { appState.windowPlacement.mode },
                 set: { appState.windowPlacement.setMode($0) }
             )) {
-                Text("フルスクリーン").tag(WindowMode.fullscreen)
-                Text("ウィンドウ").tag(WindowMode.windowed)
+                Text(language.text("Full Screen", "フルスクリーン", "Vollbild")).tag(WindowMode.fullscreen)
+                Text(language.text("Window", "ウィンドウ", "Fenster")).tag(WindowMode.windowed)
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
 
-            Text(
-                """
-                いま切り替わり、次回起動にも引き継がれます（緑ボタン / ⌃⌘F での切替も同じように記憶）。
-                ウィンドウモードは画面と位置も覚えます — 覚えた画面が無ければ内蔵ディスプレイ、\
-                それも無ければ先頭の画面へフォールバックし、枠が画面外に落ちていたら押し戻します。
-                """
-            )
+            Text(language.text(
+                "Changes apply immediately and are restored at launch, including changes made with the green button or ⌃⌘F. Window mode remembers the display and position. If the saved display is missing, Ladyland uses the built-in display or the first available display and keeps the window visible.",
+                "今すぐ切り替わり、緑ボタンや ⌃⌘F による変更も次回起動時に復元されます。ウィンドウモードでは画面と位置を記憶します。保存した画面がなければ、内蔵または利用可能な最初の画面にウィンドウを表示します。",
+                "Änderungen gelten sofort und werden beim Start wiederhergestellt, auch nach Wechseln per grüner Taste oder ⌃⌘F. Der Fenstermodus merkt sich Bildschirm und Position. Fehlt der gespeicherte Bildschirm, bleibt das Fenster auf dem eingebauten oder dem ersten verfügbaren Bildschirm sichtbar."
+            ))
             .font(LadylandFont.deskCaption)
             .foregroundColor(theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
@@ -194,22 +229,27 @@ struct WindowSettingsView: View {
 
 /// LPD8 タブ — LED フィードバック設定 + プログラムエディタ
 struct Lpd8SettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-                Text("LED フィードバック")
+                Text(language.text("LED Feedback", "LED フィードバック", "LED-Feedback"))
                     .font(LadylandFont.deskHeading)
                     .foregroundColor(theme.textPrimary)
 
-                Toggle("パッド LED フィードバック", isOn: Binding(
+                Toggle(language.text("Pad LED Feedback", "パッド LED フィードバック", "Pad-LED-Feedback"), isOn: Binding(
                     get: { appState.ledBus.enabled },
                     set: { appState.setLedFeedback($0) }
                 ))
 
-                Text("選択スロットの flash と音量連動の輝度をパッドに表示します。オフで即全消灯（ステージの非常口）。LED の上書きは LPD8 を挿し直すと本体設定の色に戻ります。")
+                Text(language.text(
+                    "Pads flash for the selected Slot and reflect its volume through brightness. Turning this off clears all LEDs immediately. Reconnect the LPD8 to restore its own colors.",
+                    "選択スロットの flash と音量連動の輝度をパッドに表示します。オフで即全消灯（ステージの非常口）。LED の上書きは LPD8 を挿し直すと本体設定の色に戻ります。",
+                    "Die Pads blinken für den gewählten Slot und zeigen seine Lautstärke durch Helligkeit an. Ausschalten löscht alle LEDs sofort. Erneutes Anschließen stellt die Gerätefarben wieder her."
+                ))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -218,16 +258,16 @@ struct Lpd8SettingsView: View {
 
                 // ダンパーペダルの役割（mako 裁定 2026-08-03）。
                 // ペダルは 1 本しかないのに用途が 2 つある — 曲ごとに選ぶ
-                Text("ダンパーペダル")
+                Text(language.text("Sustain Pedal", "ダンパーペダル", "Sustain-Pedal"))
                     .font(LadylandFont.deskHeading)
                     .foregroundColor(theme.textPrimary)
 
-                Picker("ペダルの役割", selection: Binding(
+                Picker(language.text("Pedal Function", "ペダルの役割", "Pedalfunktion"), selection: Binding(
                     get: { appState.pedalMode },
                     set: { appState.pedalMode = $0 }
                 )) {
                     ForEach(PedalMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+                        Text(mode.localizedLabel(in: language)).tag(mode)
                     }
                 }
                 .pickerStyle(.radioGroup)
@@ -235,15 +275,23 @@ struct Lpd8SettingsView: View {
                 // 逆極性のペダル対応（mako 報告 2026-08-14「キープが逆」—
                 // 踏むと閉じる/開くの 2 種がある。入口で反転するので
                 // キープもネイティブ sustain も割当も全部揃う）
-                Toggle("極性を反転（踏むと離すが逆のペダル）", isOn: Binding(
+                Toggle(language.text("Invert Pedal Polarity", "極性を反転（踏むと離すが逆のペダル）", "Pedalpolarität umkehren"), isOn: Binding(
                     get: { appState.pedalInverted },
                     set: { appState.pedalInverted = $0 }
                 ))
                 .toggleStyle(.switch)
 
                 Text(
-                    "キープ = 踏んでいる間ノートを保持（両手が空く）。CC64 は楽器へも素通しするのでプラグイン側のサスティンも効きます。\n"
-                        + "割当 = CC64 を割当一覧の一級市民にして、ペダルで好きなパラメータを動かします（キープはしません）。未割当ならこれまでどおり楽器へ素通し。"
+                    language.text(
+                        "Hold keeps the notes sounding while the pedal is down. CC64 also reaches the instrument, so plug-in sustain still works.\n",
+                        "キープ = 踏んでいる間ノートを保持（両手が空く）。CC64 は楽器へも素通しするのでプラグイン側のサスティンも効きます。\n",
+                        "Halten lässt die Noten bei gedrücktem Pedal weiterklingen. CC64 erreicht auch das Instrument, damit Sustain im Plug-in funktioniert.\n"
+                    )
+                        + language.text(
+                            "Assign lets the pedal control a parameter via CC64 with Hold disabled. Unassigned CC64 goes straight to the instrument.",
+                            "割当 = CC64 を割当一覧の一級市民にして、ペダルで好きなパラメータを動かします（キープはしません）。未割当ならこれまでどおり楽器へ素通し。",
+                            "Zuweisen steuert per CC64 einen Parameter und deaktiviert Halten. Ohne Zuweisung geht CC64 direkt an das Instrument."
+                        )
                 )
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
@@ -261,17 +309,18 @@ struct Lpd8SettingsView: View {
 
 /// キー・スケールタブ — LED 基本色の源（ルート = 暖色 / 内 = 淡 / 外 = 消灯）
 struct KeyScaleSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-            Text("キー・スケール")
+            Text(language.text("Key & Scale", "キー・スケール", "Tonart & Skala"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
             HStack(spacing: CreoUITokens.spacingM) {
-                Picker("ルート", selection: Binding(
+                Picker(language.text("Root Note", "ルート", "Grundton"), selection: Binding(
                     get: { appState.keyScale.root },
                     set: { appState.keyScale.root = $0 }
                 )) {
@@ -281,18 +330,22 @@ struct KeyScaleSettingsView: View {
                 }
                 .frame(maxWidth: 120)
 
-                Picker("スケール", selection: Binding(
+                Picker(language.text("Scale", "スケール", "Skala"), selection: Binding(
                     get: { appState.keyScale.scale },
                     set: { appState.keyScale.scale = $0 }
                 )) {
                     ForEach(ScaleKind.allCases, id: \.self) { kind in
-                        Text(kind.displayName).tag(kind)
+                        Text(kind.localizedName(in: language)).tag(kind)
                     }
                 }
                 .frame(maxWidth: 240)
             }
 
-            Text("パッド LED の基本色に反映: ルート音 = オレンジ / スケール内 = 青 / 外 = 消灯。LPD8 をセカンドキーボードとして弾くときの道しるべ。")
+            Text(language.text(
+                "Pad LEDs guide you when playing the LPD8 as a second keyboard: orange for the root note, blue for notes in the scale, and off for other notes.",
+                "パッド LED の基本色に反映: ルート音 = オレンジ / スケール内 = 青 / 外 = 消灯。LPD8 をセカンドキーボードとして弾くときの道しるべ。",
+                "Die Pad-LEDs helfen beim Spielen des LPD8 als Zweittastatur: Orange für den Grundton, Blau für Töne der Skala, aus für andere Töne."
+            ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

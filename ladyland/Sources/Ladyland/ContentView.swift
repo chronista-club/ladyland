@@ -17,6 +17,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.creoTheme) private var theme
+    @Environment(\.appLanguage) private var language
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var appDelegate: AppDelegate
 
@@ -103,10 +104,10 @@ struct ContentView: View {
     /// 増えるほど、演奏中に「今どのくらいか」を確かめる手間が減る
     private var inspectorTabs: some View {
         HStack(spacing: 2) {
-            tabButton(SurfaceTab.track.title, icon: SurfaceTab.track.icon, selected: inspectorTab == .track) {
+            tabButton(SurfaceTab.track.localizedTitle(in: language), icon: SurfaceTab.track.icon, selected: inspectorTab == .track) {
                 inspectorTab = .track
             }
-            tabButton("Gear", icon: "gearshape", selected: inspectorTab != .track) {
+            tabButton(language.text("Gear", "機材", "Geräte"), icon: "gearshape", selected: inspectorTab != .track) {
                 if inspectorTab == .track { inspectorTab = .roto }
             }
         }
@@ -115,7 +116,7 @@ struct ContentView: View {
     private var gearTabs: some View {
         HStack(spacing: 2) {
             ForEach(SurfaceTab.gearTabs, id: \.self) { tab in
-                tabButton(tab.title, icon: tab.icon, selected: inspectorTab == tab) {
+                tabButton(tab.localizedTitle(in: language), icon: tab.icon, selected: inspectorTab == tab) {
                     inspectorTab = tab
                 }
             }
@@ -150,8 +151,12 @@ struct ContentView: View {
                 .foregroundStyle(theme.textSecondary)
         }
         .buttonStyle(.borderless)
-        .help("別ウィンドウで開く")
-        .accessibilityLabel("\(pane.title) を別ウィンドウで開く")
+        .help(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen"))
+        .accessibilityLabel(language.text(
+            "Open \(pane.localizedTitle(in: language)) in Separate Window",
+            "\(pane.localizedTitle(in: language)) を別ウィンドウで開く",
+            "\(pane.localizedTitle(in: language)) in eigenem Fenster öffnen"
+        ))
     }
 
     private var splitter: some View {
@@ -230,7 +235,11 @@ struct ContentView: View {
                                 .buttonStyle(.borderless)
                                 .disabled(appState.rotoPage >= RotoPageLayout.smartPageCount - 1)
                             }
-                            .help("ROTO のページを繰る（⌥← / ⌥→、⌥< / ⌥>）")
+                            .help(language.text(
+                                "Change ROTO page (⌥← / ⌥→, ⌥< / ⌥>)",
+                                "ROTO のページを繰る（⌥← / ⌥→、⌥< / ⌥>）",
+                                "ROTO-Seite wechseln (⌥← / ⌥→, ⌥< / ⌥>)"
+                            ))
                         }
                         Button {
                             assignSidebarExpanded = false
@@ -239,7 +248,7 @@ struct ContentView: View {
                                 .foregroundColor(theme.textSecondary)
                         }
                         .buttonStyle(.borderless)
-                        .help("rail に畳む")
+                        .help(language.text("Collapse Inspector", "rail に畳む", "Inspektor einklappen"))
                     }
                     if let pane = PaneID(surface: inspectorTab) {
                         gearTabs
@@ -291,7 +300,7 @@ struct ContentView: View {
                             .foregroundColor(theme.textSecondary)
                     }
                     .buttonStyle(.borderless)
-                    .help("Inspector を開く")
+                    .help(language.text("Show Inspector", "Inspector を開く", "Inspektor öffnen"))
                     Spacer()
                 }
                 .padding(.vertical, CreoUITokens.spacingM)
@@ -309,7 +318,7 @@ struct ContentView: View {
                 Image(systemName: debugLogExpanded ? "chevron.down" : "chevron.right")
                     .font(LadylandFont.caption)
                     .foregroundColor(theme.textSecondary)
-                Text("ログ")
+                Text(language.text("Log", "ログ", "Protokoll"))
                     .font(LadylandFont.caption)
                 Spacer()
             }
@@ -317,7 +326,15 @@ struct ContentView: View {
             .padding(.vertical, CreoUITokens.spacingS)
             .contentShape(Rectangle())
             .onTapGesture { debugLogExpanded.toggle() }
-            .help(debugLogExpanded ? "ログを畳む" : "ログを開く")
+            .help(debugLogExpanded ? language.text(
+                "Collapse Log",
+                "ログを畳む",
+                "Protokoll einklappen"
+            ) : language.text(
+                "Expand Log",
+                "ログを開く",
+                "Protokoll ausklappen"
+            ))
 
             if debugLogExpanded {
                 Divider()
@@ -339,7 +356,7 @@ struct ContentView: View {
         return HStack(spacing: CreoUITokens.spacingS) {
             HStack(spacing: 2) {
                 ForEach(WorkspaceTab.allCases, id: \.self) { tab in
-                    tabButton(tab.title, icon: tab.icon, selected: selected == tab) {
+                    tabButton(tab.localizedTitle(in: language), icon: tab.icon, selected: selected == tab) {
                         appState.windowPlacement.workspaceTab = tab
                     }
                 }
@@ -365,8 +382,16 @@ struct ContentView: View {
                 .background(Capsule().fill(theme.surfaceBgEmphasis))
                 .help(
                     hud.tempoSyncEnabled
-                        ? "Keystage のテンポ。プラグインへ渡している"
-                        : "Keystage のテンポ。同期は切ってある（プラグインは自前の既定で動く）"
+                        ? language.text(
+                            "Keystage tempo, synced to plug-ins",
+                            "Keystage のテンポ。プラグインへ渡している",
+                            "Keystage-Tempo, mit Plug-ins synchronisiert"
+                        )
+                        : language.text(
+                            "Keystage tempo. Sync is off, plug-ins use their own tempo.",
+                            "Keystage のテンポ。同期は切ってある（プラグインは自前の既定で動く）",
+                            "Keystage-Tempo. Sync ist aus, Plug-ins verwenden ihr eigenes Tempo."
+                        )
                 )
         }
         if let transportText = hud.transportText, let transport = hud.transport {
@@ -383,11 +408,15 @@ struct ContentView: View {
             .padding(.vertical, 2)
             .background(Capsule().fill(theme.surfaceBgEmphasis))
             .help(
-                "PLAY からの位置（小節.拍）。経過 \(transport.elapsedText)"
-                    + (transport.recordArmed ? "。REC 待機中" : "")
+                language.text(
+                    "Play position (bar.beat). Elapsed \(transport.elapsedText)",
+                    "PLAY からの位置（小節.拍）。経過 \(transport.elapsedText)",
+                    "Wiedergabeposition (Takt.Schlag). Vergangen \(transport.elapsedText)"
+                )
+                    + (transport.recordArmed ? language.text(". Record armed", "。REC 待機中", ". Aufnahmebereit") : "")
             )
         }
-        if let latchText = hud.latchText {
+        if let latchText = hud.latchText(in: language) {
             Label(latchText, systemImage: "hand.raised.fill")
                 .font(LadylandFont.caption.bold())
                 .foregroundColor(theme.semanticWarningText)
@@ -453,7 +482,7 @@ struct ContentView: View {
                 trackLane
 
                 if let error = appState.startupError {
-                    CreoToast(title: "エラー", description: error, variant: .error) {
+                    CreoToast(title: language.text("Error", "エラー", "Fehler"), description: error.resolve(in: language), variant: .error) {
                         appState.startupError = nil
                     }
                 }
@@ -476,7 +505,11 @@ struct ContentView: View {
                 // ⚠️ モードが見えないと「キーが効かない」に見える）
                 if appState.playModeOn {
                     Label(
-                        "演奏モード C\(appState.keyPlay.octave)（Tab 解除 / Z・X オクターブ）",
+                        language.text(
+                            "Play Mode C\(appState.keyPlay.octave) (Tab to exit, Z/X for octave)",
+                            "演奏モード C\(appState.keyPlay.octave)（Tab 解除 / Z・X オクターブ）",
+                            "Spielmodus C\(appState.keyPlay.octave) (Tab beendet, Z/X wechselt Oktave)"
+                        ),
                         systemImage: "pianokeys")
                         .font(LadylandFont.caption)
                         .foregroundColor(theme.brandPrimary)
@@ -492,12 +525,20 @@ struct ContentView: View {
                    appState.keystage.connected || appState.roto.connected,
                    !OutputDevice.isExpectedLiveOutput(name: output.name) {
                     Button(action: { appState.openSettings() }) {
-                        Label("出力: \(output.name)", systemImage: "speaker.badge.exclamationmark")
+                        Label(language.text(
+                            "Output: \(output.name)",
+                            "出力: \(output.name)",
+                            "Ausgang: \(output.name)"
+                        ), systemImage: "speaker.badge.exclamationmark")
                             .font(LadylandFont.caption)
                             .foregroundColor(theme.semanticWarningText)
                     }
                     .buttonStyle(.borderless)
-                    .help("Zenith 2 / L6max 以外に出力中 — クリックで設定を開く")
+                    .help(language.text(
+                        "Output is routed outside Zenith 2 / L6max. Click to open Settings.",
+                        "Zenith 2 / L6max 以外に出力中 — クリックで設定を開く",
+                        "Ausgang läuft über ein anderes Gerät als Zenith 2 / L6max. Klicken, um Einstellungen zu öffnen."
+                    ))
                 }
 
                 // Editor Mode の toggle（D-7: 手動のみ — floating button + ⌘E）
@@ -510,7 +551,11 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("e", modifiers: .command)
-                .help("Editor Mode（⌘E）— 定数を live で触る")
+                .help(language.text(
+                    "Editor Mode (⌘E) — adjust values live",
+                    "Editor Mode（⌘E）— 定数を live で触る",
+                    "Editormodus (⌘E) — Werte live ändern"
+                ))
 
                 Button(action: { appState.openDebug() }) {
                     Image(systemName: "ladybug")
@@ -518,17 +563,41 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("d", modifiers: .command)
-                .help("Debug ログ（Cmd+D）")
+                .help(language.text("Debug Log (⌘D)", "Debug ログ（Cmd+D）", "Debug-Protokoll (⌘D)"))
 
                 if let version = appDelegate.availableUpdateVersion {
                     Button(action: appDelegate.checkForUpdates) {
-                        Label("更新あり", systemImage: "arrow.down.circle")
+                        Label(language.text("Update Available", "更新あり", "Update verfügbar"), systemImage: "arrow.down.circle")
                     }
                     .buttonStyle(.borderless)
                     .foregroundColor(theme.textSecondary)
                     .disabled(!appDelegate.canCheckForUpdates)
-                    .help("バージョン \(version) を確認。適用・再起動は確認後に選べます")
+                    .help(language.text(
+                        "Review version \(version) before choosing to install and relaunch.",
+                        "バージョン \(version) を確認。適用・再起動は確認後に選べます",
+                        "Version \(version) prüfen. Danach Installation und Neustart auswählen."
+                    ))
                 }
+
+                Menu {
+                    ForEach(AppLanguage.allCases) { option in
+                        Button {
+                            appState.windowPlacement.language = option
+                        } label: {
+                            if option == language {
+                                Label(option.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(option.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(language.rawValue.uppercased())
+                        .font(LadylandFont.caption)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(language.text("Language", "言語", "Sprache"))
 
                 Button(action: { appState.openSettings() }) {
                     Image(systemName: "gearshape")
@@ -536,7 +605,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .keyboardShortcut(",", modifiers: .command)
-                .help("設定（Cmd+,）")
+                .help(language.text("Settings (⌘,)", "設定（Cmd+,）", "Einstellungen (⌘,)"))
             }
         }
         .padding(CreoUITokens.spacingL)
@@ -550,17 +619,22 @@ struct ContentView: View {
         let device = appState.midiUse.devices.first { $0.gearID == "roto" }
         Group {
             if device?.present != true {
-                Text("ROTO: 未接続").foregroundColor(theme.textTertiary)
+                Text(language.text("ROTO: Disconnected", "ROTO: 未接続", "ROTO: Getrennt")).foregroundColor(theme.textTertiary)
             } else if device?.configuring == true || appState.midiUse.rotoConfiguring {
-                Text("ROTO: 設定中…").foregroundColor(theme.textSecondary)
+                Text(language.text("ROTO: Configuring…", "ROTO: 設定中…", "ROTO: Wird eingerichtet …")).foregroundColor(theme.textSecondary)
             } else if device?.configError != nil || appState.midiUse.rotoSetupError != nil {
-                Text("ROTO: 設定エラー").foregroundColor(theme.semanticWarningText)
-                    .help("設定の MIDI 機材で詳細を確認できます")
+                Text(language.text("ROTO: Setup Error", "ROTO: 設定エラー", "ROTO: Einrichtungsfehler")).foregroundColor(theme.semanticWarningText)
+                    .help(language.text(
+                        "See MIDI Gear in Settings for details.",
+                        "設定の MIDI 機材で詳細を確認できます",
+                        "Details unter MIDI-Geräte in den Einstellungen."
+                    ))
             } else if case .failed = appState.rotoSetupSync.status {
-                Text("ROTO: 書き込みエラー").foregroundColor(theme.semanticWarningText)
-                    .help(appState.rotoSetupSync.message ?? "")
+                Text(language.text("ROTO: Write Error", "ROTO: 書き込みエラー", "ROTO: Schreibfehler")).foregroundColor(theme.semanticWarningText)
+                    .help(appState.rotoSetupSync.message(in: language) ?? "")
             } else {
-                Text("ROTO: \(appState.rotoSetupSync.message ?? "待機中")").foregroundColor(theme.textTertiary)
+                let status = appState.rotoSetupSync.message(in: language) ?? language.text("Ready", "待機中", "Bereit")
+                Text("ROTO: \(status)").foregroundColor(theme.textTertiary)
             }
         }
         .font(LadylandFont.caption)
@@ -623,15 +697,23 @@ struct ContentView: View {
                     .overlay(alignment: .topTrailing) {
                         HStack(spacing: 2) {
                             if appState.synthInput1Slot == slot.index {
-                                CreoBadge("鍵1", variant: .brand, size: .s, shape: .square)
-                                    .help("鍵盤 1（Keystage）はこの席を弾く（右クリックで解除）")
+                                CreoBadge(language.text("Keys 1", "鍵1", "Keys 1"), variant: .brand, size: .s, shape: .square)
+                                    .help(language.text(
+                                        "Keyboard 1 (Keystage) plays this Track. Right-click to unpin.",
+                                        "鍵盤 1（Keystage）はこの席を弾く（右クリックで解除）",
+                                        "Tastatur 1 (Keystage) spielt diesen Track. Rechtsklick hebt die Bindung auf."
+                                    ))
                             }
                             if appState.miniLabSlot == slot.index {
                                 CreoBadge("MiniLab", variant: .brand, size: .s, shape: .square)
                             }
                             if appState.secondKeyboardSlot == slot.index {
-                                CreoBadge("鍵2", variant: .brand, size: .s, shape: .square)
-                                    .help("Numaはこの席を弾く（右クリックで解除）")
+                                CreoBadge(language.text("Keys 2", "鍵2", "Keys 2"), variant: .brand, size: .s, shape: .square)
+                                    .help(language.text(
+                                        "Numa plays this Track. Right-click to unpin.",
+                                        "Numaはこの席を弾く（右クリックで解除）",
+                                        "Numa spielt diesen Track. Rechtsklick hebt die Bindung auf."
+                                    ))
                             }
                         }
                         .padding(4)
@@ -640,33 +722,49 @@ struct ContentView: View {
                         // シンセ入力の固定（spec/09 Jack — 「Keystage は A Track、
                         // MiniLab は B Track」。nil = 選択に追従）
                         if appState.synthInput1Slot == slot.index {
-                            Button("鍵盤 1（Keystage）の固定を解除（選択に追従）") {
+                            Button(language.text(
+                                "Unpin Keyboard 1 (Keystage) and Follow Selection",
+                                "鍵盤 1（Keystage）の固定を解除（選択に追従）",
+                                "Tastatur 1 (Keystage) lösen und Auswahl folgen"
+                            )) {
                                 appState.synthInput1Slot = nil
                             }
                         } else {
-                            Button("鍵盤 1（Keystage）をこの席に固定") {
+                            Button(language.text(
+                                "Pin Keyboard 1 (Keystage) to This Track",
+                                "鍵盤 1（Keystage）をこの席に固定",
+                                "Tastatur 1 (Keystage) an diesen Track binden"
+                            )) {
                                 appState.synthInput1Slot = slot.index
                             }
                         }
                         if appState.secondKeyboardSlot == slot.index {
-                            Button("Numaの固定を解除（選択に追従）") {
+                            Button(language.text("Unpin Numa and Follow Selection", "Numaの固定を解除（選択に追従）", "Numa lösen und Auswahl folgen")) {
                                 appState.secondKeyboardSlot = nil
                             }
                         } else {
-                            Button("Numaをこの席に固定") {
+                            Button(language.text("Pin Numa to This Track", "Numaをこの席に固定", "Numa an diesen Track binden")) {
                                 appState.secondKeyboardSlot = slot.index
                             }
                         }
                         if appState.miniLabSlot == slot.index {
-                            Button("MiniLab の固定を解除（選択に追従）") { appState.miniLabSlot = nil }
+                            Button(language.text(
+                                "Unpin MiniLab and Follow Selection",
+                                "MiniLab の固定を解除（選択に追従）",
+                                "MiniLab lösen und Auswahl folgen"
+                            )) { appState.miniLabSlot = nil }
                         } else {
-                            Button("MiniLab をこの席に固定") { appState.miniLabSlot = slot.index }
+                            Button(language.text(
+                                "Pin MiniLab to This Track",
+                                "MiniLab をこの席に固定",
+                                "MiniLab an diesen Track binden"
+                            )) { appState.miniLabSlot = slot.index }
                         }
                         // 席を空にする（今の姿は draft として棚に残る —
                         // タイルメニューから着せ直せる）
                         if slot.audioUnit != nil {
                             Divider()
-                            Button("音源を外す（空にする）", role: .destructive) {
+                            Button(language.text("Remove Instrument", "音源を外す（空にする）", "Instrument entfernen"), role: .destructive) {
                                 appState.unload(slot)
                             }
                         }
@@ -935,6 +1033,7 @@ private struct TileFramesKey: PreferenceKey {
 /// - 選択中 + 空 = **semantic warning**（弾いても音が出ない — ライブ事故の視覚警告)
 /// - 非選択 = surface
 struct SlotView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
     let isSelected: Bool
@@ -1021,7 +1120,7 @@ struct SlotView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .help(slot.mute ? "ミュート解除" : "ミュート")
+                    .help(slot.mute ? language.text("Unmute", "ミュート解除", "Mute aufheben") : language.text("Mute", "ミュート", "Mute"))
                 }
             }
 
@@ -1039,7 +1138,7 @@ struct SlotView: View {
 
                 if isEmptySelected {
                     // 音が出ない状態の明示（P1 実機で踏んだ事故の再発防止）
-                    Label("無音", systemImage: "exclamationmark.triangle.fill")
+                    Label(language.text("Silent", "無音", "Stumm"), systemImage: "exclamationmark.triangle.fill")
                         .font(LadylandFont.caption)
                         .foregroundColor(theme.semanticWarningText)
                         .labelStyle(.titleAndIcon)
@@ -1061,7 +1160,7 @@ struct SlotView: View {
                             .foregroundColor(theme.textSecondary)
                     }
                     .buttonStyle(.borderless)
-                    .help("プラグイン画面を開く")
+                    .help(language.text("Open Plug-in Window", "プラグイン画面を開く", "Plug-in-Fenster öffnen"))
 
                     // ⚠️ **サンプラーだけは空のままだと絶対に鳴らない**
                     // （mako 2026-08-06「音を割り当てる動線がないね」）。
@@ -1075,7 +1174,7 @@ struct SlotView: View {
                                 .foregroundColor(theme.brandPrimary)
                         }
                         .buttonStyle(.borderless)
-                        .help("8 パッドに音を割り当てる")
+                        .help(language.text("Assign Sounds to the 8 Pads", "8 パッドに音を割り当てる", "Sounds den 8 Pads zuweisen"))
                     }
 
                     // 顔つまみ割当 — 選択して R Area の割当サイドバーを開く
@@ -1088,7 +1187,7 @@ struct SlotView: View {
                                     ? theme.textSecondary : theme.brandPrimary)
                     }
                     .buttonStyle(.borderless)
-                    .help("面を開く（R Area）")
+                    .help(language.text("Open Inspector", "面を開く（R Area）", "Inspektor öffnen"))
                 }
             }
         }
@@ -1121,6 +1220,7 @@ struct SlotView: View {
 /// サムネが無い（未撮影 / Metal 系で撮れない）ロード済みスロットは
 /// 磁性流体プレースホルダ — 液中の流体が音で緩やかに反応する生きた顔
 struct PluginThumb: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     let image: NSImage?
     let level: Float
@@ -1141,7 +1241,7 @@ struct PluginThumb: View {
                         .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                 )
                 .onTapGesture(perform: onOpen)
-                .help("プラグイン画面を開く")
+                .help(language.text("Open Plug-in Window", "プラグイン画面を開く", "Plug-in-Fenster öffnen"))
         } else if isLoaded {
             FerrofluidThumb(level: level, seed: seed)
                 .frame(width: size.width, height: size.height)
@@ -1151,7 +1251,11 @@ struct PluginThumb: View {
                         .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                 )
                 .onTapGesture(perform: onOpen)
-                .help("プラグイン画面を開く（開くとサムネ撮影を試みる）")
+                .help(language.text(
+                    "Open Plug-in Window and Capture Preview",
+                    "プラグイン画面を開く（開くとサムネ撮影を試みる）",
+                    "Plug-in-Fenster öffnen und Vorschau aufnehmen"
+                ))
         } else {
             // 空スロット — 顔の場所を確保して行の高さを揃える
             RoundedRectangle(cornerRadius: 4)
@@ -1163,6 +1267,7 @@ struct PluginThumb: View {
 
 /// AU カタログのプルダウン（メーカー別サブメニュー + この席の棚 = Drafts）
 struct CatalogMenu: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     let current: String?
     var drafts: [Draft] = []
@@ -1185,7 +1290,7 @@ struct CatalogMenu: View {
         Menu {
             // 棚（新しい順）— 選ぶと着替える。今の姿は暗黙で棚に入るので無損失
             if !drafts.isEmpty {
-                Section("Drafts") {
+                Section(language.text("Drafts", "ドラフト", "Entwürfe")) {
                     ForEach(drafts.reversed()) { draft in
                         Button("\(draft.name)  \(Self.timeFormatter.string(from: draft.savedAt))") {
                             onActivateDraft(draft)
@@ -1202,7 +1307,7 @@ struct CatalogMenu: View {
                 }
             }
         } label: {
-            Text(current ?? "(empty)")
+            Text(current ?? language.text("(empty)", "（空き）", "(leer)"))
                 .font(LadylandFont.body)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1259,31 +1364,45 @@ struct LevelBar: View {
 }
 
 private struct FloorBurstFooter: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var link: FloorBurstLink
     let sendCue: (String, String) -> Void
     @State private var showing = false
 
-    private var status: String {
-        if link.connected { return "● FloorBurst: LIVE" }
-        return link.enabled ? "FloorBurst: 待機" : "FloorBurst: OFF"
+    private enum Cue: String, CaseIterable {
+        case drop = "Drop"
+        case breakCue = "Break"
+        case blackout = "Blackout"
+        case downbeat = "Downbeat"
+
+        func title(in language: AppLanguage) -> String {
+            switch self {
+            case .drop: language.text(rawValue, "ドロップ", "Drop")
+            case .breakCue: language.text(rawValue, "ブレイク", "Break")
+            case .blackout: language.text(rawValue, "暗転", "Blackout")
+            case .downbeat: language.text(rawValue, "小節頭", "Taktanfang")
+            }
+        }
     }
 
     var body: some View {
-        Button(status) { showing.toggle() }
+        Button(language.floorBurstStatus(enabled: link.enabled, connected: link.connected)) {
+            showing.toggle()
+        }
             .buttonStyle(.plain)
             .font(LadylandFont.caption)
             .foregroundColor(link.connected ? theme.semanticSuccessText : theme.textTertiary)
             .popover(isPresented: $showing, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                    Toggle("FloorBurst 送出", isOn: Binding(
+                    Toggle(language.text("Send FloorBurst", "FloorBurst 送出", "FloorBurst senden"), isOn: Binding(
                         get: { link.enabled }, set: { link.setEnabled($0) }))
                         .disabled(!link.canEnable)
                     Divider()
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                        ForEach(["Drop", "Break", "Blackout", "Downbeat"], id: \.self) { label in
-                            Button("Cue: \(label)") {
-                                sendCue(label.lowercased(), label)
+                        ForEach(Cue.allCases, id: \.self) { cue in
+                            Button("Cue: \(cue.title(in: language))") {
+                                sendCue(cue.rawValue.lowercased(), cue.rawValue)
                                 showing = false
                             }
                         }

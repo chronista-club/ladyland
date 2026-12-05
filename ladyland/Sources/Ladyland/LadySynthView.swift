@@ -26,10 +26,12 @@
 //! `voiceStates()` は既存の `lock` を短く取って値をコピーするだけ。
 //! `handleMIDI` にも `internalRenderBlock` にも手を入れていない。
 
+import Combine
 import CreoUI
 import SwiftUI
 
 struct LadySynthView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     let synth: LadySynth
 
@@ -90,6 +92,7 @@ struct LadySynthView: View {
                 .font(LadylandFont.deskNumber)
                 .foregroundColor(theme.textTertiary)
                 .frame(width: 30, alignment: .trailing)
+                .accessibilityLabel(language.text("Channel \(voice.channel)", "チャンネル \(voice.channel)", "Kanal \(voice.channel)"))
 
             // 音名 — ⚠️ **番号だけでは読めない**
             Text(live ? Self.noteName(voice.note) : "‐")
@@ -101,12 +104,15 @@ struct LadySynthView: View {
             // 演奏の言葉にならない（±48 半音は 4 オクターブ）
             value(live ? String(format: "%+.1f", voice.bend * LadySynth.bendRangeSemitones) : "")
             bar(abs(voice.bend), live: live)
+                .help(language.text("Pitch Bend", "ピッチベンド", "Pitch Bend"))
 
             value(live ? String(format: "%.2f", voice.pressure) : "")
             bar(voice.pressure, live: live)
+                .help(language.text("Pressure", "プレッシャー", "Druck"))
 
             value(live ? String(format: "%.2f", voice.timbre) : "")
             bar(voice.timbre, live: live)
+                .help(language.text("Timbre", "音色", "Klangfarbe"))
 
             // ⚠️ **鳴り終わりも見せる** — `isOn` が折れても減衰中は音が出ている
             Text(live ? String(format: "%3.0f%%", voice.envelope * 100) : "")
@@ -114,6 +120,7 @@ struct LadySynthView: View {
                 .foregroundColor(voice.isOn ? theme.textSecondary : theme.textTertiary)
                 .frame(width: 34, alignment: .trailing)
                 .monospacedDigit()
+                .help(language.text("Envelope", "エンベロープ", "Hüllkurve"))
         }
         .opacity(live ? 1 : 0.32)  // 空きは沈める（場所は空けたまま）
     }

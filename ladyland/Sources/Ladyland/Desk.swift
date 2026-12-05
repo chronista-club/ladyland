@@ -16,6 +16,10 @@ enum DeskGear: String, Codable, CaseIterable, Identifiable {
     case mixer, lpd8, nanokontrol, keystage, keyboard
     var id: String { rawValue }
 
+    func localizedTitle(in language: AppLanguage) -> String {
+        self == .keyboard ? language.text("Keyboard", title, "Tastatur") : title
+    }
+
     var title: String {
         switch self {
         case .mixer: return "8ch Mixer"

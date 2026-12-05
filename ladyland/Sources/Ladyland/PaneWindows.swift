@@ -11,6 +11,7 @@
 //! 面をサイドバーへ返す。終了時に開いていた面は次回起動で同じ場所に開き直す。
 
 import AppKit
+import Combine
 import CreoUI
 import SwiftUI
 
@@ -19,6 +20,7 @@ final class PaneWindowController: ObservableObject {
     /// 開いている面（View がこれを見て「別ウィンドウで表示中」に切り替わる）
     @Published private(set) var openPanes: Set<PaneID> = []
 
+    private var titleObservations: [PaneID: AnyCancellable] = [:]
     private var windows: [PaneID: NSWindow] = [:]
     private var observers: [PaneID: [NSObjectProtocol]] = [:]
 
@@ -39,7 +41,9 @@ final class PaneWindowController: ObservableObject {
                 PaneContent(pane: pane).environmentObject(appState)
             })
         let window = NSWindow(contentViewController: host)
-        window.title = pane.title
+        titleObservations[pane] = LanguageStore.shared.bindTitle(of: window) {
+            pane.localizedTitle(in: $0)
+        }
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.contentMinSize = pane.minimumSize
@@ -90,6 +94,7 @@ final class PaneWindowController: ObservableObject {
                     self.observers[pane]?.forEach(center.removeObserver)
                     self.observers[pane] = nil
                     self.windows[pane] = nil
+                    self.titleObservations[pane] = nil
                     self.openPanes.remove(pane)
                 }
             })

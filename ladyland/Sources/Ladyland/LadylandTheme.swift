@@ -53,6 +53,14 @@ enum ThemeAppearance: String, CaseIterable, Identifiable, Sendable {
         case .system: return "システムに追従"
         }
     }
+
+    func localizedLabel(in language: AppLanguage) -> String {
+        switch self {
+        case .dark: language.text("Dark", label, "Dunkel")
+        case .light: language.text("Light", label, "Hell")
+        case .system: language.text("Follow System", label, "Systemeinstellung")
+        }
+    }
 }
 
 /// テーマの選択を持つ 1 個。**4 つのルートがここを見て自分に注入する**
@@ -105,12 +113,19 @@ final class ThemeStore: ObservableObject {
 /// 持っているので、外観の追従を**こちらで再実装しない**
 struct ThemedRoot<Content: View>: View {
     @ObservedObject private var store = ThemeStore.shared
+    @ObservedObject private var languageStore = LanguageStore.shared
     private let content: Content
 
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
-    @ViewBuilder
     var body: some View {
+        themedContent
+            .environment(\.appLanguage, languageStore.language)
+            .environment(\.locale, languageStore.language.locale)
+    }
+
+    @ViewBuilder
+    private var themedContent: some View {
         switch store.appearance {
         case .dark: content.creoTheme(store.family.dark)
         case .light: content.creoTheme(store.family.light)
@@ -127,6 +142,14 @@ extension CreoThemeFamily {
         case .contrast: return "Contrast（高コントラスト）"
         case .oldschool: return "Oldschool"
         case .sora: return "Sora"
+        }
+    }
+
+    func localizedLabel(in language: AppLanguage) -> String {
+        switch self {
+        case .mint: language.text("Mint (Default)", label, "Mint (Standard)")
+        case .contrast: language.text("Contrast (High Contrast)", label, "Contrast (hoher Kontrast)")
+        case .oldschool, .sora: label
         }
     }
 

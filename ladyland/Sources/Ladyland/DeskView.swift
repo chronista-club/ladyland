@@ -29,6 +29,7 @@ struct DeskAnchorKey: PreferenceKey {
 }
 
 struct DeskView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
@@ -45,8 +46,8 @@ struct DeskView: View {
     private var sockets: [DeskSocket] {
         DeskGraph.sockets(
             rows: JackBoardView.gearRows(
-                sources: appState.midiConnected, lpd8KnobJack: appState.lpd8KnobJack),
-            gears: gears)
+                sources: appState.midiConnected, lpd8KnobJack: appState.lpd8KnobJack, language: language),
+            gears: gears, language: language)
     }
 
     private var bindings: DeskGraph.Bindings {
@@ -97,7 +98,7 @@ struct DeskView: View {
 
     private func shelf(_ items: [DeskSocket]) -> some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            Text("棚")
+            Text(language.text("Shelf", "棚", "Ablage"))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)
             ForEach(items) { socket in
@@ -113,7 +114,15 @@ struct DeskView: View {
                     RoundedRectangle(cornerRadius: CreoUITokens.radiusM)
                         .fill(theme.surfaceSurface))
                 .opacity(socket.connected ? 1 : 0.45)
-                .help(socket.connected ? "接続中" : "未接続（挿すと線が出る）")
+                .help(socket.connected ? language.text(
+                    "Connected",
+                    "接続中",
+                    "Verbunden"
+                ) : language.text(
+                    "Disconnected (connect to show the cable)",
+                    "未接続（挿すと線が出る）",
+                    "Getrennt (verbinden, um das Kabel anzuzeigen)"
+                ))
             }
             Spacer(minLength: 0)
         }
@@ -129,7 +138,7 @@ struct DeskView: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 10))
                     .foregroundColor(theme.textTertiary)
-                Text(gear.title)
+                Text(gear.localizedTitle(in: language))
                     .font(LadylandFont.deskHeading)
                 Spacer(minLength: 0)
                 if gear == .mixer {
@@ -302,7 +311,7 @@ struct DeskView: View {
         _ socket: DeskSocket, at point: CGPoint, anchors: [String: Anchor<CGRect>],
         proxy: GeometryProxy, mixer: CGRect?
     ) -> some View {
-        let label = Text(DeskGraph.plugLabel(socket.jack, bindings, bank: bank))
+        let label = Text(DeskGraph.plugLabel(socket.jack, bindings, bank: bank, language: language))
             .font(LadylandFont.deskCaption)
             .foregroundColor(theme.surfaceBgBase)
             .padding(.horizontal, 6)
@@ -328,7 +337,11 @@ struct DeskView: View {
                         }
                 )
                 .contextMenu { plugMenu(socket) }
-                .help("掴んでストリップへ落とすと刺し替え（Mixer の外 = 選択に追従）")
+                .help(language.text(
+                    "Drag to a strip to reassign. Drop outside the Mixer to follow selection.",
+                    "掴んでストリップへ落とすと刺し替え（Mixer の外 = 選択に追従）",
+                    "Auf einen Kanalzug ziehen, um neu zuzuweisen. Außerhalb des Mixers ablegen, um der Auswahl zu folgen."
+                ))
         } else {
             label.allowsHitTesting(false)
         }
@@ -338,8 +351,8 @@ struct DeskView: View {
     @ViewBuilder
     private func plugMenu(_ socket: DeskSocket) -> some View {
         if socket.id == "lpd8.knobs" {
-            Button("ドラム") { apply(.lpd8Knobs(.drums)) }
-            Button("Track ノブ") { apply(.lpd8Knobs(.face)) }
+            Button(language.text("Drums", "ドラム", "Drums")) { apply(.lpd8Knobs(.drums)) }
+            Button(language.text("Track Knobs", "Track ノブ", "Track-Regler")) { apply(.lpd8Knobs(.face)) }
         } else {
             let fix: (Int?) -> DeskRebind = { slot in
                 switch socket.jack {
@@ -348,7 +361,7 @@ struct DeskView: View {
                 default: .synth1(slot)
                 }
             }
-            Button("選択に追従") { apply(fix(nil)) }
+            Button(language.text("Follow Selection", "選択に追従", "Auswahl folgen")) { apply(fix(nil)) }
             ForEach(appState.rack.slots, id: \.index) { track in
                 Button(JackBoardView.trackLabel(index: track.index, name: track.trackName ?? "")) {
                     apply(fix(track.index))

@@ -191,7 +191,7 @@ enum AssignList {
     /// - LPD8: K1-K8 の 1 セクション → 未割当
     static func sections(
         mappings: [FaceKnobMapping], parameters: [ParameterInfo], surface: Surface,
-        pedal: PedalMode = .keep
+        pedal: PedalMode = .keep, language: AppLanguage = .ja
     ) -> [Section] {
         let byCC = Dictionary(mappings.map { ($0.knob, $0) }, uniquingKeysWith: { first, _ in first })
         let infoByAddress = Dictionary(
@@ -244,7 +244,15 @@ enum AssignList {
             free.isEmpty
             ? nil
             : Section(
-                title: "未割当", subtitle: "\(free.count) 個",
+                title: language.text(
+                    "Unassigned",
+                    "未割当",
+                    "Nicht zugewiesen"
+                ), subtitle: language.text(
+                    "\(free.count)",
+                    "\(free.count) 個",
+                    "\(free.count)"
+                ),
                 rows: free.map {
                     // 未割当は別名を持ちえない（別名は割当に付く）
                     Row(
@@ -300,13 +308,13 @@ enum AssignList {
             if let unassigned { sections.append(unassigned) }
             sections.append(
                 Section(
-                    title: "演奏", subtitle: "ホイール・ペダル",
+                    title: language.text("Performance", "演奏", "Spiel"), subtitle: language.text("Wheels & Pedals", "ホイール・ペダル", "Räder & Pedale"),
                     rows: FaceKnobAssignment.controllerCCs.map { row(cc: $0, position: nil) }))
 
         case .lpd8(let ccs):
             sections.append(
                 Section(
-                    title: "K1-K8", subtitle: "現在プログラムの CC",
+                    title: "K1-K8", subtitle: language.text("Current Program CCs", "現在プログラムの CC", "CCs des aktuellen Programms"),
                     rows: ccs.enumerated().map { row(cc: $0.element, position: $0.offset + 1) }))
         }
 

@@ -72,7 +72,9 @@ enum DeskGraph {
 
     /// 結線図の行 → ソケット。同じ板・同じセクションの行は 1 つに畳む
     /// （PC キーボードと汎用鍵盤は、鍵盤の板の「鍵盤 1」に合流する）
-    static func sockets(rows: [JackBoardView.GearRow], gears: [DeskGear]) -> [DeskSocket] {
+    static func sockets(
+        rows: [JackBoardView.GearRow], gears: [DeskGear], language: AppLanguage = .ja
+    ) -> [DeskSocket] {
         let keyboardCard: DeskGear? =
             gears.contains(.keystage) ? .keystage : (gears.contains(.keyboard) ? .keyboard : nil)
         var result: [DeskSocket] = []
@@ -121,7 +123,7 @@ enum DeskGraph {
             if let home {
                 put(
                     DeskSocket(
-                        id: "\(home.rawValue).\(kind)", home: home, gear: home.title,
+                        id: "\(home.rawValue).\(kind)", home: home, gear: home.localizedTitle(in: language),
                         section: row.section, jack: row.jack, connected: row.connected,
                         repluggable: repluggable))
             } else {
@@ -148,17 +150,19 @@ enum DeskGraph {
 
     /// プラグの札 — Jack 名。追従なら「· 追従」、Track ノブはページ、
     /// 行き先がバンク外なら席番号（ケーブルは Mixer の端に着く）
-    static func plugLabel(_ jack: JackBoardView.JackID, _ b: Bindings, bank: [Int]) -> String {
+    static func plugLabel(
+        _ jack: JackBoardView.JackID, _ b: Bindings, bank: [Int], language: AppLanguage = .ja
+    ) -> String {
         let name: String
         switch jack {
-        case .synth1: name = "鍵盤 1"
+        case .synth1: name = language.text("Keyboard 1", "鍵盤 1", "Tastatur 1")
         case .synth2: name = "Numa"
         case .miniLab: name = "MiniLab"
-        case .trackKnobs: return "Track ノブ P\(b.page + 1)"
-        case .drums: return "ドラム"
+        case .trackKnobs: return "\(VirtualComponent.trackKnobs.localizedTitle(in: language)) P\(b.page + 1)"
+        case .drums: return language.text("Drums", "ドラム", "Drums")
         }
         guard case .strip(let slot, let follows) = target(jack, b) else { return name }
-        if follows { return "\(name) · 追従" }
+        if follows { return language.text("\(name) · Follow", "\(name) · 追従", "\(name) · Folgt") }
         return bank.contains(slot) ? name : "\(name) → T\(slot + 1)"
     }
 

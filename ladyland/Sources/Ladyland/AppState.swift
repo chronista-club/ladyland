@@ -58,7 +58,7 @@ final class AppState: ObservableObject {
     let debugLog = DebugLog()
     let debugWindow = DebugWindowController()
     /// 起動時のウィンドウ配置 + 以後の追従保存（mako 裁定 2026-08-01）
-    let windowPlacement = WindowPlacementController()
+    let windowPlacement: WindowPlacementController
     /// サイドバーから切り離した面（ポップアウト。置き場は window.json）
     let panes = PaneWindowController()
     private var midi: MIDIInput?
@@ -67,7 +67,7 @@ final class AppState: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     /// 起動時エラー（GUI に表示）
-    @Published var startupError: String?
+    @Published var startupError: AppCopy?
 
     /// Keystage の ARP / CHORD 設定（**ラック全体で 1 セット** — mako 裁定 2026-08-04）。
     ///
@@ -202,23 +202,23 @@ final class AppState: ObservableObject {
     /// 変更は即 Content と実機に出る）。ROTO の役割色 6 つは UI に出していない
     /// 4 つも含めて全部並べる — 「UI が無い定数を live で触る」が mode の本領
     private(set) lazy var editorFields: [EditorField] = {
-        let colorField: (String, String, WritableKeyPath<Roto.Colors, UInt8>) -> EditorField = {
+        let colorField: (String, AppCopy, WritableKeyPath<Roto.Colors, UInt8>) -> EditorField = {
             [unowned self] id, label, keyPath in
             EditorField(
-                id: id, label: label, group: "ROTO 役割色",
+                id: id, label: label, group: .rotoColors,
                 kind: .rotoColor(
                     get: { self.rotoColors[keyPath: keyPath] },
                     set: { self.rotoColors[keyPath: keyPath] = $0 ?? Roto.Colors()[keyPath: keyPath] }))
         }
         return [
-            colorField("roto.assigned", "割当席", \.assigned),
-            colorField("roto.empty", "空席", \.empty),
-            colorField("roto.trackSelected", "選択トラック", \.trackSelected),
-            colorField("roto.track", "トラック", \.track),
-            colorField("roto.menu", "MAIN LCD 既定", \.menu),
-            colorField("roto.selectButton", "選択ボタン", \.selectButton),
+            colorField("roto.assigned", AppCopy("Assigned Slot", "割当席", "Zugewiesener Slot"), \.assigned),
+            colorField("roto.empty", AppCopy("Empty Slot", "空席", "Leerer Slot"), \.empty),
+            colorField("roto.trackSelected", AppCopy("Selected Track", "選択トラック", "Ausgewählter Track"), \.trackSelected),
+            colorField("roto.track", AppCopy("Track", "トラック", "Track"), \.track),
+            colorField("roto.menu", AppCopy("MAIN LCD Default", "MAIN LCD 既定", "MAIN-LCD-Standard"), \.menu),
+            colorField("roto.selectButton", AppCopy("Select Button", "選択ボタン", "Select-Taste"), \.selectButton),
             EditorField(
-                id: "play.tempoSync", label: "テンポ同期", group: "演奏",
+                id: "play.tempoSync", label: AppCopy("Tempo Sync", "テンポ同期", "Tempo-Sync"), group: .play,
                 kind: .toggle(
                     get: { [unowned self] in self.tempoSyncEnabled },
                     set: { [unowned self] in self.tempoSyncEnabled = $0 })),
@@ -322,7 +322,8 @@ final class AppState: ObservableObject {
     /// VALUE エンコーダーの連打を歩数に落とすスロットル
     private var trackNav = TrackNavThrottle()
 
-    init() {
+    init(languageStore: LanguageStore? = nil) {
+        windowPlacement = WindowPlacementController(languageStore: languageStore)
         configureStory()
         // 入れ子 ObservableObject の変更転送: rack.selected 等の変更を
         // AppState の変更として View に届ける（SwiftUI は nested な
@@ -715,7 +716,8 @@ final class AppState: ObservableObject {
             midi = input
             updateRouting()
         } catch {
-            startupError = String(describing: error)
+            let detail = String(describing: error)
+            startupError = AppCopy(detail, detail, detail)
         }
     }
 
@@ -1024,7 +1026,10 @@ final class AppState: ObservableObject {
             try db.collectGarbage()  // 参照されない blob の掃除は起動時だけ
             database = db
         } catch {
-            startupError = "永続化を開けませんでした（保存なしで続行）: \(error.localizedDescription)"
+            let detail = error.localizedDescription
+            startupError = AppCopy("Could not open storage. Continuing without saving: \(detail)",
+                                   "永続化を開けませんでした（保存なしで続行）: \(detail)",
+                                   "Speicher konnte nicht geöffnet werden. Fortsetzung ohne Speichern: \(detail)")
             NSLog("rack database open failed: %@", String(describing: error))
         }
 
@@ -1214,7 +1219,8 @@ final class AppState: ObservableObject {
                 editors.refreshThumbnail(for: slot)
                 scheduleAutosave()  // [常時保存 4] 楽器のロード / 差し替え
             } catch {
-                startupError = "ロード失敗: \(component.name) — \(error.localizedDescription)"
+                let detail = "\(component.name) — \(error.localizedDescription)"
+                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
             }
         }
     }
@@ -1566,7 +1572,7 @@ final class AppState: ObservableObject {
     func exportPluginPageDefaults() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "page-defaults.kdl"
-        panel.prompt = "書き出す"
+        panel.prompt = windowPlacement.language.text("Export", "書き出す", "Exportieren")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pluginPageDefaults.save(to: url)
     }
@@ -1578,7 +1584,7 @@ final class AppState: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "kdl") ?? .data, .json]
-        panel.prompt = "読み込む"
+        panel.prompt = windowPlacement.language.text("Import", "読み込む", "Importieren")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pluginPageDefaults = PluginPageDefaults.load(from: url)
         pluginPageDefaults.save()

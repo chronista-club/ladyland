@@ -40,6 +40,18 @@ enum ScaleKind: String, Codable, CaseIterable, Sendable {
         case .chromatic: return "クロマチック（全部）"
         }
     }
+
+    func localizedName(in language: AppLanguage) -> String {
+        switch self {
+        case .major: language.text("Major", displayName, "Dur")
+        case .naturalMinor: language.text("Natural Minor", displayName, "Natürliches Moll")
+        case .dorian: language.text("Dorian", displayName, "Dorisch")
+        case .mixolydian: language.text("Mixolydian", displayName, "Mixolydisch")
+        case .majorPentatonic: language.text("Major Pentatonic", displayName, "Dur-Pentatonik")
+        case .minorPentatonic: language.text("Minor Pentatonic", displayName, "Moll-Pentatonik")
+        case .chromatic: language.text("Chromatic", displayName, "Chromatisch")
+        }
+    }
 }
 
 /// パッド 1 枚の音階上の役割

@@ -13,6 +13,7 @@ import CreoUI
 import SwiftUI
 
 struct EditorOverlay: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
@@ -32,7 +33,7 @@ struct EditorOverlay: View {
     private var topBar: some View {
         HStack(spacing: CreoUITokens.spacingS) {
             Image(systemName: "slider.horizontal.2.square")
-            Text("EDITOR MODE")
+            Text(language.text("EDITOR MODE", "エディタモード", "EDITORMODUS"))
                 .font(LadylandFont.chipBold)
             Spacer()
             Button {
@@ -54,7 +55,7 @@ struct EditorOverlay: View {
         ScrollView {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
                 ForEach(groupedFields, id: \.group) { section in
-                    Text(section.group)
+                    Text(section.group.title(in: language))
                         .font(LadylandFont.deskHeading)
                         .foregroundColor(theme.textSecondary)
                         .padding(.top, CreoUITokens.spacingS)
@@ -73,9 +74,9 @@ struct EditorOverlay: View {
     }
 
     /// 登録順を保った group 分け（Dictionary(grouping:) は順序を失う）
-    private var groupedFields: [(group: String, fields: [EditorField])] {
-        var order: [String] = []
-        var buckets: [String: [EditorField]] = [:]
+    private var groupedFields: [(group: EditorField.Group, fields: [EditorField])] {
+        var order: [EditorField.Group] = []
+        var buckets: [EditorField.Group: [EditorField]] = [:]
         for field in appState.editorFields {
             if buckets[field.group] == nil { order.append(field.group) }
             buckets[field.group, default: []].append(field)
@@ -89,13 +90,13 @@ struct EditorOverlay: View {
         case .rotoColor(let get, let set):
             HStack(spacing: CreoUITokens.spacingS) {
                 RotoColorChip(current: get(), onPick: { set($0) }, size: 16)
-                Text(field.label)
+                Text(field.label.resolve(in: language))
                     .font(LadylandFont.deskBody)
                 Spacer()
             }
         case .toggle(let get, let set):
             Toggle(
-                field.label,
+                field.label.resolve(in: language),
                 isOn: Binding(get: get, set: set)
             )
             .font(LadylandFont.deskBody)

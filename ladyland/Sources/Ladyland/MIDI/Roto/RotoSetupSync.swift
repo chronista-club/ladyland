@@ -6,13 +6,21 @@ import Foundation
 final class RotoSetupSync: ObservableObject {
     enum Status: Equatable { case idle, waiting, applying(Int), applied(Int), failed(String) }
     @Published private(set) var status: Status = .idle
-    var message: String? {
+    var message: String? { message(in: .ja) }
+
+    func message(in language: AppLanguage) -> String? {
         switch status {
         case .idle: return nil
-        case .waiting: return "変更を待ち合わせ中…"
-        case .applying(let count): return "\(count) 冊を書き込み中…"
-        case .applied(let count): return count == 0 ? "変更なし" : "\(count) 冊を反映しました"
-        case .failed(let message): return "書き込み失敗: \(message)"
+        case .waiting: return language.text("Waiting for Changes…", "変更を待ち合わせ中…", "Wartet auf Änderungen …")
+        case .applying(let count): return language.text("Writing Setups (\(count))…", "\(count) 冊を書き込み中…", "Setups werden geschrieben (\(count)) …")
+        case .applied(let count): return count == 0
+                ? language.text("No Changes", "変更なし", "Keine Änderungen")
+                : language.text("Setups Applied: \(count)", "\(count) 冊を反映しました", "Setups angewendet: \(count)")
+        case .failed(let message): return language.text(
+            "Write failed: \(message)",
+            "書き込み失敗: \(message)",
+            "Schreibvorgang fehlgeschlagen: \(message)"
+        )
         }
     }
     private struct Identity: Equatable {

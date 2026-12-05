@@ -15,6 +15,7 @@
 //! 枠が画面外に落ちていたら押し戻す — 「起動したのに窓が見えない」を作らない。
 
 import AppKit
+import Combine
 
 enum WindowMode: String, Codable, CaseIterable {
     case fullscreen
@@ -39,6 +40,15 @@ enum WorkspaceTab: String, Codable, CaseIterable {
         case .story: SurfaceTab.story.icon
         case .mixer: "slider.horizontal.3"
         case .studio: "cable.connector"
+        }
+    }
+
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .play: language.text("Play", "演奏", "Play")
+        case .story: SurfaceTab.story.localizedTitle(in: language)
+        case .mixer: SurfaceTab.mixer.localizedTitle(in: language)
+        case .studio: language.text("Studio", "スタジオ", "Studio")
         }
     }
 
@@ -69,9 +79,18 @@ struct WorkspaceHUD: Equatable {
         return transport.barBeatText ?? transport.elapsedText
     }
 
-    var latchText: String? {
+
+    var latchText: String? { latchText(in: .ja) }
+
+    func latchText(in language: AppLanguage) -> String? {
         guard latchEngaged else { return nil }
-        return latchSustaining > 0 ? "キープ中 \(latchSustaining) 音" : "キープ中"
+        switch latchSustaining {
+        case ...0: return language.text("Holding", "キープ中", "Halten")
+        case 1: return language.text("Holding 1 note", "キープ中 1 音", "Hält 1 Note")
+        default:
+            return language.text("Holding \(latchSustaining) notes", "キープ中 \(latchSustaining) 音",
+                                 "Hält \(latchSustaining) Noten")
+        }
     }
 }
 
@@ -105,6 +124,16 @@ enum SurfaceTab: String, Codable, CaseIterable {
         case .xtouch: return "X-Touch"
         case .jack: return "Jack"
         case .story: return "Story"
+        }
+    }
+
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .track: language.text("Track", "トラック", "Track")
+        case .mixer: language.text("Mixer", "ミキサー", "Mixer")
+        case .jack: language.text("Jack", "結線", "Verkabelung")
+        case .story: language.text("Story", "ストーリー", "Story")
+        case .keystage, .lpd8, .roto, .xtouch: title
         }
     }
 
@@ -153,6 +182,8 @@ struct WindowPreferences: Codable, Equatable {
     var assignTab: SurfaceTab?
     /// 中央ワークスペースのタブ（nil = Play）
     var workspaceTab: WorkspaceTab?
+    /// Machine-local UI language. Missing values default to English.
+    var language: AppLanguage?
     /// R Area 下部のログペインが開いているか（nil = 閉じている）
     var debugLogExpanded: Bool?
     /// 旧 window.json の Main 右列設定。
@@ -211,6 +242,8 @@ enum PaneID: String, Codable, CaseIterable {
     }
 
     var title: String { surface.title }
+
+    func localizedTitle(in language: AppLanguage) -> String { surface.localizedTitle(in: language) }
 
     /// 初回に開くときの寸法（Jack は 3 列の結線図が収まる幅）
     var defaultSize: CGSize {
@@ -456,6 +489,13 @@ final class WindowPlacementController: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var saveTask: Task<Void, Never>?
     private var prefs: WindowPreferences
+    private let languageStore: LanguageStore
+    private var languageObservation: AnyCancellable?
+
+    var language: AppLanguage {
+        get { prefs.language ?? .en }
+        set { languageStore.language = newValue }
+    }
     private let storeURL: URL
 
     /// 直近に書いた内容（変化が無ければ書かない — rack 側の dedup と同じ作法）
@@ -467,11 +507,19 @@ final class WindowPlacementController: ObservableObject {
     /// ウィンドウのタイトル（WindowGroup("ladyland") と対）
     private let windowTitle = "ladyland"
 
-    init(storeURL: URL = WindowStore.url) {
+    init(storeURL: URL = WindowStore.url, languageStore: LanguageStore? = nil) {
+        self.languageStore = languageStore ?? LanguageStore()
         self.storeURL = storeURL
         prefs = WindowStore.load(from: storeURL) ?? .default
         lastSaved = prefs  // 読んだ直後は書く必要がない
         mode = prefs.mode
+        self.languageStore.language = language
+        languageObservation = self.languageStore.$language.dropFirst().sink { [weak self] language in
+            guard let self, self.prefs.language != language else { return }
+            self.objectWillChange.send()
+            self.prefs.language = language
+            self.flush()
+        }
     }
 
     /// 現在の画面構成を値型で拾う（内蔵判定はロケール非依存の

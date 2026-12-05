@@ -51,6 +51,7 @@ enum Surface: Equatable {
 }
 
 struct KnobAssignPanel: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var slot: InstrumentSlot
 
@@ -111,7 +112,11 @@ struct KnobAssignPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack(spacing: CreoUITokens.spacingS) {
-                Text(slot.displayName ?? "（空トラック — ロードすると全パラメータが並ぶ）")
+                Text(slot.displayName ?? language.text(
+                    "Empty Track — Load an instrument to list its parameters.",
+                    "（空トラック — ロードすると全パラメータが並ぶ）",
+                    "Leerer Track — Instrument laden, um seine Parameter anzuzeigen."
+                ))
                     .font(LadylandFont.body.bold())
                     .foregroundColor(
                         slot.displayName == nil ? theme.textTertiary : theme.textPrimary)
@@ -130,12 +135,16 @@ struct KnobAssignPanel: View {
                 // ライブ前に基準を覚えておき、演奏で崩したら 1 手で戻す。
                 // draft と違って**何度でも戻れる**のが要点
                 if slot.audioUnit != nil, onSetDefault != nil {
-                    Button("set") { onSetDefault?() }
+                    Button(language.text("Set", "保存", "Speichern")) { onSetDefault?() }
                         .buttonStyle(.borderless)
                         .font(LadylandFont.caption)
-                        .help("いまの音色と割当を、この席の既定として覚える")
+                        .help(language.text(
+                            "Save this sound and its assignments as the Track default.",
+                            "いまの音色と割当を、この席の既定として覚える",
+                            "Sound und Zuweisungen als Standard für diesen Track speichern."
+                        ))
 
-                    Button("load") { onLoadDefault?() }
+                    Button(language.text("Load", "読込", "Laden")) { onLoadDefault?() }
                         .buttonStyle(.borderless)
                         .font(LadylandFont.caption)
                         .foregroundColor(
@@ -143,8 +152,8 @@ struct KnobAssignPanel: View {
                         .disabled(!hasDefault)
                         .help(
                             hasDefault
-                                ? "覚えた既定へ戻す（何度でも戻れる）"
-                                : "まだ既定を覚えていない")
+                                ? language.text("Restore the saved default.", "覚えた既定へ戻す（何度でも戻れる）", "Gespeicherten Standard wiederherstellen.")
+                                : language.text("No saved default yet.", "まだ既定を覚えていない", "Noch kein Standard gespeichert."))
                 }
             }
 
@@ -206,8 +215,16 @@ struct KnobAssignPanel: View {
 
     private var hint: String {
         surface == .keystage
-            ? "名前を押すと一覧から選べる（別名・席を空けるのも同じメニュー）。M = Mod、E = Exp、PB = ピッチベンド — 未割当なら楽器へ素通し"
-            : "LPD8 の K1-K8（現在プログラムの CC、GET で追従）。名前を押して一覧から選ぶ — 割当外の CC はドラム楽器へ素通し"
+            ? language.text(
+                "Click a name to assign, alias or clear it. M = Mod, E = Exp, PB = Pitch Bend. Unassigned controls pass through to the instrument.",
+                "名前を押すと一覧から選べる（別名・席を空けるのも同じメニュー）。M = Mod、E = Exp、PB = ピッチベンド — 未割当なら楽器へ素通し",
+                "Auf einen Namen klicken, um zuzuweisen, einen Alias zu vergeben oder zu löschen. M = Mod, E = Exp, PB = Pitch Bend. Ohne Zuweisung gehen die Signale direkt ans Instrument."
+            )
+            : language.text(
+                "LPD8 K1–K8 uses CCs from the current program (updated via GET). Click a name to assign. Unassigned CCs go to the drum instrument.",
+                "LPD8 の K1-K8（現在プログラムの CC、GET で追従）。名前を押して一覧から選ぶ — 割当外の CC はドラム楽器へ素通し",
+                "LPD8 K1–K8 nutzt die CCs des aktuellen Programms (über GET aktualisiert). Namen anklicken, um zuzuweisen. Freie CCs gehen ans Drum-Instrument."
+            )
     }
 
     // MARK: - 構造（純関数へ委ねる）
@@ -218,7 +235,7 @@ struct KnobAssignPanel: View {
 
     private var sections: [AssignList.Section] {
         AssignList.sections(
-            mappings: slot.knobMappings, parameters: parameters, surface: surface, pedal: pedal)
+            mappings: slot.knobMappings, parameters: parameters, surface: surface, pedal: pedal, language: language)
     }
 
     // groupNames は ParameterInfo.groupNames へ共有化（INST マトリクスと共用）
@@ -248,7 +265,7 @@ struct KnobAssignPanel: View {
                 .foregroundColor(
                     isActivePage(section) ? theme.brandPrimary : theme.textSecondary)
             if isActivePage(section), activePageIsLive {
-                CreoBadge("実機", variant: .brand, size: .s, shape: .square)
+                CreoBadge(language.text("Device", "実機", "Gerät"), variant: .brand, size: .s, shape: .square)
             }
             if let subtitle = section.subtitle {
                 Text(subtitle)
@@ -409,8 +426,8 @@ struct KnobAssignPanel: View {
             }
             if row.address != nil {
                 Divider()
-                Button("別名をつける…") { beginAliasEdit(row) }
-                Button("この席を空ける") { clear(row) }
+                Button(language.text("Set Alias…", "別名をつける…", "Alias vergeben …")) { beginAliasEdit(row) }
+                Button(language.text("Clear Assignment", "この席を空ける", "Zuweisung löschen")) { clear(row) }
             }
         } else if let address = row.address,
             let info = parameters.first(where: { $0.address == address })
@@ -441,7 +458,7 @@ struct KnobAssignPanel: View {
     /// 席 1 個の項目（未割当の行から選ぶとき）。空きか、何が入っているかを出す
     private func cellButton(_ cell: AssignList.Row, for info: ParameterInfo) -> some View {
         let position = cell.position.map(String.init) ?? ""
-        let occupant = cell.isEmptyCell ? " — 空き" : (cell.name.map { " — \($0)" } ?? "")
+        let occupant = cell.isEmptyCell ? language.text(" — Empty", " — 空き", " — Leer") : (cell.name.map { " — \($0)" } ?? "")
         return Button(position + occupant) {
             guard let cc = cell.cc else { return }
             assign(info, to: cc)
@@ -508,7 +525,11 @@ struct KnobAssignPanel: View {
                 RoundedRectangle(cornerRadius: 2)
                     .stroke(theme.textTertiary.opacity(0.5), lineWidth: 0.5)
             )
-            .help("MAIN LCD の地（右クリックで選ぶ。⚠️ 文字は白固定なので暗い色を）")
+            .help(language.text(
+                "MAIN LCD background. Right-click to choose a dark color for the white text.",
+                "MAIN LCD の地（右クリックで選ぶ。⚠️ 文字は白固定なので暗い色を）",
+                "Hintergrund des MAIN-LCDs. Per Rechtsklick eine dunkle Farbe für den weißen Text wählen."
+            ))
             .contextMenu {
                 ForEach(Array(Roto.Color.matrix().enumerated()), id: \.offset) { _, row in
                     Menu(hueRowLabel(row)) {
@@ -520,7 +541,11 @@ struct KnobAssignPanel: View {
                     }
                 }
                 Divider()
-                Button("設定の既定に戻す") { setMainLcdColor?(nil) }
+                Button(language.text(
+                    "Restore Settings Default",
+                    "設定の既定に戻す",
+                    "Standard aus Einstellungen wiederherstellen"
+                )) { setMainLcdColor?(nil) }
             }
     }
 
@@ -547,8 +572,16 @@ struct KnobAssignPanel: View {
             .opacity(hasMapping ? 1 : 0.4)
             .help(
                 hasMapping
-                    ? "ROTO の LCD に出る色（既定は席ごとのページ色）。右クリックで選び直す"
-                    : "空きセルの色（設定 → ROTO で変える）")
+                    ? language.text(
+                        "ROTO LCD color. Defaults to the Track page color. Right-click to change.",
+                        "ROTO の LCD に出る色（既定は席ごとのページ色）。右クリックで選び直す",
+                        "ROTO-LCD-Farbe. Standard ist die Seitenfarbe des Tracks. Rechtsklick zum Ändern."
+                    )
+                    : language.text(
+                        "Empty cell color. Change it in Settings → ROTO.",
+                        "空きセルの色（設定 → ROTO で変える）",
+                        "Farbe für leere Zellen. Änderbar unter Einstellungen → ROTO."
+                    ))
             .contextMenu {
                 if hasMapping {
                     colorPickerMenu(cc: cc)
@@ -579,7 +612,7 @@ struct KnobAssignPanel: View {
         }
         Divider()
         // 戻す先は**この席の**ページ色（席ごとに色相をずらしてある）
-        Button("この席のページ色に戻す") { setCellColor?(cc, nil) }
+        Button(language.text("Restore Track Page Color", "この席のページ色に戻す", "Seitenfarbe des Tracks wiederherstellen")) { setCellColor?(cc, nil) }
     }
 
     /// 格子 1 行の見出し（その行の明るさで示す）
@@ -587,7 +620,7 @@ struct KnobAssignPanel: View {
         let lightness = row.compactMap { $0 }.map { Roto.Color.oklch($0).lightness }
         guard !lightness.isEmpty else { return "—" }
         let average = lightness.reduce(0, +) / Double(lightness.count)
-        return String(format: "明度 %.2f", average)
+        return String(format: language.text("Brightness %.2f", "明度 %.2f", "Helligkeit %.2f"), average)
     }
 
     /// 色 1 つの名前（index と RGB）
@@ -597,7 +630,15 @@ struct KnobAssignPanel: View {
 
     private func rowLabel(_ row: AssignList.Row) -> String {
         if row.reserved {
-            return row.cc == 64 ? "サスティン（楽器へ素通し）" : "VALUE エンコーダー"
+            return row.cc == 64 ? language.text(
+                "Sustain (sent directly to instrument)",
+                "サスティン（楽器へ素通し）",
+                "Sustain (direkt ans Instrument)"
+            ) : language.text(
+                "VALUE Encoder",
+                "VALUE エンコーダー",
+                "VALUE-Encoder"
+            )
         }
         if let name = row.name { return name }
         // **演奏席の空きは「何も起きない」ではない**（mako 2026-08-05）。
@@ -607,9 +648,9 @@ struct KnobAssignPanel: View {
         if row.position == nil, let cc = row.cc,
             FaceKnobAssignment.controllerName(cc) != nil
         {
-            return "楽器へ素通し"
+            return language.text("Sent Directly to Instrument", "楽器へ素通し", "Direkt ans Instrument")
         }
-        return "（空き）"
+        return language.text("(Empty)", "（空き）", "(Leer)")
     }
 
     private func rowColor(_ row: AssignList.Row) -> Color {
@@ -638,15 +679,23 @@ struct KnobAssignPanel: View {
         guard let cc = row.cc else { return row.name ?? "" }
         if row.reserved {
             return cc == 64
-                ? "CC64 — サスティンペダル（楽器へ素通し。キープもここで受ける）"
-                : "CC\(cc) — VALUE エンコーダー予約"
+                ? language.text(
+                    "CC64 — Sustain pedal. Sent directly to the instrument and also used for Hold.",
+                    "CC64 — サスティンペダル（楽器へ素通し。キープもここで受ける）",
+                    "CC64 — Sustain-Pedal. Geht direkt ans Instrument und dient auch zum Halten."
+                )
+                : language.text("CC\(cc) — Reserved for the VALUE encoder", "CC\(cc) — VALUE エンコーダー予約", "CC\(cc) — Für den VALUE-Encoder reserviert")
         }
         let base = cc == FaceKnobAssignment.pitchBendControl
-            ? "ピッチベンドホイール" : "\(label(for: cc)) (CC\(cc))"
-        guard let name = row.name else { return "\(base) — 空き" }
+            ? language.text("Pitch Bend Wheel", "ピッチベンドホイール", "Pitch-Bend-Rad") : "\(label(for: cc)) (CC\(cc))"
+        guard let name = row.name else { return language.text("\(base) — Empty", "\(base) — 空き", "\(base) — Leer") }
         // 別名が付いていれば実名も併記する（何を鳴らしているか見失わないため）
-        let alias = row.alias.map { _ in "（別名）" } ?? ""
-        return "\(base) — \(name)\(alias)  押すと一覧から選び直せる"
+        let alias = row.alias.map { _ in language.text(" (alias)", "（別名）", " (Alias)") } ?? ""
+        return language.text(
+            "\(base) — \(name)\(alias). Click to reassign.",
+            "\(base) — \(name)\(alias)  押すと一覧から選び直せる",
+            "\(base) — \(name)\(alias). Zum Neuzuweisen klicken."
+        )
     }
 
     // MARK: - 操作

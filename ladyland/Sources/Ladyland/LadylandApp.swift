@@ -105,7 +105,8 @@ enum LadylandEntry {
 
 struct LadylandApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var appState = AppState()
+    @StateObject private var appState = AppState(languageStore: LanguageStore.shared)
+    @ObservedObject private var languageStore = LanguageStore.shared
 
     var body: some Scene {
         WindowGroup("ladyland") {
@@ -124,7 +125,8 @@ struct LadylandApp: App {
         }
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("アップデートを確認…", action: appDelegate.checkForUpdates)
+                Button(languageStore.language.text("Check for Updates…", "アップデートを確認…", "Nach Updates suchen …"),
+                       action: appDelegate.checkForUpdates)
                     .disabled(!appDelegate.canCheckForUpdates)
                 Divider()
             }

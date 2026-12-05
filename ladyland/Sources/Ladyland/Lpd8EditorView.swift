@@ -10,6 +10,7 @@ import Lpd8Kit
 import SwiftUI
 
 struct Lpd8EditorView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     /// 4 プログラム一括書き込みの確認ダイアログ
     @State private var burnAll = false
@@ -30,7 +31,11 @@ struct Lpd8EditorView: View {
                 presetRow
                 writeRow
             } else {
-                Text("「読み込み」で実機の今の設定を取得（実機バイトが正）")
+                Text(language.text(
+                    "Choose Read to retrieve the current settings from the device.",
+                    "「読み込み」で実機の今の設定を取得（実機バイトが正）",
+                    "Mit „Lesen“ die aktuellen Geräteeinstellungen abrufen."
+                ))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textTertiary)
             }
@@ -39,38 +44,58 @@ struct Lpd8EditorView: View {
 
     private var header: some View {
         HStack(spacing: CreoUITokens.spacingM) {
-            Text("プログラムエディタ")
+            Text(language.text("Program Editor", "プログラムエディタ", "Programm-Editor"))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
-            Picker("プログラム", selection: $editor.selectedProgram) {
+            Picker(language.text("Program", "プログラム", "Programm"), selection: $editor.selectedProgram) {
                 ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 160)
             .labelsHidden()
 
-            Button("読み込み") { editor.read() }
+            Button(language.text("Read", "読み込み", "Lesen")) { editor.read() }
 
             // **プログラムごとに番号をばらす**（mako 裁定 2026-08-04）。
             // LPD8 は切替を MIDI で通知しないので、番号が重なっていると
             // どのプログラムから来たか分からない。当てた後に書き込む
-            Button("ladyland の番号を当てる") { editor.applyLadylandNumbers() }
+            Button(language.text("Apply Ladyland Numbers", "ladyland の番号を当てる", "Ladyland-Nummern anwenden")) { editor.applyLadylandNumbers() }
                 .disabled(editor.program == nil)
-                .help("PROG \(editor.selectedProgram) 用の CC / ノートに差し替える"
-                    + "（書き込みは別ボタン）")
+                .help(language.text(
+                    "Replace CC and note numbers for PROG \(editor.selectedProgram)",
+                    "PROG \(editor.selectedProgram) 用の CC / ノートに差し替える",
+                    "CC- und Notennummern für PROG \(editor.selectedProgram) ersetzen"
+                )
+                    + language.text(" (use Write to send to the device)", "（書き込みは別ボタン）", " (mit „Schreiben“ ans Gerät senden)"))
 
             // **4 プログラムまとめて焼く** — GET → 当てる → SET を 1-4 で回す
-            Button("4 プログラムに焼く", role: .destructive) { burnAll = true }
+            Button(language.text("Write All 4 Programs", "4 プログラムに焼く", "Alle 4 Programme schreiben"), role: .destructive) { burnAll = true }
                 .confirmationDialog(
-                    "PROG 1-4 をまとめて書き換える", isPresented: $burnAll, titleVisibility: .visible
+                    language.text(
+                        "Overwrite PROG 1–4?",
+                        "PROG 1-4 をまとめて書き換える",
+                        "PROG 1–4 überschreiben?"
+                    ), isPresented: $burnAll, titleVisibility: .visible
                 ) {
-                    Button("焼く", role: .destructive) { editor.burnAllPrograms() }
-                    Button("やめる", role: .cancel) {}
+                    Button(language.text("Write", "焼く", "Schreiben"), role: .destructive) { editor.burnAllPrograms() }
+                    Button(language.text("Cancel", "やめる", "Abbrechen"), role: .cancel) {}
                 } message: {
-                    Text("各プログラムのノート番号と CC が ladyland の規約で上書きされます。"
-                        + "色やチャンネルは実機の設定を引き継ぎます。\n"
-                        + "PROG1 ノブ CC79-86 / PROG2 87-94 / PROG3 102-109 / PROG4 110-117")
+                    Text(language.text(
+                        "Ladyland will overwrite the note and CC numbers for every program.",
+                        "各プログラムのノート番号と CC が ladyland の規約で上書きされます。",
+                        "Ladyland überschreibt die Noten- und CC-Nummern aller Programme."
+                    )
+                        + language.text(
+                            " Device colors and channels are retained.\n",
+                            "色やチャンネルは実機の設定を引き継ぎます。\n",
+                            " Farben und Kanäle des Geräts bleiben erhalten.\n"
+                        )
+                        + language.text(
+                            "PROG1 knobs CC79–86 / PROG2 87–94 / PROG3 102–109 / PROG4 110–117",
+                            "PROG1 ノブ CC79-86 / PROG2 87-94 / PROG3 102-109 / PROG4 110-117",
+                            "PROG1 Regler CC79–86 / PROG2 87–94 / PROG3 102–109 / PROG4 110–117"
+                        ))
                 }
 
             phaseLabel
@@ -83,19 +108,19 @@ struct Lpd8EditorView: View {
         switch editor.phase {
         case .idle:
             if editor.isDirty, editor.program != nil {
-                Text("未書き込みの変更あり")
+                Text(language.text("Unwritten Changes", "未書き込みの変更あり", "Ungeschriebene Änderungen"))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.semanticWarningText)
             }
-        case .reading: Text("読み込み中…").font(LadylandFont.deskCaption)
-        case .writing: Text("書き込み中…").font(LadylandFont.deskCaption)
-        case .verifying: Text("照合中…").font(LadylandFont.deskCaption)
+        case .reading: Text(language.text("Reading…", "読み込み中…", "Wird gelesen …")).font(LadylandFont.deskCaption)
+        case .writing: Text(language.text("Writing…", "書き込み中…", "Wird geschrieben …")).font(LadylandFont.deskCaption)
+        case .verifying: Text(language.text("Verifying…", "照合中…", "Wird überprüft …")).font(LadylandFont.deskCaption)
         case .verified:
-            Text("✓ 書き込み照合 OK")
+            Text(language.text("✓ Write Verified", "✓ 書き込み照合 OK", "✓ Schreibvorgang bestätigt"))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textSecondary)
         case .error(let message):
-            Text(message)
+            Text(editor.failureCopy?.resolve(in: language) ?? message)
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.semanticWarningText)
         }
@@ -157,26 +182,30 @@ struct Lpd8EditorView: View {
         HStack(spacing: CreoUITokens.spacingM) {
             if let program = editor.program {
                 Stepper(
-                    "グローバル ch \(Int(program.globalChannel) + 1)",
+                    language.text(
+                        "Global Channel \(Int(program.globalChannel) + 1)",
+                        "グローバル ch \(Int(program.globalChannel) + 1)",
+                        "Globaler Kanal \(Int(program.globalChannel) + 1)"
+                    ),
                     value: Binding(
                         get: { Int(editor.program?.globalChannel ?? 0) },
                         set: { editor.program?.globalChannel = UInt8($0) }
                     ), in: 0...15
                 )
-                Picker("プレッシャー", selection: Binding(
+                Picker(language.text("Pressure", "プレッシャー", "Druck"), selection: Binding(
                     get: { Int(editor.program?.pressureMessage ?? 0) },
                     set: { editor.program?.pressureMessage = UInt8($0) }
                 )) {
-                    Text("off").tag(0)
-                    Text("channel").tag(1)
-                    Text("poly").tag(2)
+                    Text(language.text("Off", "オフ", "Aus")).tag(0)
+                    Text(language.text("Channel", "チャンネル", "Kanal")).tag(1)
+                    Text(language.text("Poly", "ポリ", "Poly")).tag(2)
                 }
                 .frame(maxWidth: 180)
-                Toggle("full level", isOn: Binding(
+                Toggle(language.text("Full Level", "フルレベル", "Voller Pegel"), isOn: Binding(
                     get: { editor.program?.fullLevel ?? false },
                     set: { editor.program?.fullLevel = $0 }
                 ))
-                Toggle("toggle", isOn: Binding(
+                Toggle(language.text("Toggle", "トグル", "Umschalten"), isOn: Binding(
                     get: { editor.program?.toggle ?? false },
                     set: { editor.program?.toggle = $0 }
                 ))
@@ -187,25 +216,29 @@ struct Lpd8EditorView: View {
 
     private var presetRow: some View {
         HStack(spacing: CreoUITokens.spacingM) {
-            TextField("プリセット名", text: $presetName)
+            TextField(language.text("Preset Name", "プリセット名", "Preset-Name"), text: $presetName)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 160)
-            Button("保存") {
+            Button(language.text("Save", "保存", "Speichern")) {
                 editor.savePreset(name: presetName)
                 presetName = ""
             }
             .disabled(presetName.isEmpty || editor.program == nil)
 
             if !editor.presets.isEmpty {
-                Picker("プリセット", selection: $selectedPreset) {
-                    Text("(プリセット)").tag("")
+                Picker(language.text("Preset", "プリセット", "Preset"), selection: $selectedPreset) {
+                    Text(language.text("(Preset)", "(プリセット)", "(Preset)")).tag("")
                     ForEach(editor.presets, id: \.self) { Text($0).tag($0) }
                 }
                 .frame(maxWidth: 180)
                 .labelsHidden()
-                Button("適用") { editor.applyPreset(name: selectedPreset) }
+                Button(language.text("Apply", "適用", "Anwenden")) { editor.applyPreset(name: selectedPreset) }
                     .disabled(selectedPreset.isEmpty)
-                    .help("working copy に読み込む（実機には「書き込み」で反映）")
+                    .help(language.text(
+                        "Load into the working copy. Choose Write to update the device.",
+                        "working copy に読み込む（実機には「書き込み」で反映）",
+                        "In die Arbeitskopie laden. Mit „Schreiben“ das Gerät aktualisieren."
+                    ))
             }
         }
     }
@@ -213,16 +246,24 @@ struct Lpd8EditorView: View {
     private var writeRow: some View {
         HStack {
             Spacer()
-            Button("プログラム \(editor.selectedProgram) へ書き込み", role: .destructive) {
+            Button(language.text(
+                "Write Program \(editor.selectedProgram)",
+                "プログラム \(editor.selectedProgram) へ書き込み",
+                "Programm \(editor.selectedProgram) schreiben"
+            ), role: .destructive) {
                 confirmWrite = true
             }
             .disabled(!editor.isDirty)
             .confirmationDialog(
-                "プログラム \(editor.selectedProgram) を本体に書き込みます。実機側の設定は上書きされます。",
+                language.text(
+                    "This will overwrite Program \(editor.selectedProgram) on the device.",
+                    "プログラム \(editor.selectedProgram) を本体に書き込みます。実機側の設定は上書きされます。",
+                    "Programm \(editor.selectedProgram) wird auf dem Gerät überschrieben."
+                ),
                 isPresented: $confirmWrite, titleVisibility: .visible
             ) {
-                Button("書き込む", role: .destructive) { editor.write() }
-                Button("やめる", role: .cancel) {}
+                Button(language.text("Write", "書き込む", "Schreiben"), role: .destructive) { editor.write() }
+                Button(language.text("Cancel", "やめる", "Abbrechen"), role: .cancel) {}
             }
         }
     }

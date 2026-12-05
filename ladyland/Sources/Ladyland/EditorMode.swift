@@ -27,8 +27,19 @@ struct EditorField: Identifiable {
     }
 
     let id: String
-    let label: String
+    let label: AppCopy
     /// 表示グループ（RIGHT パネルの見出し。登録順を保つ）
-    let group: String
+    let group: Group
+
+    enum Group: Hashable {
+        case rotoColors, play
+
+        func title(in language: AppLanguage) -> String {
+            switch self {
+            case .rotoColors: language.text("ROTO Colors", "ROTO 役割色", "ROTO-Farben")
+            case .play: language.text("Play", "演奏", "Play")
+            }
+        }
+    }
     let kind: Kind
 }

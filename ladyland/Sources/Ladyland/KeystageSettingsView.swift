@@ -16,6 +16,7 @@ import KeystageKit
 import SwiftUI
 
 struct KeystageSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
@@ -43,30 +44,46 @@ struct KeystageSettingsView: View {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
                 header
 
-                GroupBox("アルペジエーター") {
+                GroupBox(language.text("Arpeggiator", "アルペジエーター", "Arpeggiator")) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-                        picker("モード", settings.arpMode, KeystageSettings.arpModeNames)
-                        picker("レート", settings.arpRate, KeystageSettings.arpRateNames)
+                        picker(language.text("Mode", "モード", "Modus"), settings.arpMode, KeystageSettings.arpModeNames)
+                        picker(language.text("Rate", "レート", "Rate"), settings.arpRate, KeystageSettings.arpRateNames)
 
-                        Picker("オクターブ", selection: settings.arpOctave) {
+                        Picker(language.text("Octave", "オクターブ", "Oktave"), selection: settings.arpOctave) {
                             ForEach(0..<4, id: \.self) { Text("\($0 + 1)").tag($0) }
                         }
                         .pickerStyle(.segmented)
 
-                        Toggle("ラッチ（手を離しても鳴り続ける）", isOn: settings.arpLatch)
-                        Toggle("キーシンク（弾き直しで頭から）", isOn: settings.arpKeySync)
+                        Toggle(language.text(
+                            "Latch (keep playing after key release)",
+                            "ラッチ（手を離しても鳴り続ける）",
+                            "Latch (spielt nach dem Loslassen weiter)"
+                        ), isOn: settings.arpLatch)
+                        Toggle(language.text(
+                            "Key Sync (restart on a new key press)",
+                            "キーシンク（弾き直しで頭から）",
+                            "Key Sync (Neustart bei erneutem Anschlag)"
+                        ), isOn: settings.arpKeySync)
 
-                        slider("スウィング", settings.arpSwing, 0...100, unit: "%")
+                        slider(language.text("Swing", "スウィング", "Swing"), settings.arpSwing, 0...100, unit: "%")
                         slider(
-                            "ゲート長", settings.arpGateTime, 0...200, unit: "",
+                            language.text("Gate Length", "ゲート長", "Gate-Länge"), settings.arpGateTime, 0...200, unit: "",
                             display: { "\($0 - 100 > 0 ? "+" : "")\($0 - 100)%" })
-                        slider("確率", settings.arpChance, 1...100, unit: "%")
+                        slider(language.text("Probability", "確率", "Wahrscheinlichkeit"), settings.arpChance, 1...100, unit: "%")
 
                         HStack {
-                            Text("ベロシティ")
+                            Text(language.text("Velocity", "ベロシティ", "Velocity"))
                             Spacer()
                             Text(settings.arpVelocity.wrappedValue == 0
-                                ? "弾いた強さ" : "\(settings.arpVelocity.wrappedValue) 固定")
+                                ? language.text(
+                                    "As Played",
+                                    "弾いた強さ",
+                                    "Wie gespielt"
+                                ) : language.text(
+                                    "Fixed: \(settings.arpVelocity.wrappedValue)",
+                                    "\(settings.arpVelocity.wrappedValue) 固定",
+                                    "Fest: \(settings.arpVelocity.wrappedValue)"
+                                ))
                                 .foregroundColor(theme.textSecondary)
                         }
                         Slider(
@@ -78,26 +95,26 @@ struct KeystageSettingsView: View {
                     .padding(CreoUITokens.spacingS)
                 }
 
-                GroupBox("コード") {
+                GroupBox(language.text("Chords", "コード", "Akkorde")) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-                        Picker("コードセット", selection: settings.chordSet) {
+                        Picker(language.text("Chord Set", "コードセット", "Akkordset"), selection: settings.chordSet) {
                             // **Preset は機器内蔵**（読めない・編集できない）。
                             // User は Global Dump に入っていて ladyland から作れる
-                            Section("ユーザー — ここに作る") {
+                            Section(language.text("User — Editable", "ユーザー — ここに作る", "Benutzer — bearbeitbar")) {
                                 ForEach(32..<64, id: \.self) {
                                     Text(KeystageSettings.chordSetName($0)).tag($0)
                                 }
                             }
-                            Section("プリセット — 読み取り不可") {
+                            Section(language.text("Presets — Contents Unavailable", "プリセット — 読み取り不可", "Presets — Inhalt nicht abrufbar")) {
                                 ForEach(0..<32, id: \.self) {
                                     Text(KeystageSettings.chordSetName($0)).tag($0)
                                 }
                             }
                         }
                         picker(
-                            "ストラム方向", settings.strumDirection,
+                            language.text("Strum Direction", "ストラム方向", "Anschlagrichtung"), settings.strumDirection,
                             KeystageSettings.strumDirectionNames)
-                        slider("ストラム量", settings.strumTime, 0...100, unit: "")
+                        slider(language.text("Strum Amount", "ストラム量", "Anschlagversatz"), settings.strumTime, 0...100, unit: "")
 
                         Divider()
                         chordSetContents
@@ -116,7 +133,15 @@ struct KeystageSettingsView: View {
                     .fill(appState.keystage.connected
                         ? theme.semanticSuccessText : theme.textSecondary)
                     .frame(width: 8, height: 8)
-                Text(appState.keystage.connected ? "Keystage 接続中" : "Keystage 未接続")
+                Text(appState.keystage.connected ? language.text(
+                    "Keystage Connected",
+                    "Keystage 接続中",
+                    "Keystage verbunden"
+                ) : language.text(
+                    "Keystage Disconnected",
+                    "Keystage 未接続",
+                    "Keystage getrennt"
+                ))
                     .foregroundColor(theme.textSecondary)
             }
             // 説明テキストはオフ（mako 流儀 2026-08-13「テキストの説明は、
@@ -135,7 +160,11 @@ struct KeystageSettingsView: View {
     private var buttonSection: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack {
-                Button("ボタン・エンコーダーの CC を焼く") { appState.keystage.burnLadylandButtons() }
+                Button(language.text(
+                    "Write Button and Encoder CCs",
+                    "ボタン・エンコーダーの CC を焼く",
+                    "CCs für Tasten und Encoder schreiben"
+                )) { appState.keystage.burnLadylandButtons() }
                     .disabled(!appState.keystage.connected)
                 Spacer()
             }
@@ -152,14 +181,14 @@ struct KeystageSettingsView: View {
     private var tempoSection: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack(spacing: CreoUITokens.spacingM) {
-                Toggle("テンポ同期", isOn: $appState.tempoSyncEnabled)
+                Toggle(language.text("Tempo Sync", "テンポ同期", "Tempo-Sync"), isOn: $appState.tempoSyncEnabled)
                     .toggleStyle(.switch)
                 if let bpm = appState.clockBPM {
                     Text(String(format: "%.1f BPM", bpm))
                         .monospacedDigit()
                         .foregroundColor(theme.textSecondary)
                 } else {
-                    Text("Clock を受けていない")
+                    Text(language.text("No MIDI Clock", "Clock を受けていない", "Kein MIDI-Clock-Signal"))
                         .font(LadylandFont.deskCaption)
                         .foregroundColor(theme.textTertiary)
                 }
@@ -180,10 +209,10 @@ struct KeystageSettingsView: View {
     private var chordSetContents: some View {
         let selected = settings.chordSet.wrappedValue
         HStack {
-            Text("セットの中身")
+            Text(language.text("Set Contents", "セットの中身", "Set-Inhalt"))
                 .font(LadylandFont.deskHeading)
             Spacer()
-            Button("実機から読む") { appState.keystage.loadGlobalDump() }
+            Button(language.text("Read from Device", "実機から読む", "Vom Gerät lesen")) { appState.keystage.loadGlobalDump() }
                 .disabled(!appState.keystage.connected)
         }
 
@@ -193,10 +222,14 @@ struct KeystageSettingsView: View {
             //「Keystage の Preset と分ければ良い。で User1 に移動して、
             // 新しく作っていく UX」）
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("プリセットは機器内蔵です — **中身を読むことも、編集することもできません**")
+                Text(language.text(
+                    "Factory presets are stored on the device. Their contents cannot be read or edited.",
+                    "プリセットは機器内蔵です。中身の読み取りや編集はできません。",
+                    "Werks-Presets liegen auf dem Gerät. Ihr Inhalt lässt sich weder auslesen noch bearbeiten."
+                ))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textSecondary)
-                Button("User1 で作り始める") {
+                Button(language.text("Edit User 1", "User1 で作り始める", "User 1 bearbeiten")) {
                     settings.chordSet.wrappedValue = 32
                     if appState.keystageGlobalDump == nil {
                         appState.keystage.loadGlobalDump()
@@ -207,12 +240,12 @@ struct KeystageSettingsView: View {
         } else if let dump = appState.keystageGlobalDump {
             let userSet = selected - 32
             HStack(spacing: CreoUITokens.spacingS) {
-                Text("セット名")
+                Text(language.text("Set Name", "セット名", "Set-Name"))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textSecondary)
                 // 実機の枠は 6 byte（null 終端込み）なので実質 5 字
                 TextField(
-                    "5 字まで",
+                    language.text("Up to 5 characters", "5 字まで", "Bis zu 5 Zeichen"),
                     text: Binding(
                         get: { Keystage.chordSetName(from: dump, set: userSet) ?? "" },
                         set: { appState.keystage.writeChordSetName(set: userSet, name: $0) })
@@ -227,7 +260,11 @@ struct KeystageSettingsView: View {
                 }
             }
         } else {
-            Text("「実機から読む」で User セットの中身を取り込めます")
+            Text(language.text(
+                "Choose Read from Device to load the User sets.",
+                "「実機から読む」で User セットの中身を取り込めます",
+                "Mit „Vom Gerät lesen“ die User-Sets laden."
+            ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textSecondary)
         }
@@ -238,7 +275,7 @@ struct KeystageSettingsView: View {
     /// Preset を選んで各キーを弾き、「登録」で 1 キーずつ移す
     private func copyFrom(dump: [UInt8], target: Int) -> some View {
         HStack(spacing: CreoUITokens.spacingS) {
-            Text("取り込み元")
+            Text(language.text("Copy From", "取り込み元", "Kopieren aus"))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textSecondary)
             Picker("", selection: $copySource) {
@@ -250,7 +287,7 @@ struct KeystageSettingsView: View {
             }
             .labelsHidden()
             .frame(width: 170)
-            Button("このセットへ写す") {
+            Button(language.text("Copy to This Set", "このセットへ写す", "In dieses Set kopieren")) {
                 appState.keystage.copyChordSet(from: copySource, to: target)
             }
             .disabled(copySource == target)
@@ -264,7 +301,7 @@ struct KeystageSettingsView: View {
     private var nowPlaying: some View {
         let notes = appState.heldNotes
         HStack(spacing: CreoUITokens.spacingS) {
-            Text("いま押さえている:")
+            Text(language.text("Keys Held:", "いま押さえている:", "Gehaltene Tasten:"))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textSecondary)
             if notes.isEmpty {
@@ -302,12 +339,16 @@ struct KeystageSettingsView: View {
             Spacer()
             // **弾いて覚えさせる** — いま押さえている和音をこのキーに書く。
             // キープ中の音は入力に含めていないので、ペダルを踏んでいても濁らない
-            Button("登録") {
+            Button(language.text("Assign", "登録", "Zuweisen")) {
                 appState.keystage.writeChord(
                     set: set, key: key, notes: appState.heldNotes)
             }
             .disabled(appState.heldNotes.isEmpty)
-            .help("いま押さえている和音を \(Chord.noteName(key)) に割り当てる")
+            .help(language.text(
+                "Assign the held chord to \(Chord.noteName(key))",
+                "いま押さえている和音を \(Chord.noteName(key)) に割り当てる",
+                "Den gehaltenen Akkord \(Chord.noteName(key)) zuweisen"
+            ))
         }
     }
 

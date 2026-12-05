@@ -19,6 +19,7 @@ import CreoUI
 import SwiftUI
 
 struct JackBoardView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     /// 広い版の机 — 3D（実寸の機材に部品を載せる）か 2.5D（全機材の結線）か。
@@ -62,38 +63,64 @@ struct JackBoardView: View {
     /// 行を組む（純関数 — テスト対象）。汎用鍵盤は名前で行になり、結線先は
     /// 接続表どおり（Keystage 不在なら鍵盤 1、居れば鍵盤 2）。
     /// LPD8 のノブ 8 は `lpd8KnobJack` で刺し先が変わる
-    static func gearRows(sources: [MIDIConnectedSource], lpd8KnobJack: Lpd8KnobJack) -> [GearRow] {
+    static func gearRows(
+        sources: [MIDIConnectedSource], lpd8KnobJack: Lpd8KnobJack, language: AppLanguage = .ja
+    ) -> [GearRow] {
         let has: (MIDISourceRoute) -> Bool = { route in sources.contains { $0.route == route } }
         let keystage = has(.keystage)
         let lpd8 = has(.drums)
         var rows: [GearRow] = [
-            GearRow(id: "keystage.keys", gear: "Keystage", section: "鍵盤", jack: .synth1, connected: keystage),
-            GearRow(id: "keystage.knobs", gear: "Keystage", section: "ノブ 8", jack: .trackKnobs, connected: keystage),
-            GearRow(id: "pckb", gear: "PC キーボード", section: "Tab 演奏モード", jack: .synth1, connected: true),
+            GearRow(id: "keystage.keys", gear: "Keystage", section: language.text("Keyboard", "鍵盤", "Tastatur"), jack: .synth1, connected: keystage),
+            GearRow(id: "keystage.knobs", gear: "Keystage", section: language.text(
+                "8 Knobs",
+                "ノブ 8",
+                "8 Regler"
+            ), jack: .trackKnobs, connected: keystage),
+            GearRow(id: "pckb", gear: language.text(
+                "Computer Keyboard",
+                "PC キーボード",
+                "Computertastatur"
+            ), section: language.text(
+                "Tab Play Mode",
+                "Tab 演奏モード",
+                "Tab Spielmodus"
+            ), jack: .synth1, connected: true),
         ]
         // 汎用鍵盤（挿さっているものだけ。抜けば行ごと消える）
         // id は名前ではなく通し番号 — 同じ名前で 2 ポート持つ鍵盤が居ても行が衝突しない
         for (i, source) in sources.enumerated() where source.route == .genericKeyboard {
-            rows.append(GearRow(id: "generic.\(i)", gear: source.name, section: "鍵盤（汎用）", jack: .synth1, connected: true))
+            rows.append(GearRow(id: "generic.\(i)", gear: source.name, section: language.text(
+                "Keyboard (Generic)",
+                "鍵盤（汎用）",
+                "Tastatur (allgemein)"
+            ), jack: .synth1, connected: true))
         }
         let minilab = has(.miniLab)
         let ncxse = sources.contains { $0.route == .secondKeyboard && $0.name.contains("NCXse") }
-        rows.append(GearRow(id: "minilab", gear: "MiniLab mkII", section: "鍵盤", jack: .miniLab, connected: minilab))
-        rows.append(GearRow(id: "ncxse", gear: "NCXse", section: "鍵盤", jack: .synth2, connected: ncxse))
+        rows.append(GearRow(id: "minilab", gear: "MiniLab mkII", section: language.text(
+            "Keyboard",
+            "鍵盤",
+            "Tastatur"
+        ), jack: .miniLab, connected: minilab))
+        rows.append(GearRow(id: "ncxse", gear: "NCXse", section: language.text("Keyboard", "鍵盤", "Tastatur"), jack: .synth2, connected: ncxse))
         for (i, source) in sources.enumerated()
         where source.route == .secondKeyboard && !source.name.contains("MiniLab") && !source.name.contains("NCXse") {
-            rows.append(GearRow(id: "generic.\(i)", gear: source.name, section: "鍵盤（汎用）", jack: .synth2, connected: true))
+            rows.append(GearRow(id: "generic.\(i)", gear: source.name, section: language.text(
+                "Keyboard (Generic)",
+                "鍵盤（汎用）",
+                "Tastatur (allgemein)"
+            ), jack: .synth2, connected: true))
         }
-        rows.append(GearRow(id: "lpd8.pads", gear: "LPD8", section: "パッド", jack: .drums, connected: lpd8))
+        rows.append(GearRow(id: "lpd8.pads", gear: "LPD8", section: language.text("Pads", "パッド", "Pads"), jack: .drums, connected: lpd8))
         rows.append(
             GearRow(
-                id: "lpd8.knobs", gear: "LPD8", section: "ノブ 8",
+                id: "lpd8.knobs", gear: "LPD8", section: language.text("8 Knobs", "ノブ 8", "8 Regler"),
                 jack: lpd8KnobJack == .face ? .trackKnobs : .drums, connected: lpd8))
         return rows
     }
 
     private var rows: [GearRow] {
-        Self.gearRows(sources: appState.midiConnected, lpd8KnobJack: appState.lpd8KnobJack)
+        Self.gearRows(sources: appState.midiConnected, lpd8KnobJack: appState.lpd8KnobJack, language: language)
     }
 
     var body: some View {
@@ -104,7 +131,11 @@ struct JackBoardView: View {
                 } label: {
                     Label("X-Touch → Mixer Surface", systemImage: "slider.horizontal.3")
                 }
-                .help("8ch + Masterの操作と、実機ボタンの割当一覧を開く")
+                .help(language.text(
+                    "Open eight channels, Master and hardware assignments.",
+                    "8ch + Masterの操作と、実機ボタンの割当一覧を開く",
+                    "Acht Kanäle, Master und Tastenbelegung öffnen."
+                ))
                 .controlSize(.small)
                 Spacer(minLength: 0)
             }
@@ -199,8 +230,8 @@ struct JackBoardView: View {
                         get: { appState.lpd8KnobJack },
                         set: { appState.lpd8KnobJack = $0 })
                 ) {
-                    Text("ドラム").tag(Lpd8KnobJack.drums)
-                    Text("Track ノブ").tag(Lpd8KnobJack.face)
+                    Text(language.text("Drums", "ドラム", "Drums")).tag(Lpd8KnobJack.drums)
+                    Text(language.text("Track Knobs", "Track ノブ", "Track-Regler")).tag(Lpd8KnobJack.face)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -219,7 +250,15 @@ struct JackBoardView: View {
                 .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
         )
         .opacity(connected ? 1 : 0.6)
-        .help(connected ? "接続中" : "未接続（挿すと線が点く）")
+        .help(connected ? language.text(
+            "Connected",
+            "接続中",
+            "Verbunden"
+        ) : language.text(
+            "Disconnected (connect to light the cable)",
+            "未接続（挿すと線が点く）",
+            "Getrennt (verbinden, damit das Kabel leuchtet)"
+        ))
     }
 
     @ViewBuilder
@@ -227,7 +266,7 @@ struct JackBoardView: View {
         switch jack {
         case .synth1:
             bindableJackCard(
-                title: "鍵盤 1", slot: appState.synthInput1Slot,
+                title: language.text("Keyboard 1", "鍵盤 1", "Tastatur 1"), slot: appState.synthInput1Slot,
                 fix: { appState.synthInput1Slot = $0 })
         case .synth2:
             bindableJackCard(
@@ -238,9 +277,13 @@ struct JackBoardView: View {
                              fix: { appState.miniLabSlot = $0 })
         case .trackKnobs:
             VStack(alignment: .leading, spacing: 2) {
-                Text("Track ノブ")
+                Text(language.text("Track Knobs", "Track ノブ", "Track-Regler"))
                     .font(LadylandFont.deskHeading)
-                Text("担当: 選択中の Track（P\((appState.activeKnobPage ?? appState.rotoPage) + 1)）")
+                Text(language.text(
+                    "Target: Selected Track (P\((appState.activeKnobPage ?? appState.rotoPage) + 1))",
+                    "担当: 選択中の Track（P\((appState.activeKnobPage ?? appState.rotoPage) + 1)）",
+                    "Ziel: Ausgewählter Track (P\((appState.activeKnobPage ?? appState.rotoPage) + 1))"
+                ))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textSecondary)
             }
@@ -254,9 +297,9 @@ struct JackBoardView: View {
                     .stroke(theme.surfaceBorderSubtle, lineWidth: 1))
         case .drums:
             VStack(alignment: .leading, spacing: 2) {
-                Text("サンプラ打面")
+                Text(language.text("Sampler Pads", "サンプラ打面", "Sampler-Pads"))
                     .font(LadylandFont.deskHeading)
-                Text("担当: ドラム席（固定）")
+                Text(language.text("Target: Drums (Fixed)", "担当: ドラム席（固定）", "Ziel: Drums (fest)"))
                     .font(LadylandFont.deskCaption)
                     .foregroundColor(theme.textSecondary)
             }
@@ -279,16 +322,24 @@ struct JackBoardView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(LadylandFont.deskHeading)
-            Text(slot.map { "担当: T\($0 + 1)" } ?? "担当: 選択に追従")
+            Text(slot.map { language.text(
+                "Target: T\($0 + 1)",
+                "担当: T\($0 + 1)",
+                "Ziel: T\($0 + 1)"
+            ) } ?? language.text(
+                "Target: Follow Selection",
+                "担当: 選択に追従",
+                "Ziel: Auswahl folgen"
+            ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(slot == nil ? theme.textSecondary : theme.brandPrimary)
             // ボタンは 2 行目 — 1 行に詰めると sidebar 幅で見切れる
             // （実機スクショ 2026-08-25）。広い版は机のプラグで刺し替える
             if slot == nil {
-                Button("選択中の席に固定") { fix(appState.rack.selected) }
+                Button(language.text("Pin to Selected Track", "選択中の席に固定", "An ausgewählten Track binden")) { fix(appState.rack.selected) }
                     .font(LadylandFont.deskCaption)
             } else {
-                Button("解除（選択に追従）") { fix(nil) }
+                Button(language.text("Unpin and Follow Selection", "解除（選択に追従）", "Bindung lösen und Auswahl folgen")) { fix(nil) }
                     .font(LadylandFont.deskCaption)
             }
         }

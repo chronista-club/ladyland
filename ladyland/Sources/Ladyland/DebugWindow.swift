@@ -4,12 +4,14 @@
 //! NSWindow 直接管理パターン。「開いて確認して閉じる」。
 
 import AppKit
+import Combine
 import CreoUI
 import SwiftUI
 
 @MainActor
 final class DebugWindowController {
     private var window: NSWindow?
+    private var titleObservation: AnyCancellable?
 
     /// キーモニタのガード判定用（Debug ウィンドウの TextField を壊さない）
     var isKeyWindow: Bool { window?.isKeyWindow ?? false }
@@ -23,7 +25,9 @@ final class DebugWindowController {
             rootView: ThemedRoot { DebugLogView(log: appState.debugLog) }
         )
         let window = NSWindow(contentViewController: host)
-        window.title = "ladyland debug"
+        titleObservation = LanguageStore.shared.bindTitle(of: window) {
+            $0.text("ladyland Debug Log", "ladyland デバッグログ", "ladyland Debug-Protokoll")
+        }
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
@@ -31,9 +35,10 @@ final class DebugWindowController {
 
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.window = nil
+                self?.titleObservation = nil
             }
         }
     }
@@ -45,6 +50,7 @@ final class DebugWindowController {
 /// 「デバッグログウィンドウを R sidebar に常設＋開閉付き＋下付き」）の
 /// 両方で使う。サイドバーは幅 356 しかないので、**最小サイズは呼び手が決める**
 struct DebugLogView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var log: DebugLog
     /// 狭いところ（サイドバー）に入れるとき true — 最小サイズを主張しない
@@ -65,11 +71,19 @@ struct DebugLogView: View {
     var body: some View {
         VStack(spacing: CreoUITokens.spacingS) {
             HStack(spacing: compact ? CreoUITokens.spacingS : CreoUITokens.spacingM) {
-                TextField(compact ? "フィルタ" : "フィルタ（例: keystage / thumbnail / editor）",
+                TextField(compact ? language.text(
+                    "Filter",
+                    "フィルタ",
+                    "Filter"
+                ) : language.text(
+                    "Filter (e.g. keystage / thumbnail / editor)",
+                    "フィルタ（例: keystage / thumbnail / editor）",
+                    "Filter (z. B. keystage / thumbnail / editor)"
+                ),
                     text: $query)
                     .textFieldStyle(.roundedBorder)
                     .font(compact ? LadylandFont.deskCaption : nil)
-                Toggle("追尾", isOn: $follow)
+                Toggle(language.text("Follow", "追尾", "Mitlaufen"), isOn: $follow)
                     .toggleStyle(.checkbox)
                     .font(compact ? LadylandFont.deskCaption : nil)
                 Text("\(visibleLines.count)")
@@ -77,7 +91,7 @@ struct DebugLogView: View {
                     .monospacedDigit()
                     .foregroundColor(theme.textSecondary)
                 if !compact {
-                    Button("クリア") { log.clear() }
+                    Button(language.text("Clear", "クリア", "Leeren")) { log.clear() }
                 }
             }
             .padding([.horizontal, .top], compact ? CreoUITokens.spacingS : CreoUITokens.spacingM)
@@ -85,7 +99,7 @@ struct DebugLogView: View {
             // **すべて ⇄ MIDI**。MIDI 側は MidiRouter の判断だけが残るので、
             // 「どの Ctrl から・何が・どこへ」が連続して読める
             Picker("", selection: $midiOnly) {
-                Text("すべて").tag(false)
+                Text(language.text("All", "すべて", "Alle")).tag(false)
                 Text("MIDI").tag(true)
             }
             .pickerStyle(.segmented)

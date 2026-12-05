@@ -12,6 +12,7 @@ import RotoKit
 import SwiftUI
 
 struct RotoSettingsView: View {
+    @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
 
@@ -31,7 +32,7 @@ struct RotoSettingsView: View {
     /// 縦に開いて 83 色すべてを配置する**形にした（`Roto.Color.toneMap`）
 
     /// MIDI モード setup 書き出しの結果（ボタンの隣に出す）
-    @State private var exportResult: String?
+    @State private var exportResult: AppCopy?
 
     var body: some View {
         ScrollView {
@@ -47,7 +48,7 @@ struct RotoSettingsView: View {
 
                 // トーンマップの常設表示は 2026-08-13 にオミット — 色選びは
                 // 行のチップ（RotoColorChip の popover パレット、Track 面と同じ）
-                GroupBox("役割ごとの色") {
+                GroupBox(language.text("Colors by Role", "役割ごとの色", "Farben nach Funktion")) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
                         ForEach(Roto.Colors.slots.indices, id: \.self) { index in
                             slotRow(index)
@@ -56,15 +57,15 @@ struct RotoSettingsView: View {
                     .padding(CreoUITokens.spacingS)
                 }
 
-                GroupBox("冊の焼き込み") {
+                GroupBox(language.text("Write Setups", "冊の焼き込み", "Setups schreiben")) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
                         HStack {
-                            Button("全冊を焼く") { appState.burnRotoSetups() }
+                            Button(language.text("Write All Setups", "全冊を焼く", "Alle Setups schreiben")) { appState.burnRotoSetups() }
                                 .disabled(!appState.midiUse.hasRotoLease || appState.midiUse.rotoConfiguring)
-                            Button("JSON 書き出し（Import 用）") {
+                            Button(language.text("Export JSON for Import", "JSON 書き出し（Import 用）", "JSON für Import exportieren")) {
                                 exportMidiSetups()
                             }
-                            if let result = appState.rotoBurnResult ?? exportResult {
+                            if let result = appState.rotoSetupSync.message(in: language) ?? exportResult?.resolve(in: language) {
                                 Text(result)
                                     .font(LadylandFont.deskCaption)
                                     .foregroundColor(theme.textSecondary)
@@ -94,16 +95,24 @@ struct RotoSettingsView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "ここに書き出す"
+        panel.prompt = language.text("Export Here", "ここに書き出す", "Hier exportieren")
         guard panel.runModal() == .OK, let parent = panel.url else { return }
         do {
             let folder = try RotoMidiSetupExport.write(
                 into: parent, slotNames: appState.rotoMixerSlotNames(),
                 slotColors: appState.rotoMixerSlotColors())
-            exportResult = "\(folder.lastPathComponent) に \(RotoMidiSetupExport.bookCount) 冊書いた"
+            exportResult = AppCopy(
+                "Exported \(RotoMidiSetupExport.bookCount) setups to \(folder.lastPathComponent)",
+                "\(folder.lastPathComponent) に \(RotoMidiSetupExport.bookCount) 冊書いた",
+                "\(RotoMidiSetupExport.bookCount) Setups nach \(folder.lastPathComponent) exportiert"
+            )
             NSWorkspace.shared.activateFileViewerSelecting([folder])
         } catch {
-            exportResult = "書き出し失敗: \(error.localizedDescription)"
+            exportResult = AppCopy(
+                "Export failed: \(error.localizedDescription)",
+                "書き出し失敗: \(error.localizedDescription)",
+                "Export fehlgeschlagen: \(error.localizedDescription)"
+            )
         }
     }
 
@@ -114,7 +123,15 @@ struct RotoSettingsView: View {
                     .fill(appState.roto.connected
                         ? theme.semanticSuccessText : theme.textSecondary)
                     .frame(width: 8, height: 8)
-                Text(appState.roto.connected ? "ROTO 接続中" : "ROTO 未接続")
+                Text(appState.roto.connected ? language.text(
+                    "ROTO Connected",
+                    "ROTO 接続中",
+                    "ROTO verbunden"
+                ) : language.text(
+                    "ROTO Disconnected",
+                    "ROTO 未接続",
+                    "ROTO getrennt"
+                ))
                     .foregroundColor(theme.textSecondary)
             }
         }
@@ -138,7 +155,7 @@ struct RotoSettingsView: View {
                     appState.rotoColors[keyPath: slot.keyPath] = picked ?? Roto.Color.darkGreen
                 },
                 size: 16)
-            Text(slot.name)
+            Text(language.text("Select Button", slot.name, "Select-Taste"))
             Spacer()
         }
         .padding(.vertical, 2)
