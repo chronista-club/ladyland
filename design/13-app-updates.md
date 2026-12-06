@@ -68,3 +68,5 @@ Ladyland メニューから新しい公開版を確認し、利用者が選ん�
   `Contents/Helpers` に置き、旧 Resources 配置の読み取り互換を保つ。外部 AU の別プロセス化は
   build 時の `LADYLAND_AU_OUT_OF_PROCESS=1` で plist と署名を揃え、内蔵音源は対象外にする。
   提出・実機の検証境界と証明書の準備は [配布手順](../docs/distribute.md) に記載。
+- 2026-12-06: App Bundle ID を `tech.anycreative.ladyland` に統一。内部の保存キーは維持する。
+  Profile に App Group がある場合だけ署名へ引き継ぎ、未設定の Profile も受け付ける。

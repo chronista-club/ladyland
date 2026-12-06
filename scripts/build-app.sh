@@ -199,7 +199,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>Ladyland</string>
     <key>CFBundleDisplayName</key><string>Ladyland</string>
-    <key>CFBundleIdentifier</key><string>club.chronista.ladyland</string>
+    <key>CFBundleIdentifier</key><string>tech.anycreative.ladyland</string>
     <key>CFBundleExecutable</key><string>Ladyland</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>

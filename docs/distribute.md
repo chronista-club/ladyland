@@ -21,7 +21,7 @@ python3 scripts/test-app-bundle.py --mas
 終了する。**これは提出用署名でも TestFlight の動作証明でもない**。提出準備は次の順序で行う。
 
 1. Apple Developer の Certificates, Identifiers & Profiles で、macOS の明示 App ID
-   `club.chronista.ladyland` を登録し、App Store Connect に同じ Bundle ID のアプリを作成する。
+   `tech.anycreative.ladyland` を登録し、App Store Connect に同じ Bundle ID のアプリを作成する。
 2. Xcode の Accounts → Manage Certificates、または Developer サイトで、
    Apple Distribution（旧名 `3rd Party Mac Developer Application`）と
    Mac Installer Distribution（Keychain 上の名前は `3rd Party Mac Developer Installer`）を準備する。
@@ -29,12 +29,15 @@ python3 scripts/test-app-bundle.py --mas
 3. 上記 App ID と Application 証明書に対応する **Mac App Store 配布用 Provisioning Profile** を作成・ダウンロードする。
    `LADYLAND_MAS_PROFILE` にパスを指定するか、`~/.config/ladyland/mas.provisionprofile` に置く。
    profile は署名前に `Contents/embedded.provisionprofile` に入る。期限切れ・App ID 不一致・開発用は拒否する。
+   Profile に `com.apple.security.application-groups` があれば、アプリの署名へその値を引き継ぐ。
+   無ければ追加しないため、App Group 未設定の Profile でもビルドできる。将来の lnx 共有グループは
+   `3EQKG4B352.tech.anycreative.lnx`。グループ登録・Profile への追加と `endpoint.json` 読み取りの実装・実機確認は別途行う。
 4. 提出用 pkg を生成する。証明書は Keychain から自動検出するが、複数チームがある場合は明示する。
 
 ```bash
 LADYLAND_MAS_PROFILE="$HOME/.config/ladyland/mas.provisionprofile" \
-LADYLAND_MAS_APP_IDENTITY="Apple Distribution: Your Company (TEAMID)" \
-LADYLAND_MAS_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: Your Company (TEAMID)" \
+LADYLAND_MAS_APP_IDENTITY="Apple Distribution: ANYCREATIVE, K.K. (3EQKG4B352)" \
+LADYLAND_MAS_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: ANYCREATIVE, K.K. (3EQKG4B352)" \
   scripts/build-app.sh --mas-pkg
 ```
 
@@ -96,7 +99,9 @@ xcrun notarytool store-credentials "ladyland" \
 
 **アプリ用パスワード**は account.apple.com → サインインとセキュリティ → アプリ用パスワード
 で発行する（Apple ID 本体のパスワードではない）。証明書は
-`Developer ID Application: Anycreative Inc. (3EQKG4B352)` を使う — 既に手元にある。
+`Developer ID Application: Anycreative Inc. (3EQKG4B352)` を使う — 既に手元にある旧名の証明書。
+Apple Developer 上の現在の正式組織名は `ANYCREATIVE, K.K.`、Team ID は同じ `3EQKG4B352`。
+旧 Developer ID 証明書の名前はそのまま指定し、MAS 用の新しい証明書と区別する。
 
 ### 毎回: 配布物を作る
 

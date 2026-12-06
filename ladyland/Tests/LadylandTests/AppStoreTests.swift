@@ -8,7 +8,7 @@ struct AppStoreTests {
     @Test("fieldd のログは Sandbox または /tmp 書込不可時だけコンテナへ", arguments: [false, true])
     func fieldLog(sandboxed: Bool) {
         let temporary = URL(fileURLWithPath: "/container/tmp")
-        let environment = sandboxed ? ["APP_SANDBOX_CONTAINER_ID": "club.chronista.ladyland"] : [:]
+        let environment = sandboxed ? ["APP_SANDBOX_CONTAINER_ID": "tech.anycreative.ladyland"] : [:]
         for writable in [false, true] {
             let expected = sandboxed || !writable ? temporary.appendingPathComponent("fieldd.log")
                 : URL(fileURLWithPath: "/tmp/fieldd.log")

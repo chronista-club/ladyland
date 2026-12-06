@@ -38,10 +38,11 @@ class PackageModeTests(unittest.TestCase):
         script = ROOT / "scripts/mas-profile.py"
         self.assertTrue(script.exists(), "profile validation is missing")
         for identifier, expired, development, success in (
-            ("TEAM.club.chronista.ladyland", False, False, True),
+            ("TEAM.tech.anycreative.ladyland", False, False, True),
             ("TEAM.other.app", False, False, False),
-            ("TEAM.club.chronista.ladyland", True, False, False),
-            ("TEAM.club.chronista.ladyland", False, True, False),
+            ("TEAM.club.chronista.ladyland", False, False, False),
+            ("TEAM.tech.anycreative.ladyland", True, False, False),
+            ("TEAM.tech.anycreative.ladyland", False, True, False),
         ):
             with self.subTest(identifier=identifier, expired=expired, development=development), tempfile.TemporaryDirectory() as tmp:
                 profile, entitlements = Path(tmp) / "profile.plist", Path(tmp) / "app.plist"
@@ -61,6 +62,31 @@ class PackageModeTests(unittest.TestCase):
                     self.assertNotIn("get-task-allow", actual)
                 else:
                     self.assertEqual(actual, {"com.apple.security.app-sandbox": True})
+
+    def test_profile_application_groups_are_optional(self):
+        group_key = "com.apple.security.application-groups"
+        for groups in (None, [], ["3EQKG4B352.tech.anycreative.lnx"]):
+            with self.subTest(groups=groups), tempfile.TemporaryDirectory() as tmp:
+                profile, entitlements = Path(tmp) / "profile.plist", Path(tmp) / "app.plist"
+                allowed = {
+                    "com.apple.application-identifier": "3EQKG4B352.tech.anycreative.ladyland",
+                    "com.apple.developer.team-identifier": "3EQKG4B352",
+                }
+                if groups is not None:
+                    allowed[group_key] = groups
+                profile.write_bytes(plistlib.dumps({
+                    "ExpirationDate": datetime.now() + timedelta(days=1),
+                    "Entitlements": allowed,
+                }))
+                entitlements.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True}))
+                result = subprocess.run(["python3", str(ROOT / "scripts/mas-profile.py"),
+                                         str(profile), str(entitlements)], capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = plistlib.loads(entitlements.read_bytes())
+                if groups is None:
+                    self.assertNotIn(group_key, actual)
+                else:
+                    self.assertEqual(actual.get(group_key), groups)
 
 
 if __name__ == "__main__":

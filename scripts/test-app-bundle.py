@@ -44,6 +44,9 @@ class AppBundleTests(unittest.TestCase):
         self.assertRegex(self.info["CFBundleVersion"], r"^[1-9][0-9]*$")
         self.assertRegex(self.info.get("LadylandCommit", ""), r"^[0-9a-f]{7,40}$")
 
+    def test_bundle_identifier_matches_app_store_registration(self):
+        self.assertEqual(self.info.get("CFBundleIdentifier"), "tech.anycreative.ladyland")
+
     def test_framework_and_nested_updater_are_bundled(self):
         if MAS:
             self.skipTest("Sparkle must not be bundled in Store builds")
