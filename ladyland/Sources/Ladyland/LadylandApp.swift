@@ -7,7 +7,9 @@
 
 import AppKit
 import Combine
+#if !LADYLAND_APP_STORE
 import Sparkle
+#endif
 import SwiftUI
 import StoryKit
 
@@ -15,7 +17,9 @@ import StoryKit
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var availableUpdateVersion: String?
     @Published private(set) var canCheckForUpdates = false
+    #if !LADYLAND_APP_STORE
     private var updaterController: SPUStandardUpdaterController?
+    #endif
     var prepareForTermination: (() async -> Void)?
     var replyToTermination: (NSApplication, Bool) -> Void = { $0.reply(toApplicationShouldTerminate: $1) }
     private var terminationTask: Task<Void, Never>?
@@ -38,7 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        #if !LADYLAND_APP_STORE
         startUpdates()
+        #endif
         // ウィンドウ配置（フルスクリーン / ウィンドウ + 画面 + 位置）は
         // AppState が持つ WindowPlacementController の仕事（start() で適用）
     }
@@ -49,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 }
 
+#if !LADYLAND_APP_STORE
 // design/13-app-updates.md — 定期確認は静かな表示だけ。適用・再起動は明示操作から。
 // Sparkle 2 の ObjC protocol は actor 未注釈。UI callback はメインスレッドで届く。
 extension AppDelegate: @preconcurrency SPUStandardUserDriverDelegate {
@@ -93,6 +100,8 @@ extension AppDelegate: @preconcurrency SPUStandardUserDriverDelegate {
     }
 }
 
+#endif
+
 @main
 enum LadylandEntry {
     @MainActor
@@ -123,6 +132,7 @@ struct LadylandApp: App {
                     }
             }
         }
+        #if !LADYLAND_APP_STORE
         .commands {
             CommandGroup(after: .appInfo) {
                 Button(languageStore.language.text("Check for Updates…", "アップデートを確認…", "Nach Updates suchen …"),
@@ -131,5 +141,6 @@ struct LadylandApp: App {
                 Divider()
             }
         }
+        #endif
     }
 }

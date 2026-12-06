@@ -67,3 +67,19 @@ jobs:
         run: |
           ./scripts/build-app.sh
           python3 scripts/test-app-bundle.py
+
+      - name: MAS build contracts
+        run: python3 scripts/test-mas-build.py
+
+      - name: MAS tests (Sparkle excluded)
+        env:
+          LADYLAND_APP_STORE: "1"
+        run: swift test --package-path ladyland
+
+      - name: MAS app bundle (local signing only)
+        env:
+          LADYLAND_MAS_APP_IDENTITY: "-"
+          LADYLAND_MAS_INSTALLER_IDENTITY: "-"
+        run: |
+          ./scripts/build-app.sh --mas
+          python3 scripts/test-app-bundle.py --mas
