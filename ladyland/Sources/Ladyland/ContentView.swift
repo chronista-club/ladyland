@@ -172,12 +172,11 @@ struct ContentView: View {
     }
 
     /// 分割線の色。**掴んでいる間だけ BPM で点滅**する。
-    /// BPM が未受信なら 120 とみなす — 点滅を止めるより、掴んでいることが
-    /// 分かる方が大事
+    /// 外部 Clock がなければ内部 BPM で点滅する。
     private func splitterColor(at date: Date) -> Color {
         // 掴んでいないときは Divider と同じ控えめな線に見せる
         guard draggingWidth != nil else { return theme.textTertiary.opacity(0.3) }
-        let bpm = max(appState.clockBPM ?? 120, 1)
+        let bpm = appState.playbackBPM
         let beat = date.timeIntervalSince1970 / (60.0 / bpm)
         let onBeat = beat - beat.rounded(.down) < 0.5
         return onBeat ? theme.brandPrimary : theme.brandPrimarySubtle
@@ -348,6 +347,7 @@ struct ContentView: View {
         let selected = appState.windowPlacement.workspaceTab
         let hud = WorkspaceHUD(
             clockBPM: appState.clockBPM,
+            internalBPM: appState.internalBPM,
             tempoSyncEnabled: appState.tempoSyncEnabled,
             transport: appState.transportReadout,
             latchEngaged: appState.latchEngaged,
@@ -373,49 +373,47 @@ struct ContentView: View {
 
     @ViewBuilder
     private func workspaceStatusPills(_ hud: WorkspaceHUD) -> some View {
-        if let bpmText = hud.bpmText {
-            Label(bpmText, systemImage: "metronome")
-                .font(LadylandFont.captionNumber)
-                .foregroundColor(hud.tempoSyncEnabled ? theme.textSecondary : theme.textTertiary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(theme.surfaceBgEmphasis))
-                .help(
-                    hud.tempoSyncEnabled
-                        ? language.text(
-                            "Keystage tempo, synced to plug-ins",
-                            "Keystage のテンポ。プラグインへ渡している",
-                            "Keystage-Tempo, mit Plug-ins synchronisiert"
-                        )
-                        : language.text(
-                            "Keystage tempo. Sync is off, plug-ins use their own tempo.",
-                            "Keystage のテンポ。同期は切ってある（プラグインは自前の既定で動く）",
-                            "Keystage-Tempo. Sync ist aus, Plug-ins verwenden ihr eigenes Tempo."
-                        )
-                )
-        }
-        if let transportText = hud.transportText, let transport = hud.transport {
-            HStack(spacing: 4) {
-                Image(systemName: "play.fill")
-                Text(transportText)
-                if transport.recordArmed {
+        let playing = appState.isTransportPlaying
+        let action = playing ? language.text("Stop", "停止", "Stopp") : language.text("Play", "再生", "Wiedergabe")
+        Button(action: appState.toggleTransport) {
+            HStack(spacing: CreoUITokens.spacingXs) {
+                Label(action, systemImage: playing ? "stop.fill" : "play.fill")
+                if let position = hud.transportText { Text(position) }
+                if hud.transport?.recordArmed == true {
                     Circle().fill(theme.semanticError).frame(width: 7, height: 7)
+                        .accessibilityLabel(language.text("Record armed", "REC 待機中", "Aufnahmebereit"))
                 }
             }
             .font(LadylandFont.captionNumber)
-            .foregroundColor(theme.textSecondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
+            .foregroundColor(playing ? theme.brandPrimary : theme.textSecondary)
+            .padding(.horizontal, CreoUITokens.spacingS)
+            .padding(.vertical, CreoUITokens.spacingXs)
             .background(Capsule().fill(theme.surfaceBgEmphasis))
-            .help(
-                language.text(
-                    "Play position (bar.beat). Elapsed \(transport.elapsedText)",
-                    "PLAY からの位置（小節.拍）。経過 \(transport.elapsedText)",
-                    "Wiedergabeposition (Takt.Schlag). Vergangen \(transport.elapsedText)"
-                )
-                    + (transport.recordArmed ? language.text(". Record armed", "。REC 待機中", ". Aufnahmebereit") : "")
-            )
         }
+        .buttonStyle(.plain)
+        .help(hud.transport.map {
+            language.text("Stop playback. Elapsed \($0.elapsedText)", "再生を停止。経過 \($0.elapsedText)",
+                          "Wiedergabe anhalten. Vergangen \($0.elapsedText)")
+        } ?? action)
+
+        HStack(spacing: CreoUITokens.spacingXs) {
+            Label("\(hud.bpmText) BPM", systemImage: "metronome")
+            if hud.clockBPM == nil {
+                Stepper(value: Binding(get: { appState.internalBPM }, set: appState.setInternalBPM),
+                        in: AppState.internalBPMRange) {
+                    Text(language.text("Internal tempo", "内部テンポ", "Internes Tempo"))
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+        }
+        .font(LadylandFont.captionNumber)
+        .foregroundColor(hud.clockBPM != nil && !hud.tempoSyncEnabled ? theme.textTertiary : theme.textSecondary)
+        .padding(.horizontal, CreoUITokens.spacingS)
+        .padding(.vertical, CreoUITokens.spacingXs)
+        .background(Capsule().fill(theme.surfaceBgEmphasis))
+        .help(tempoHelp(hud))
+
         if let latchText = hud.latchText(in: language) {
             Label(latchText, systemImage: "hand.raised.fill")
                 .font(LadylandFont.caption.bold())
@@ -424,6 +422,19 @@ struct ContentView: View {
                 .padding(.vertical, 2)
                 .background(Capsule().fill(theme.semanticWarningSubtle))
         }
+    }
+
+    private func tempoHelp(_ hud: WorkspaceHUD) -> String {
+        guard hud.clockBPM != nil else {
+            return language.text("Adjust internal tempo for Story and plug-ins",
+                                 "Story とプラグインの内部テンポを変更",
+                                 "Internes Tempo für Story und Plug-ins einstellen")
+        }
+        return hud.tempoSyncEnabled
+            ? language.text("Keystage MIDI Clock, synced to plug-ins", "Keystage の MIDI Clock。プラグインも同期",
+                            "Keystage MIDI Clock, mit Plug-ins synchronisiert")
+            : language.text("Keystage MIDI Clock. Plug-in sync is off.", "Keystage の MIDI Clock。プラグイン同期はオフ",
+                            "Keystage MIDI Clock. Plug-in-Sync ist aus.")
     }
 
     @ViewBuilder
@@ -501,19 +512,21 @@ struct ContentView: View {
                 }
                 Spacer()
 
-                // PC キーボード演奏モード中の常駐表示（Tab で切替。
-                // ⚠️ モードが見えないと「キーが効かない」に見える）
-                if appState.playModeOn {
-                    Label(
-                        language.text(
-                            "Play Mode C\(appState.keyPlay.octave) (Tab to exit, Z/X for octave)",
-                            "演奏モード C\(appState.keyPlay.octave)（Tab 解除 / Z・X オクターブ）",
-                            "Spielmodus C\(appState.keyPlay.octave) (Tab beendet, Z/X wechselt Oktave)"
-                        ),
-                        systemImage: "pianokeys")
-                        .font(LadylandFont.caption)
-                        .foregroundColor(theme.brandPrimary)
+                Button(action: appState.togglePlayMode) {
+                    HStack(spacing: CreoUITokens.spacingXs) {
+                        Image(systemName: "pianokeys")
+                        if appState.playModeOn { Text("C\(appState.keyPlay.octave)") }
+                    }
+                    .font(LadylandFont.caption)
+                    .foregroundColor(appState.playModeOn ? theme.brandPrimary : theme.textSecondary)
                 }
+                .buttonStyle(.borderless)
+                .focusable(false)
+                .accessibilityLabel(language.text("Computer keyboard", "PC 鍵盤", "Computerklaviatur"))
+                .accessibilityAddTraits(appState.playModeOn ? .isSelected : [])
+                .help(language.text("Computer keyboard · Tab to toggle, Z/X for octave",
+                                    "PC 鍵盤 · Tab で切替、Z・X でオクターブ変更",
+                                    "Computerklaviatur · Tab zum Umschalten, Z/X für die Oktave"))
 
                 // 出力の誤ルート警告 — Zenith 2 / L6max 以外に出ている時だけ現れる
                 // （mako 裁定 2026-08-01。正常時は何も出ない = 静かなのが健康。
@@ -933,7 +946,7 @@ struct ContentView: View {
         if event.keyCode == 48,
             event.modifierFlags.intersection([.command, .option, .control]).isEmpty
         {
-            appState.togglePlayMode()
+            if !event.isARepeat { appState.togglePlayMode() }
             return true
         }
         // 演奏モード中の音符キー（A 行 = 白鍵 / W 行 = 黒鍵 / Z・X = オクターブ）。

@@ -94,6 +94,22 @@ struct HostBeatTests {
         #expect(two.downbeat == 4)
     }
 
+    @Test func tempoChangeKeepsTheCurrentBeat() {
+        let (tempo, clock) = make(bpm: 120)
+        tempo.declareDownbeat()
+        clock.now += 2_000_000_000
+        #expect(beats(tempo).beat == 4)
+        tempo.bpm = 90
+        #expect(beats(tempo).beat == 4)
+        clock.now += 2_000_000_000
+        #expect(beats(tempo).beat == 7)
+        tempo.shiftDownbeat(bars: -1)
+        #expect(abs(beats(tempo).beat - 3) < 1e-8)
+        tempo.shiftDownbeat(bars: -1)
+        #expect(beats(tempo).beat == 0)
+        #expect(tempo.positionSeconds == 0)
+    }
+
     @Test(">> = 頭を 1 小節ぶん手前へ置き直す → フレーズの中で 1 小節先に進む")
     func fastForwardMovesOneBarAhead() {
         let (tempo, clock) = make(bpm: 120)  // 1 小節 = 4 拍 = 2 秒

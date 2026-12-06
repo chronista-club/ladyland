@@ -64,11 +64,11 @@ struct StoryPatternView: View {
     private var transport: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
             HStack {
-                Button(controller.isPlaying ? language.text("Stop", "停止", "Stop") : language.text("Play", "再生", "Play"),
-                       systemImage: controller.isPlaying ? "stop.fill" : "play.fill") {
-                    appState.transport(controller.isPlaying ? .stop : .play)
+                Button(appState.isTransportPlaying ? language.text("Stop", "停止", "Stop") : language.text("Play", "再生", "Play"),
+                       systemImage: appState.isTransportPlaying ? "stop.fill" : "play.fill") {
+                    appState.toggleTransport()
                 }
-                .disabled(!controller.isPlaying && controller.timeline.totalBeats == 0)
+                .disabled(!appState.isTransportPlaying && controller.timeline.totalBeats == 0)
                 Toggle(language.text("Loop", "ループ", "Loop"), isOn: $controller.loop).toggleStyle(.button)
                 Button(controller.isRecording ? language.text(
                     "Finish Rec",

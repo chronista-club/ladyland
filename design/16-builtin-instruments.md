@@ -1,7 +1,7 @@
 # 16. 内蔵楽器 — Poly / MPE とスタータードラム
 
 > **Status**: Draft（実機の聴感・UI・鍵盤確認待ち）
-> **Related**: [design 06](06-ladyland-app.md)、`mem_1ChmJKa3ZTvpBFo4fE2drs`
+> **Related**: [design 06](06-ladyland-app.md)、`mem_1ChmJKa3ZTvpBFo4fE2drs`、`mem_1ChmKGw49LvSYi9ZR6XRfw`
 > **対象**: `ladyland/Sources/BuiltinDSP/`、`Audio/BuiltinSynthAU.swift`、`Audio/SynthParameters.swift`、`Audio/LadySynth.swift`、`Audio/LadyFM.swift`、`Audio/StarterDrumKit.swift`、`Audio/LadySampler.swift`、`LadySynthView.swift`
 
 外部 AU が無い環境でも、Lady MPE（減算）、Lady FM（FM）、Lady Sampler（ワンショット）でコード・エレピ・ベース・ビートを演奏する。Lady MPE の `ldys / CHRN` と表示名を維持し、Lady FM は `ldfm / CHRN` として独立登録する。両方ともプロセス内 AU で、Store の外部 AU 別プロセス設定から除外する。
@@ -39,6 +39,14 @@ Lady FM は carrier + ratio/fine 可変 modulator + 7.01倍 tine の3 operator �
 
 8ファイルをすべて準備してからパッドへ入れ、最後に1回だけ保存通知する。キットのパッドは連打で頭出しする one-shot として保存する。通常の `loadSample` は従来の Play/Pause に戻す。URL と one-shot flag を `fullState` で保持し、PCM はセッションDBに入れない。
 
+## 初回起動とトランスポート
+
+`StarterSet` は内蔵 AU 4台と4小節の Story を組にする。Story は E.Piano を軸にパッド、ベース、ドラム、パッドの Cutoff を同一範囲に重ねる。Drums は Lady Sampler のノート割当に従う。各 Sampler が独自の FX チェーンを持ち、Track 4 のキットと既存の Sampler が同時に出力できる。
+
+アプリの起動経路だけが自動配置を有効にする。SQLite に保存済みのラックがあれば、空のラックもそのまま復元する。初回配置では AU とキットを準備してから席を更新し、Story は既存ファイルがなければ書き込む。確認済みの手動読込では Track 1〜4 の元の楽器を Draft に保管し、Story を置き換える。
+
+ワークスペース共通の再生・停止は Story Pane や機材と同じトランスポートを使う。Clock が途切れると、Story とホストのテンポは内部 BPM に戻る。Keystage のテンポ同期を切っている場合は、外部 BPM の表示と Story への反映は続き、AU への外部テンポ通知を止める。
+
 ## 検証と制限
 
 `BuiltinInstrumentsTests` は和音、MPE/Poly AT の分離、ペダルとスチール、全プリセットの有限な出力と state 往復、in-process load、保存通知、レート追従、MIDI予約・溢れ、キット生成・再読込・発音・連打を検証する。既存 `RenderBenchTests` に FM を加え、release / 16 voices のコストを測る。
@@ -55,3 +63,4 @@ Lady FM は carrier + ratio/fine 可変 modulator + 7.01倍 tine の3 operator �
 ## Status log
 
 - 2026-12-07: 共有16ボイスの Poly/MPE、2系統のシンセ、AU保存・UI、決定論的スターターキットを追加。実機確認は lead に分離。
+- 2026-12-07: 初回スターターセット、既存環境からの呼び出し、ワークスペース共通のトランスポートと PC 鍵盤トグルを追加。

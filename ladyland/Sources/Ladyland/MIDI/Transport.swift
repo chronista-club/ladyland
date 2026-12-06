@@ -49,12 +49,14 @@ struct TransportReadout: Equatable {
     let recordArmed: Bool
 
     /// 頭が未宣言（position nil）なら nil = 何も出さない
-    static func make(positionSeconds: Double?, bpm: Double?, recordArmed: Bool) -> TransportReadout? {
+    static func make(positionSeconds: Double?, bpm: Double?, recordArmed: Bool,
+                     positionBeats: Double? = nil) -> TransportReadout? {
         guard let position = positionSeconds else { return nil }
-        guard let bpm, bpm > 0 else {
+        let beatPosition = positionBeats ?? bpm.flatMap { $0 > 0 ? position * $0 / 60 : nil }
+        guard let beatPosition else {
             return TransportReadout(bar: nil, beat: nil, elapsed: position, recordArmed: recordArmed)
         }
-        let beats = Int((position * bpm / 60).rounded(.down))
+        let beats = Int(beatPosition.rounded(.down))
         return TransportReadout(
             bar: beats / 4 + 1, beat: beats % 4 + 1, elapsed: position, recordArmed: recordArmed)
     }

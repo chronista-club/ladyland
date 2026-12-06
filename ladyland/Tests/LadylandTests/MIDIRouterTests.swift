@@ -507,4 +507,24 @@ struct MidiClockTrackerTests {
         tracker.reset()
         #expect(tracker.latestBPM == nil, "reset 後は値を持たない")
     }
+
+    @Test func expiredClockReacquiresTheSameBPM() {
+        let tracker = MidiClockTracker()
+        let interval = tickInterval(bpm: 120)
+        var now: UInt64 = 1_000_000_000
+        for _ in 0..<enoughTicks {
+            _ = tracker.tick(atNanos: now)
+            now += interval
+        }
+        #expect(abs((tracker.activeBPM(atNanos: now) ?? 0) - 120) < 1)
+        now += 2_000_000_000
+        #expect(tracker.activeBPM(atNanos: now) == nil)
+        #expect(tracker.tick(atNanos: now) == nil)
+        #expect(tracker.activeBPM(atNanos: now) == nil)
+        for _ in 0..<enoughTicks {
+            now += interval
+            _ = tracker.tick(atNanos: now)
+        }
+        #expect(abs((tracker.activeBPM(atNanos: now) ?? 0) - 120) < 1)
+    }
 }
