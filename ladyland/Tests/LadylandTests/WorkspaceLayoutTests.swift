@@ -71,7 +71,7 @@ struct WorkspaceLayoutTests {
     @Test("上部 8 ノブ帯を廃止しても BPM・トランスポート・キープバッジがタブヘッダに導出される")
     func workspaceHeaderHUD() {
         let idle = WorkspaceHUD()
-        #expect(idle.bpmText == nil)
+        #expect(idle.bpmText == "120.0")
         #expect(idle.transportText == nil)
         #expect(idle.latchText == nil)
 

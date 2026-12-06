@@ -497,19 +497,19 @@ final class InstrumentRack: ObservableObject {
     /// ⚠️ **常に繋いでおいて `bypass` で切る**。挿し替えるとエンジンを止めることに
     /// なり、演奏中に音が途切れる。4 段ぶんの CPU は常に払うが、Apple 標準の
     /// エフェクトは bypass 中ほぼ無負荷
-    let samplerEffects: [AVAudioUnitEffect] = [
-        kAudioUnitSubType_Delay,
-        kAudioUnitSubType_MatrixReverb,
-        kAudioUnitSubType_Distortion,
-        kAudioUnitSubType_LowPassFilter,
-    ].map { subType in
-        var desc = AudioComponentDescription()
-        desc.componentType = kAudioUnitType_Effect
-        desc.componentSubType = subType
-        desc.componentManufacturer = kAudioUnitManufacturer_Apple
-        let effect = AVAudioUnitEffect(audioComponentDescription: desc)
-        effect.bypass = true  // 既定は素通し — 挿しただけで音が変わるのは事故
-        return effect
+    private var samplerEffects: [ObjectIdentifier: [AVAudioUnitEffect]] = [:]
+
+    private func makeSamplerEffects() -> [AVAudioUnitEffect] {
+        [kAudioUnitSubType_Delay, kAudioUnitSubType_MatrixReverb,
+         kAudioUnitSubType_Distortion, kAudioUnitSubType_LowPassFilter].map { subType in
+            let desc = AudioComponentDescription(
+                componentType: kAudioUnitType_Effect, componentSubType: subType,
+                componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+            let effect = AVAudioUnitEffect(audioComponentDescription: desc)
+            effect.bypass = true
+            engine.attach(effect)
+            return effect
+        }
     }
 
     /// **サンプラーが控えた「鳴らなかった理由」を汲む係**（2026-08-06）。
@@ -579,7 +579,6 @@ final class InstrumentRack: ObservableObject {
         NSLog("%@", BusFollowing.describe)
         NSLog("%@", RotoService.describeFlags)
         NSLog("%@", KeystageService.Handshake.describe)
-        samplerEffects.forEach(engine.attach)
         engine.attach(masterLimiter)
 
         // ⚠️ **デバイスの固定を先にやる**（2026-08-06、実機で `mixer 44100` が出た）。
@@ -728,18 +727,13 @@ final class InstrumentRack: ObservableObject {
         // **FX 4 段も並べる** — 「192k の鎖に切れ目が無い」ことは、
         // 途中の段を 1 つでも見落とすと確かめられない。
         //
-        // ⚠️ **繋がっていないときは値を出さない**。FX は `start()` で `attach`
-        // するだけで、**繋ぐのはサンプラーをロードした時**。未接続ノードの
-        // 既定値（44.1k）を並べると「FX も詰まっている」と誤読させる
-        let samplerLoaded = (slots + [drumSlot]).contains {
-            $0.audioUnit?.auAudioUnit is LadySampler
-        }
-        let fx =
-            samplerLoaded
-            ? samplerEffects
-                .map { String(format: "%.0f", $0.outputFormat(forBus: 0).sampleRate) }
+        let rates = (slots + [drumSlot]).compactMap { slot -> String? in
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadySampler,
+                  let effects = samplerEffects[ObjectIdentifier(sampler)] else { return nil }
+            return effects.map { String(format: "%.0f", $0.outputFormat(forBus: 0).sampleRate) }
                 .joined(separator: "/")
-            : "未接続（サンプラー未ロード）"
+        }
+        let fx = rates.isEmpty ? "未接続（サンプラー未ロード）" : rates.joined(separator: ", ")
         NSLog(
             "mixer[%@]: FX %@ / mainMixer %.0f / limiter %.0f / device %.0f",
             moment, fx,
@@ -783,16 +777,18 @@ final class InstrumentRack: ObservableObject {
     /// 0.5 秒に 1 回・**ふだんは空で返る**ので、演奏中の負荷は毎秒 2 回の
     /// ロック取得だけ。叩いた瞬間から遅くとも 0.5 秒でログに出る —
     /// 設営中の切り分け（「叩いたのに鳴らない」）はこの速さで足りる
-    private func startSamplerEventDrain(_ sampler: LadySampler) {
-        samplerEventTimer?.invalidate()
+    private func startSamplerEventDrain() {
+        guard samplerEventTimer == nil else { return }
         samplerEventTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
-            [weak self, weak sampler] timer in
-            guard let self, let sampler else {
-                timer.invalidate()  // サンプラーを降ろしたら自分で店じまいする
-                return
+            [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                for slot in self.slots + [self.drumSlot] {
+                    guard let sampler = slot.audioUnit?.auAudioUnit as? LadySampler else { continue }
+                    for message in sampler.drainEvents() { NSLog("%@", message) }
+                }
+                self.drainRenderStats()
             }
-            for message in sampler.drainEvents() { NSLog("%@", message) }
-            MainActor.assumeIsolated { self.drainRenderStats() }
         }
     }
 
@@ -835,8 +831,9 @@ final class InstrumentRack: ObservableObject {
     /// （`LadySampler.padEvents` の説明）。ここは main なので安全 —
     /// しかも**実際に反映した値**を出せる
     func applySamplerEffects(_ sampler: LadySampler) {
+        guard let effects = samplerEffects[ObjectIdentifier(sampler)] else { return }
         let states = sampler.effectStates()
-        for (index, effect) in samplerEffects.enumerated() where index < states.count {
+        for (index, effect) in effects.enumerated() where index < states.count {
             let enabled = states[index]
             if effect.bypass == enabled {  // 変化したときだけ言う
                 NSLog("sampler: FX%d を %@", index + 1, enabled ? "入れた" : "切った")
@@ -864,7 +861,7 @@ final class InstrumentRack: ObservableObject {
     /// ⚠️ **off なら nil を返す**（`BusFollowing`）。バスは 44.1k のまま =
     /// バッファも 44.1k で一貫する。fail-open —
     /// 失敗しても 44.1k のまま繋いで音は出す
-    private func alignedBusFormat(_ unit: AVAudioUnit) -> AVAudioFormat? {
+    func alignedBusFormat(_ unit: AVAudioUnit) -> AVAudioFormat? {
         let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         guard BusFollowing.enabled, rate > 0,
             let instrument = unit.auAudioUnit as? any EngineRateFollowing
@@ -982,11 +979,12 @@ final class InstrumentRack: ObservableObject {
             }
             do {
                 // 繋ぎ替えの前に外す（render resources を握ったままでは通らない）
-                engine.disconnectNodeOutput(target.unit)
+                disconnectInstrumentOutput(target.unit)
                 try target.instrument.outputBusses[0].setFormat(next)
-                connectSamplerChain(target.unit, format: next)
+                connectInstrument(target.unit, format: next)
                 applied.append(target)
             } catch {
+                connectInstrument(target.unit, format: target.previous)
                 NSLog(
                     "sampler: ⚠️ バスの形式を %.0f Hz にできない（%@）",
                     rate, error.localizedDescription)
@@ -999,9 +997,9 @@ final class InstrumentRack: ObservableObject {
     /// 適用した分を元の形式へ戻す（**止まっている間に呼ぶこと**）
     private func revertBusRate(_ applied: [BusFollow]) {
         for target in applied {
-            engine.disconnectNodeOutput(target.unit)
+            disconnectInstrumentOutput(target.unit)
             try? target.instrument.outputBusses[0].setFormat(target.previous)
-            connectSamplerChain(target.unit, format: target.previous)
+            connectInstrument(target.unit, format: target.previous)
         }
     }
 
@@ -1056,13 +1054,18 @@ final class InstrumentRack: ObservableObject {
     ///
     /// 追従する時は **FX 各段と mainMixer への接続まで全部**同じフォーマットで通す。
     /// `AVAudioUnitEffect` が受け付けなければ `5b057ee` の fail-open が拾う
-    private func connectSamplerChain(_ unit: AVAudioUnit, format: AVAudioFormat? = nil) {
+    private func connectInstrument(_ unit: AVAudioUnit, format: AVAudioFormat?) {
         var previous: AVAudioNode = unit
-        for effect in samplerEffects {
+        for effect in samplerEffects[ObjectIdentifier(unit.auAudioUnit)] ?? [] {
             engine.connect(previous, to: effect, format: format)
             previous = effect
         }
         engine.connect(previous, to: engine.mainMixerNode, format: format)
+    }
+
+    private func disconnectInstrumentOutput(_ unit: AVAudioUnit) {
+        engine.disconnectNodeOutput(unit)
+        samplerEffects[ObjectIdentifier(unit.auAudioUnit)]?.forEach(engine.disconnectNodeOutput)
     }
 
     /// 既定（L6max pin → OS 既定）へ戻す。UID の記憶も消す
@@ -1155,17 +1158,30 @@ final class InstrumentRack: ObservableObject {
     func load(
         description: AudioComponentDescription, name: String, into slot: InstrumentSlot
     ) async throws {
-        // 差し替え時は旧ノードを外す
+        let unit = try await instantiateInstrument(description: description, name: name)
+        try Task.checkCancellation()
+        // No suspension between replacing the old AU and attaching the new one.
         unload(slot)
+        installInstrument(unit, name: name, into: slot)
+    }
 
+    func instantiateInstrument(
+        description: AudioComponentDescription, name: String
+    ) async throws -> AVAudioUnitMIDIInstrument {
         let unit = try await AVAudioUnit.instantiate(
             with: description, options: AudioUnitLoading.options(for: description))
-        guard unit is AVAudioUnitMIDIInstrument else {
+        guard let instrument = unit as? AVAudioUnitMIDIInstrument else {
             throw NSError(
                 domain: "ladyland", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "\(name) は MIDI インストゥルメントではない"]
             )
         }
+        return instrument
+    }
+
+    /// Attach a prepared instrument to an empty slot.
+    func installInstrument(_ unit: AVAudioUnitMIDIInstrument, name: String, into slot: InstrumentSlot,
+                           preparedFormat: AVAudioFormat? = nil) {
         // テンポの口は**繋ぐ前に**渡す — render が始まってから差し替えると
         // 別プロセスの AUv3 が落ちる（HostTempo.swift）
         unit.auAudioUnit.musicalContextBlock = hostTempo.musicalContextBlock
@@ -1183,14 +1199,12 @@ final class InstrumentRack: ObservableObject {
         // ⚠️ **繋ぎ方（FX 4 段 か mainMixer 直結か）と、レートを合わせるかは
         // 別の問い**。前者は楽器の種類で決まるが、後者は全楽器に効く。
         // 混ぜていたので、片方の分岐を直しても他方が残った
-        let connectFormat = alignedBusFormat(unit)
-        if unit.auAudioUnit is LadySampler {
-            // **サンプラーだけ 4 段を通す** — `sampler → FX×4 → mainMixer`。
-            // 段は常に繋がったままで、効くかどうかは `bypass` が決める
-            connectSamplerChain(unit, format: connectFormat)
-        } else {
-            engine.connect(unit, to: engine.mainMixerNode, format: connectFormat)
+        let connectFormat = preparedFormat ?? alignedBusFormat(unit)
+        if let sampler = unit.auAudioUnit as? LadySampler {
+            // Each sampler owns its FX chain, including when an existing drum slot is in use.
+            samplerEffects[ObjectIdentifier(sampler)] = makeSamplerEffects()
         }
+        connectInstrument(unit, format: connectFormat)
         slot.attach(unit, name: name)
 
         // ⚠️ **載せた直後にレートを取り直させる**（実測 2026-08-06）。
@@ -1223,7 +1237,7 @@ final class InstrumentRack: ObservableObject {
                 }
             }
             applySamplerEffects(sampler)
-            startSamplerEventDrain(sampler)
+            startSamplerEventDrain()
         }
 
         // ロード直後は音の節目 — fullState キャッシュをここで初期化する
@@ -1245,6 +1259,11 @@ final class InstrumentRack: ObservableObject {
         slot.allNotesOff()
         slot.detach()
         engine.detach(old)
+        samplerEffects.removeValue(forKey: ObjectIdentifier(old.auAudioUnit))?.forEach(engine.detach)
+        if samplerEffects.isEmpty {
+            samplerEventTimer?.invalidate()
+            samplerEventTimer = nil
+        }
     }
 
     /// 全ロード済みスロットの fullState キャッシュを更新する

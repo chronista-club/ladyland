@@ -29,6 +29,8 @@ final class HostTempo: @unchecked Sendable {
     private let originNanos: UnsafeMutablePointer<UInt64>
     /// 原点より前に積んだ位置（ナノ秒、`Int64` のビット列）。<< >> もここを動かす
     private let accumulatedNanos: UnsafeMutablePointer<UInt64>
+    /// Keeps beat position continuous when the tempo changes. Elapsed seconds keep their own clock.
+    private let beatOffsetBits: UnsafeMutablePointer<UInt64>
     /// transport の状態語。bit0 = エンジン稼働中（= 再生中）、bit1 = 録音待機
     private let stateBits: UnsafeMutablePointer<UInt64>
     private static let movingBit: UInt64 = 1 << 0
@@ -47,6 +49,8 @@ final class HostTempo: @unchecked Sendable {
         originNanos.initialize(to: 0)
         accumulatedNanos = .allocate(capacity: 1)
         accumulatedNanos.initialize(to: 0)
+        beatOffsetBits = .allocate(capacity: 1)
+        beatOffsetBits.initialize(to: 0)
         stateBits = .allocate(capacity: 1)
         stateBits.initialize(to: 0)
         self.clock = clock
@@ -56,6 +60,7 @@ final class HostTempo: @unchecked Sendable {
         bits.deallocate()
         originNanos.deallocate()
         accumulatedNanos.deallocate()
+        beatOffsetBits.deallocate()
         stateBits.deallocate()
     }
 
@@ -96,6 +101,7 @@ final class HostTempo: @unchecked Sendable {
     /// 間だけ進む
     func declareDownbeat() {
         accumulated = 0
+        beatOffset = 0
         origin = Int64(clock())
         setState(Self.declaredBit, true)
     }
@@ -105,24 +111,36 @@ final class HostTempo: @unchecked Sendable {
     /// 1 小節進む）、<< は 1 小節戻る。位置は負にしない（0 で止まる）。
     /// 頭が未宣言 / テンポ不明なら何もしない。1 小節 = 4 拍（design/11、4/4 固定）
     func shiftDownbeat(bars: Int) {
-        let raw = bits.pointee
-        guard declared, raw != 0 else { return }
-        let barNanos = Int64(4 * 60 / Double(bitPattern: raw) * 1_000_000_000)
+        guard declared, let bpm else { return }
+        let barNanos = Int64(4 * 60 / bpm * 1_000_000_000)
         let now = Int64(clock())
         let live = running ? now - origin : 0
-        accumulated = max(-live, accumulated + Int64(bars) * barNanos)
+        let nextBeat = max(0, beatPosition(bpm: bpm, now: now) + Double(bars) * 4)
+        accumulated = nextBeat == 0 ? -live : max(-live, accumulated + Int64(bars) * barNanos)
+        beatOffset = nextBeat - Double(positionNanos(now: now)) / 1_000_000_000 * bpm / 60
     }
 
     /// **STOP = 拍を 0 へ**（頭は未宣言に戻る = 時間軸を捨てる）
     func resetBeat() {
         setState(Self.declaredBit, false)
         accumulated = 0
+        beatOffset = 0
     }
 
     /// 頭からの位置（秒）。未宣言なら nil。画面と 7 セグはここを読む
     var positionSeconds: Double? {
         guard declared else { return nil }
         return Double(positionNanos(now: Int64(clock()))) / 1_000_000_000
+    }
+
+    var positionBeats: Double? {
+        guard declared, let bpm else { return nil }
+        return beatPosition(bpm: bpm, now: Int64(clock()))
+    }
+
+    private var beatOffset: Double {
+        get { Double(bitPattern: beatOffsetBits.pointee) }
+        set { beatOffsetBits.pointee = newValue.bitPattern }
     }
 
     private var declared: Bool { stateBits.pointee & Self.declaredBit != 0 }
@@ -145,8 +163,9 @@ final class HostTempo: @unchecked Sendable {
     }
 
     /// 頭からの拍数（テンポ不明 / 未宣言なら 0）
-    private func beatPosition(bpm: Double, now: UInt64) -> Double {
-        Double(positionNanos(now: Int64(now))) / 1_000_000_000 * bpm / 60
+    private func beatPosition(bpm: Double, now: Int64) -> Double {
+        guard declared else { return 0 }
+        return max(0, beatOffset + Double(positionNanos(now: now)) / 1_000_000_000 * bpm / 60)
     }
 
     /// AU へ渡す transport の口。**差し替えない**（`musicalContextBlock` と同じ理由）。
@@ -171,7 +190,13 @@ final class HostTempo: @unchecked Sendable {
             let raw = bits.pointee
             return raw == 0 ? nil : Double(bitPattern: raw)
         }
-        set { bits.pointee = newValue.map(\.bitPattern) ?? 0 }
+        set {
+            guard bpm != newValue else { return }
+            if let old = bpm, let newValue, let seconds = positionSeconds {
+                beatOffset += seconds * (old - newValue) / 60
+            }
+            bits.pointee = newValue.map(\.bitPattern) ?? 0
+        }
     }
 
     /// AU へ渡す口。**差し替えない**（上記）。同期なしのときは false を返し、
@@ -187,7 +212,7 @@ final class HostTempo: @unchecked Sendable {
             let raw = bits.pointee
             guard raw != 0 else { return false }
             let bpm = Double(bitPattern: raw)
-            let beat = self.beatPosition(bpm: bpm, now: clock())
+            let beat = self.beatPosition(bpm: bpm, now: Int64(clock()))
             currentTempo?.pointee = bpm
             numerator?.pointee = 4
             denominator?.pointee = 4

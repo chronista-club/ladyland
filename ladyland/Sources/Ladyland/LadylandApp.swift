@@ -114,7 +114,7 @@ enum LadylandEntry {
 
 struct LadylandApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var appState = AppState(languageStore: LanguageStore.shared)
+    @StateObject private var appState = AppState(languageStore: LanguageStore.shared, automaticallyLoadsStarterSet: true)
     @ObservedObject private var languageStore = LanguageStore.shared
 
     var body: some Scene {
@@ -123,6 +123,18 @@ struct LadylandApp: App {
                 ContentView()
                     .environmentObject(appState)
                     .environmentObject(appDelegate)
+                    .alert(starterSetTitle, isPresented: $confirmsStarterSet) {
+                        Button(languageStore.language.text("Cancel", "キャンセル", "Abbrechen"), role: .cancel) {}
+                        Button(languageStore.language.text("Load", "読み込む", "Laden")) {
+                            Task { await appState.loadStarterSet() }
+                        }
+                    } message: {
+                        Text(languageStore.language.text(
+                            "Replace Tracks 1–4 and the current Story with the starter set? Current instruments on those tracks are kept as drafts.",
+                            "Track 1〜4 と現在の Story をスターターセットに置き換えますか？ そのトラックの楽器は Draft に残ります。",
+                            "Tracks 1–4 und die aktuelle Story durch das Starter-Set ersetzen? Die bisherigen Instrumente dieser Tracks bleiben als Entwürfe erhalten."
+                        ))
+                    }
                     .onAppear {
                         appDelegate.prepareForTermination = {
                             appState.storyController.stop()
@@ -132,15 +144,24 @@ struct LadylandApp: App {
                     }
             }
         }
-        #if !LADYLAND_APP_STORE
         .commands {
+            CommandGroup(after: .newItem) {
+                Button(starterSetTitle) { confirmsStarterSet = true }
+                    .disabled(!appState.canLoadStarterSet || appState.isLoadingStarterSet)
+            }
+            #if !LADYLAND_APP_STORE
             CommandGroup(after: .appInfo) {
                 Button(languageStore.language.text("Check for Updates…", "アップデートを確認…", "Nach Updates suchen …"),
                        action: appDelegate.checkForUpdates)
                     .disabled(!appDelegate.canCheckForUpdates)
                 Divider()
             }
+            #endif
         }
-        #endif
+    }
+
+    @State private var confirmsStarterSet = false
+    private var starterSetTitle: String {
+        languageStore.language.text("Load Starter Set…", "スターターセットを読込…", "Starter-Set laden …")
     }
 }
