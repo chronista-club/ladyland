@@ -329,12 +329,17 @@ OSStatus LLSynthRender(LLSynth *s,uint32_t frames,AudioBufferList *output,
         s->allOff(); s->renderedGeneration=generation;
     }
     auto read=s->read.load(std::memory_order_relaxed);
+    // Anchor every newly visible relative event to the same render block,
+    // including those behind a future event at the head of the queue.
+    for (auto index=read; index<available; ++index) {
+        auto &m=s->queue[index%queueSize];
+        if (m.relative) { m.time=int64_t(eventTime(m.time,sampleTime)); m.relative=false; }
+    }
     for (uint32_t frame=0;frame<frames;++frame) {
         const double now=sampleTime+frame;
         while (read < available) {
             auto &m=s->queue[read%queueSize];
             if (m.generation != generation) { ++read; continue; }
-            if (m.relative) { m.time=int64_t(eventTime(m.time,sampleTime)); m.relative=false; }
             if (m.time > now) break;
             s->midi(m.status,m.a,m.b); ++read;
         }

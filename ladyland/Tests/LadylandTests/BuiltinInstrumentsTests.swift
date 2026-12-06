@@ -153,7 +153,11 @@ struct BuiltinInstrumentsTests {
         #expect(changes > 0)
         changes = 0
         synth.parameterTree?.parameter(withAddress: AUParameterAddress(SynthParameter.level.rawValue))?.value = 0.4
-        try await Task.sleep(for: .milliseconds(200))
+        // The main-queue poll and its save task can be delayed by other AU
+        // integration tests. Await the observable notification, with a bound.
+        for _ in 0..<100 where changes == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(changes > 0, "Host automation must also persist while the editor stays open")
     }
 
@@ -204,8 +208,8 @@ struct BuiltinInstrumentsTests {
         #expect(synth.voiceStates().filter(\.isOn).map(\.note) == [72])
     }
 
-    @Test func midiBatchAndRelativeOffset() throws {
-        let synth = try make(false)
+    @Test(arguments: [false, true]) func midiBatchAndRelativeOffset(fm: Bool) throws {
+        let synth = try make(fm)
         let chord: [UInt8] = [0x90, 60, 100, 0x90, 64, 100, 0x90, 67, 100]
         chord.withUnsafeBufferPointer {
             synth.scheduleMIDIEventBlock?(AUEventSampleTimeImmediate + 256, 0, chord.count, $0.baseAddress!)
@@ -214,13 +218,14 @@ struct BuiltinInstrumentsTests {
         #expect(samples.prefix(256).allSatisfy { $0 == 0 })
         #expect(samples.suffix(200).contains { abs($0) > 0.00001 })
         #expect(Set(synth.voiceStates().filter(\.isOn).map(\.note)) == [60, 64, 67])
-        let delayed = try make(false)
+        let delayed = try make(fm)
         chord.withUnsafeBufferPointer {
             delayed.scheduleMIDIEventBlock?(AUEventSampleTimeImmediate + 256, 0, chord.count, $0.baseAddress!)
         }
         #expect(try render(delayed, frames: 128, time: 1024).allSatisfy { $0 == 0 })
         #expect(try render(delayed, frames: 128, time: 1152).allSatisfy { $0 == 0 })
         #expect(try render(delayed, frames: 128, time: 1280).contains { abs($0) > 0.00001 })
+        #expect(Set(delayed.voiceStates().filter(\.isOn).map(\.note)) == [60, 64, 67])
     }
 
     @Test func variablePulseHasNoDC() throws {

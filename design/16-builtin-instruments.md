@@ -13,7 +13,7 @@
 - スチール時は位相とフィルター履歴を残し、前サンプルとの差を5ms時定数の残差で橋渡しする。ボイスの hard reset で段差を作らない。
 - ch1 Pitch Bend は ±2 半音で全体に加算。MPE member はさらに独立した ±48 半音を加算する。Poly Key Pressure は channel + note の一致したボイスだけに効く。Channel Pressure / CC74 はそのチャンネルのボイス群に効く。
 - CC64 は master と member を合成して保持し、両方のペダルが離れたノートから release。CC120 / CC123 はペダル保持も解除して全ボイスを安全 release する。
-- 表示は channel ID ではなく固定 slot ID。ch1 和音でも16行の位置と識別子が重複しない。
+- モニタ行の SwiftUI identity は channel ID ではなく固定 slot ID。ch1 和音でも16行の位置と識別子が重複しない。行ラベルは、その声が受信した MIDI channel を表示する。
 
 ## 所有と RT 境界
 
