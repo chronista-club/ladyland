@@ -77,4 +77,4 @@ extension LadySampler: EngineRateFollowing {
     func silenceForRateChange() { stopAll() }
 }
 
-extension LadySynth: EngineRateFollowing {}
+// Both LadySynth and LadyFM inherit conformance from BuiltinSynthAU.

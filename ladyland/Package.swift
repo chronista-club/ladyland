@@ -27,6 +27,7 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
     ] + (appStore ? [] : [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0")]),
     targets: [
+        .target(name: "BuiltinDSP", publicHeadersPath: "include"),
         .target(name: "StoryKit", swiftSettings: [.swiftLanguageMode(.v5)]),
         // LPD8 mk2 SysEx の純粋層 + CoreMIDI 送信（design/06 §8）。
         // 本体 Ladyland と RigBench の両方から使う共有ライブラリ
@@ -59,6 +60,7 @@ let package = Package(
         .executableTarget(
             name: "Ladyland",
             dependencies: [
+                "BuiltinDSP",
                 "StoryKit",
                 "Lpd8Kit",
                 "RotoKit",
@@ -93,5 +95,6 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ] + distributionSettings
         ),
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

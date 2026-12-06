@@ -375,6 +375,8 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
     /// 以前は `-1` を「停止」の印に兼用していたので、止めると**位置ごと捨てて**
     /// いた（次に叩くと頭から鳴っていた）。分けたことで一時停止に位置が残る
     private var playing = [Bool](repeating: false, count: padCount)
+    /// Starter drums retrigger; ordinary imported clips retain Play/Pause.
+    private var oneShotPads = [Bool](repeating: false, count: padCount)
 
     /// **いまエンジンが render を回しているレート**。
     ///
@@ -456,6 +458,23 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
     /// 変換は `AVAudioConverter` — 帯域制限のあるまともな SRC なので、
     /// 192k 素材を 48k で鳴らしても折り返さない（以前の線形補間は折り返していた）。
     /// モノラル化も変換器に任せる（出力は左右へ同じものを流す）
+    func loadStarterKit(in directory: URL? = nil) throws {
+        let urls = try StarterDrumKit.generate(in: directory ?? StarterDrumKit.defaultDirectory)
+        lock.lock()
+        let rate = engineRate
+        lock.unlock()
+        // Prepare all eight before replacing any pad; a decoding error leaves
+        // the existing kit intact. File IO and allocation stay outside render.
+        let samples = try urls.map { try Self.prepare(url: $0, to: rate) }
+        for slot in 0..<Self.padCount {
+            install(slot: slot, frames: samples[slot].0, rate: rate, url: urls[slot], info: samples[slot].1)
+        }
+        lock.lock()
+        for slot in 0..<Self.padCount { oneShotPads[slot] = true }
+        lock.unlock()
+        onSamplesChanged?()
+    }
+
     func loadSample(slot: Int, url: URL) throws {
         guard (0..<Self.padCount).contains(slot) else { return }
         lock.lock()
@@ -464,6 +483,9 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
 
         let (frames, info) = try Self.prepare(url: url, to: rate)
         install(slot: slot, frames: frames, rate: rate, url: url, info: info)
+        lock.lock()
+        oneShotPads[slot] = false
+        lock.unlock()
         NSLog(
             "sampler: pad %d に %@（元 %.0f Hz / %d ch / %.2f 秒）→ %.0f Hz へ変換して %d サンプル",
             slot + 1, url.lastPathComponent, info.sourceRate, info.sourceChannels,
@@ -662,6 +684,7 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
 
     private static let urlsKey = "club.chronista.ladyland.sampler.urls"
     private static let gainsKey = "club.chronista.ladyland.sampler.gains"
+    private static let oneShotsKey = "club.chronista.ladyland.sampler.oneShots"
 
     /// **他のプラグインと同じ `fullState` の経路に乗る**（mako 指摘 2026-08-06
     /// 「他のプラグイン同様に設定の永続化と復元がいるね」）。
@@ -677,9 +700,11 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
             var state = super.fullState ?? [:]
             lock.lock()
             let savedGains = gains.map { Double($0) }
+            let savedOneShots = oneShotPads.map { $0 }
             lock.unlock()
             state[Self.urlsKey] = sampleURLs.map { $0?.absoluteString ?? "" }
             state[Self.gainsKey] = savedGains
+            state[Self.oneShotsKey] = savedOneShots
             return state
         }
         set {
@@ -707,6 +732,12 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
                         slot + 1, url.lastPathComponent, error.localizedDescription)
                 }
             }
+            let oneShots = newValue[Self.oneShotsKey] as? [Bool] ?? []
+            lock.lock()
+            for slot in 0..<Self.padCount {
+                oneShotPads[slot] = slot < oneShots.count && oneShots[slot]
+            }
+            lock.unlock()
         }
     }
 
@@ -868,13 +899,8 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
         }
     }
 
-    /// パッドを叩く。**頭から鳴らし直す**（連打で重ならない — ワンショットの作法）
-    /// パッドを叩く。**鳴っていれば止める**（mako 裁定 2026-08-06「Note の方で、
-    /// 再生/STOP させて」）。
-    ///
-    /// 当初は「連打で重ならない = 頭から鳴らし直す」ワンショットの作法にしていたが、
-    /// **長尺の素材**（現場録音は 6 分ある）では止める手が要る。短い打楽器なら
-    /// 鳴り終わっているので、叩けばそのまま頭から鳴る — どちらの使い方も壊れない
+    /// Imported clips keep Play/Pause (2026-08-06); starter drums retrigger
+    /// from the beginning, including rapid repeated hits during a long tail.
     private func trigger(pad: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -888,6 +914,11 @@ final class LadySampler: AUAudioUnit, @unchecked Sendable {
         // 古いレートのバッファを鳴らすくらいなら鳴らさない
         guard let sample = prepared[pad], !sample.frames.isEmpty else {
             padEvents[pad] = PadEvent.empty.rawValue
+            return
+        }
+        if oneShotPads[pad] {
+            positions[pad] = 0
+            playing[pad] = true
             return
         }
         // **鳴っていれば止めるだけ — 位置は残す**（Play/Pause）

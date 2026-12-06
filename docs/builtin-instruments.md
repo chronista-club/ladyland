@@ -1,0 +1,30 @@
+# 内蔵楽器を使う
+
+トラックの楽器一覧から **Lady MPE**、**Lady FM**、**Lady Sampler** を選ぶ。外部プラグインや音源ファイルの追加は不要。
+
+## キーボード
+
+通常の MIDI ch1 は最大16音の和音に対応する。Pitch Bend は ±2 半音。Polyphonic Aftertouch は押し込んだ鍵だけに効く。MPE 鍵盤では ch2–16 の member を使い、各鍵の Pitch Bend は ±48 半音。サスティンペダルも使える。
+
+Lady MPE は Warm Pad が初期音色。ベース、ブラス、リード、プラック、CS-80 Expressive をプリセットから選べる。Lady FM は Stage E.Piano が初期音色で、ベル、ベース、パッド、クラビ、マレットを選べる。FM Depth と Tine / Bell を上げるほど倍音が増え、Expression は velocity / pressure / CC74 の効き具合を調整する。
+
+各楽器の画面でプリセットとスライダーを操作する。画面下の「16 ボイス・ライブ」を開くとノート、ベンド、圧力、音色、エンベロープが見える。公開パラメータは既存の ROTO ノブ割当と Story からも操作できる。音色と変更値は既存セッション保存に含まれる。
+
+## ドラム
+
+Lady Sampler の **Load Starter Kit / スターターキットを読込 / Starter-Kit laden** を押すと、8パッドすべてを次の音に入れ替える。
+
+| Pad | 音 |
+|---|---|
+| 1 | Kick |
+| 2 | Rim |
+| 3 | Snare |
+| 4 | Clap |
+| 5 | Closed Hat |
+| 6 | Open Hat |
+| 7 | Low Tom |
+| 8 | Cymbal |
+
+キットのパッドは連打のたびに頭から鳴る。通常のファイルを読み直したパッドは、従来の再生／一時停止に戻る。生成ファイルは Application Support の `ladyland/starter-kit/` に保存され、次回起動も同じ URL から読み込む。
+
+表示言語はアプリの英語・日本語・ドイツ語の設定に追従する。音が出ないときはトラックの MIDI フォーカス、音量、画面上部の sample rate とボイスモニターを確認する。

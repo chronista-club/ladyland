@@ -26,7 +26,7 @@ struct AppStoreTests {
         #expect(AudioUnitLoading.options(for: external, environment: ["LADYLAND_AU_OUT_OF_PROCESS": "1"]) == .loadOutOfProcess)
         #expect(AudioUnitLoading.options(for: external, environment: ["LADYLAND_AU_OUT_OF_PROCESS": "0"],
                                          outOfProcessRequired: true) == .loadOutOfProcess)
-        for builtIn in [LadySynth.registeredDescription, LadySampler.registeredDescription] {
+        for builtIn in [LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription] {
             #expect(AudioUnitLoading.options(for: builtIn, environment: ["LADYLAND_AU_OUT_OF_PROCESS": "1"],
                                              outOfProcessRequired: true).isEmpty)
         }
