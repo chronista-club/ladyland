@@ -19,7 +19,7 @@ enum AudioUnitLoading {
         outOfProcessRequired: Bool = Bundle.main.object(forInfoDictionaryKey: "LadylandAUOutOfProcess") as? Bool ?? false
     ) -> AudioComponentInstantiationOptions {
         // プロセス内登録の自作音源は hosting service から見えない。
-        let builtIn = [LadySynth.registeredDescription, LadySampler.registeredDescription].contains {
+        let builtIn = [LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription].contains {
             $0.componentType == description.componentType
                 && $0.componentSubType == description.componentSubType
                 && $0.componentManufacturer == description.componentManufacturer
@@ -541,9 +541,10 @@ final class InstrumentRack: ObservableObject {
         // **自作シンセをプロセス内に登録**（mako 要望 2026-08-05）。
         // カタログを組む前にやること — 後だと列挙に間に合わない
         LadySynth.register()
+        LadyFM.register()
         LadySampler.register()
-        // 登録は一覧へ非同期に届くので、2 つは記述から直接足す（PluginCatalog.instruments）
-        catalog = PluginCatalog.instruments(builtIns: [LadySynth.catalogEntry, LadySampler.catalogEntry])
+        // 登録は一覧へ非同期に届くので、3 台は記述から直接足す（PluginCatalog.instruments）
+        catalog = PluginCatalog.instruments(builtIns: [LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry])
         for slot in slots + [drumSlot] {
             slot.onSoloChanged = { [weak self] in self?.refreshSolos() }
         }
@@ -1204,6 +1205,11 @@ final class InstrumentRack: ObservableObject {
         // 「終了時」「draft 操作」だけ。**focus pane は常設なので閉じる節目が
         // 来ない**ため、音を割り当てても記録されずに消えていた。
         // 普通のプラグインは画面を閉じる操作があるが、これは無い
+        if let synth = unit.auAudioUnit as? BuiltinSynthAU {
+            synth.onStateChanged = { [weak self] in
+                Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+        }
         if let sampler = unit.auAudioUnit as? LadySampler {
             sampler.onSamplesChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }

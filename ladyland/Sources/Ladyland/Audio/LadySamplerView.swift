@@ -17,6 +17,7 @@ struct LadySamplerView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     let sampler: LadySampler
+    @State private var starterKitError: String?
 
     /// AU の状態の映し身（AU は ObservableObject ではないので画面が持つ）
     @State private var names = [String?](repeating: nil, count: LadySampler.padCount)
@@ -66,6 +67,16 @@ struct LadySamplerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text(LadySampler.displayName).font(LadylandFont.bodyBold)
+                Spacer(minLength: 0)
+                Button(language.text("Load Starter Kit", "スターターキットを読込", "Starter-Kit laden")) {
+                    do { try sampler.loadStarterKit(); sync() }
+                    catch { starterKitError = error.localizedDescription }
+                }
+                .help(language.text("Replace all eight pads with the built-in drums.",
+                    "8 パッドを内蔵ドラムキットに入れ替えます。", "Alle acht Pads durch das interne Drumkit ersetzen."))
+            }
             // ⚠️ **余りを全部取る**（mako 要望 2026-08-07「開いたところに
             // 今のビューを当ててください」）。`frame(height: 200)` を外した —
             // 固定していたせいで、横長にしたときに**画面の半分以上が空白**だった
@@ -128,6 +139,10 @@ struct LadySamplerView: View {
         .background(theme.surfaceBgBase)
         .onAppear { sync() }
         .onReceive(poll) { _ in sync() }
+        .alert(language.text("Starter Kit", "スターターキット", "Starter-Kit"), isPresented: Binding(
+            get: { starterKitError != nil }, set: { if !$0 { starterKitError = nil } })) {
+            Button("OK") { starterKitError = nil }
+        } message: { Text(starterKitError ?? "") }
     }
 
     /// **8 席を実機と同じ 2 段 × 4 列で**（mako 要望 2026-08-07

@@ -200,13 +200,14 @@ struct RenderBenchTests {
 
     // MARK: - A-2: シンセ（16 voice 全部発音中）
 
-    @Test("Lady MPE — 16 voice 同時発音")
-    func synthWorstCase() throws {
+    @Test("内蔵シンセ — 16 voice 同時発音", arguments: [false, true])
+    func synthWorstCase(fm: Bool) throws {
         var results: [BenchResult] = []
 
         for rate in Self.rates {
             for frameCount in Self.frameCounts {
-                let synth = try makeSynth()
+                let synth: BuiltinSynthAU = try fm
+                    ? LadyFM(componentDescription: LadyFM.registeredDescription) : makeSynth()
                 // ⚠️ `outputBus` の format は init で 44.1kHz 固定なので、
                 // **測る前にレートを差し替えて確保し直す**
                 let format = try #require(
@@ -229,14 +230,14 @@ struct RenderBenchTests {
                 var timestamp = AudioTimeStamp()
                 results.append(
                     Bench.measure(
-                        label: "synth×16", rate: rate, frameCount: frameCount
+                        label: fm ? "fm×16" : "synth×16", rate: rate, frameCount: frameCount
                     ) { frames, list in
                         _ = render(&flags, &timestamp, frames, 0, list, nil, nil)
                     })
             }
         }
 
-        Self.report("Lady MPE（16 voice 同時発音）", results)
+        Self.report(fm ? "Lady FM（16 voice 同時発音）" : "Lady MPE（16 voice 同時発音）", results)
     }
 
     // MARK: - 出力
