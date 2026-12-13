@@ -29,10 +29,15 @@ final class PluginThumbnailStore: ObservableObject {
             .appendingPathComponent("ladyland/thumbnails")
     }
 
-    /// スロットのロード済みプラグインのサムネ（メモリ → ディスクの順で解決）
+    /// スロットのフォーカス中（または先頭音源）プラグインのサムネ（メモリ → ディスクの順で解決）
     func image(for slot: InstrumentSlot) -> NSImage? {
-        guard let unit = slot.audioUnit else { return nil }
-        return image(for: unit.audioComponentDescription)
+        guard let node = slot.focusedNode else { return nil }
+        return image(for: node.description)
+    }
+
+    func image(for node: PluginNode?) -> NSImage? {
+        guard let node else { return nil }
+        return image(for: node.description)
     }
 
     func image(for desc: AudioComponentDescription) -> NSImage? {

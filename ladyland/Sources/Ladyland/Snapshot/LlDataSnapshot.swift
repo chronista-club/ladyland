@@ -1,25 +1,4 @@
-//! lldata スナップショット — 状態の書き出しと**部分ロード**
-//! （mako 要望 2026-08-02「その状態の export（kdl scheme の載った
-//! lldata-snapshot-{date}.kdl）機能と、そこからの部分ロードできたら最高」）。
-//!
-//! spec/05 に `open "backup"` として残していた「セット一式の持ち運び」への答え。
-//! DB（ladyland.sqlite）は**動いている状態の SSOT**、こちらは**持ち出す姿**。
-//!
-//! 形（自己記述 — schema ノードが読み方を同梱する）:
-//! ```kdl
-//! schema "lldata-snapshot" version=1 { node "slot" { ... } }
-//! rack trackCount=24 selected=11 { key root=0 scale="major" }
-//! slot 3 name="Madrid (Bass)" gain=0.8 state="<sha256>" {
-//!     knob cc=16 address=12345 name="Cutoff"
-//!     draft id="..." name="..." savedAt="..." state="<sha256>"
-//! }
-//! blob "<sha256>" bytes=532480 { data "<base64>" }
-//! ```
-//!
-//! **部分ロードが主目的**なので、席は 1 ノード = 1 単位で完結させる（席を
-//! 選んで適用すれば、その席のプラグイン・音色・音量・割当・棚が丸ごと入る）。
-//! 音色は DB と同じ内容アドレスで参照するため、同じ音色を持つ席や棚が
-//! 何個あっても base64 は 1 回しか現れない。
+//! lldata スナップショット — 状態の書き出しと部分ロード（design/06 §8・design/17 スタック/Bus 拡張）。
 
 import AVFoundation
 import CryptoKit
@@ -28,15 +7,14 @@ import Foundation
 struct LlDataSnapshot {
     static let formatVersion = 1
 
-    /// ラック全体にかかる値（部分ロードでは任意）
     struct Globals: Equatable {
         var trackCount: Int?
         var selected: Int?
         var outputDeviceUID: String?
+        var masterGain: Float? = nil
         var keyRoot: Int?
         var keyScale: String?
         var ledFeedback: Bool?
-        /// 画面のテーマ（`"mint/dark"`）
         var theme: String?
         var pedalMode: String? = nil
         var pedalInverted: Bool? = nil
@@ -50,14 +28,13 @@ struct LlDataSnapshot {
     }
 
     var globals = Globals()
-    /// 席（音色 blob は解決済み）
     var slots: [SlotSnapshot] = []
-    /// 書き出した時刻（ファイル名と表示用）
+    var buses: [BusSnapshot] = []
+    var masterFX: [PluginNodeSnapshot]? = nil
     var exportedAt: Date = Date(timeIntervalSince1970: 0)
 
     // MARK: - 書き出し
 
-    /// `lldata-snapshot-2026-08-02.kdl`
     static func fileName(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
@@ -71,8 +48,6 @@ struct LlDataSnapshot {
         return formatter
     }()
 
-    /// RackSnapshot → KDL テキスト。
-    /// - Parameter includeBlobs: false なら音色を落として構造だけ（軽い・差分向き）
     static func export(_ snapshot: RackSnapshot, at date: Date, includeBlobs: Bool = true)
         -> String
     {
@@ -82,6 +57,9 @@ struct LlDataSnapshot {
         rack.props["exportedAt"] = .string(timestampFormatter.string(from: date))
         if let count = snapshot.trackCount { rack.props["trackCount"] = .int(count) }
         rack.props["selected"] = .int(snapshot.selected)
+        if let masterGain = snapshot.masterGain {
+            rack.props["masterGain"] = .double(Double(masterGain))
+        }
         if let uid = snapshot.outputDeviceUID {
             rack.children.append(KDLNode(name: "output", props: ["uid": .string(uid)]))
         }
@@ -124,7 +102,6 @@ struct LlDataSnapshot {
         }
         nodes.append(rack)
 
-        // 音色は内容アドレスで 1 回だけ。席・棚からはハッシュで参照する
         var blobs: [String: Data] = [:]
         func reference(_ data: Data?) -> String? {
             guard includeBlobs, let data, !data.isEmpty else { return nil }
@@ -133,75 +110,119 @@ struct LlDataSnapshot {
             return hash
         }
 
+        func emitPluginNodes(_ list: [PluginNodeSnapshot]?, tag: String) -> [KDLNode] {
+            (list ?? []).map { fx in
+                var child = KDLNode(name: tag)
+                child.props["id"] = .string(fx.id.uuidString)
+                child.props["name"] = .string(fx.name)
+                child.props["type"] = .int(Int(fx.componentType))
+                child.props["subType"] = .int(Int(fx.componentSubType))
+                child.props["manufacturer"] = .int(Int(fx.componentManufacturer))
+                if fx.bypassed == true { child.props["bypassed"] = .bool(true) }
+                if let hash = reference(fx.state) { child.props["state"] = .string(hash) }
+                return child
+            }
+        }
+
+        func emitKnobs(_ list: [FaceKnobMapping]?) -> [KDLNode] {
+            (list ?? []).map { knob in
+                KDLNode(
+                    name: "knob",
+                    props: [
+                        "cc": .int(knob.knob),
+                        "address": .int(Int(knob.address)),
+                        "name": .string(knob.name),
+                        "alias": knob.alias.map(KDLValue.string) ?? .string(""),
+                        "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
+                    ])
+            }
+        }
+
+        func emitSends(_ sends: [Int: Float]?) -> [KDLNode] {
+            (sends ?? [:])
+                .filter { $0.value > 0 }
+                .sorted { $0.key < $1.key }
+                .map { busIdx, level in
+                    KDLNode(
+                        name: "send",
+                        props: ["bus": .int(busIdx), "level": .double(Double(level))])
+                }
+        }
+
+        func emitDraftNode(_ draft: Draft, tag: String) -> KDLNode {
+            var child = KDLNode(name: tag)
+            child.props["id"] = .string(draft.id.uuidString)
+            child.props["name"] = .string(draft.name)
+            child.props["gain"] = .double(Double(draft.gain))
+            child.props["type"] = .int(Int(draft.componentType))
+            child.props["subType"] = .int(Int(draft.componentSubType))
+            child.props["manufacturer"] = .int(Int(draft.componentManufacturer))
+            child.props["savedAt"] = .string(timestampFormatter.string(from: draft.savedAt))
+            if let instID = draft.instrumentNodeID {
+                child.props["instrumentNodeID"] = .string(instID.uuidString)
+            }
+            if let hash = reference(draft.state) { child.props["state"] = .string(hash) }
+            child.children.append(contentsOf: emitPluginNodes(draft.midiFX, tag: "midiFX"))
+            child.children.append(contentsOf: emitPluginNodes(draft.audioFX, tag: "audioFX"))
+            child.children.append(contentsOf: emitKnobs(draft.knobs))
+            return child
+        }
+
         for slot in snapshot.slots.sorted(by: { $0.index < $1.index }) {
             var node = KDLNode(name: "slot", args: [.int(slot.index)])
             node.props["name"] = .string(slot.name)
             node.props["gain"] = .double(Double(slot.gain))
             if slot.mute == true { node.props["mute"] = .bool(true) }
+            if let pan = slot.pan, abs(pan) > 0.0001 { node.props["pan"] = .double(Double(pan)) }
+            if slot.solo == true { node.props["solo"] = .bool(true) }
             if let color = slot.rotoColor { node.props["rotoColor"] = .int(Int(color)) }
             if let custom = slot.customName { node.props["customName"] = .string(custom) }
             node.props["type"] = .int(Int(slot.componentType))
             node.props["subType"] = .int(Int(slot.componentSubType))
             node.props["manufacturer"] = .int(Int(slot.componentManufacturer))
+            if let instID = slot.instrumentNodeID {
+                node.props["instrumentNodeID"] = .string(instID.uuidString)
+            }
+            if let output = slot.outputTarget, output != .master {
+                node.props["output"] = .string(output.persistedString)
+            }
             if let hash = reference(slot.state) { node.props["state"] = .string(hash) }
 
-            for knob in slot.knobs ?? [] {
-                node.children.append(
-                    KDLNode(
-                        name: "knob",
-                        props: [
-                            "cc": .int(knob.knob),
-                            "address": .int(Int(knob.address)),
-                            "name": .string(knob.name),
-                            "alias": knob.alias.map(KDLValue.string) ?? .string(""),
-                            "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
-                        ]))
-            }
+            node.children.append(contentsOf: emitPluginNodes(slot.midiFX, tag: "midiFX"))
+            node.children.append(contentsOf: emitPluginNodes(slot.audioFX, tag: "audioFX"))
+            node.children.append(contentsOf: emitSends(slot.sends))
+            node.children.append(contentsOf: emitKnobs(slot.knobs))
             for draft in slot.drafts ?? [] {
-                var child = KDLNode(name: "draft")
-                child.props["id"] = .string(draft.id.uuidString)
-                child.props["name"] = .string(draft.name)
-                child.props["gain"] = .double(Double(draft.gain))
-                child.props["type"] = .int(Int(draft.componentType))
-                child.props["subType"] = .int(Int(draft.componentSubType))
-                child.props["manufacturer"] = .int(Int(draft.componentManufacturer))
-                child.props["savedAt"] = .string(timestampFormatter.string(from: draft.savedAt))
-                if let hash = reference(draft.state) { child.props["state"] = .string(hash) }
-                for knob in draft.knobs ?? [] {
-                    child.children.append(
-                        KDLNode(
-                            name: "knob",
-                            props: [
-                                "cc": .int(knob.knob),
-                                "address": .int(Int(knob.address)),
-                                "name": .string(knob.name),
-                                "alias": knob.alias.map(KDLValue.string) ?? .string(""),
-                                "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
-                            ]))
-                }
-                node.children.append(child)
+                node.children.append(emitDraftNode(draft, tag: "draft"))
             }
             if let defaultSnapshot = slot.defaultSnapshot {
-                var defaultNode = KDLNode(name: "default")
-                defaultNode.props["id"] = .string(defaultSnapshot.id.uuidString)
-                defaultNode.props["name"] = .string(defaultSnapshot.name)
-                defaultNode.props["gain"] = .double(Double(defaultSnapshot.gain))
-                defaultNode.props["type"] = .int(Int(defaultSnapshot.componentType))
-                defaultNode.props["subType"] = .int(Int(defaultSnapshot.componentSubType))
-                defaultNode.props["manufacturer"] = .int(Int(defaultSnapshot.componentManufacturer))
-                defaultNode.props["savedAt"] = .string(timestampFormatter.string(from: defaultSnapshot.savedAt))
-                if let hash = reference(defaultSnapshot.state) { defaultNode.props["state"] = .string(hash) }
-                for knob in defaultSnapshot.knobs ?? [] {
-                    defaultNode.children.append(KDLNode(name: "knob", props: [
-                        "cc": .int(knob.knob), "address": .int(Int(knob.address)),
-                        "name": .string(knob.name),
-                        "alias": knob.alias.map(KDLValue.string) ?? .string(""),
-                        "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
-                    ]))
-                }
-                node.children.append(defaultNode)
+                node.children.append(emitDraftNode(defaultSnapshot, tag: "default"))
             }
             nodes.append(node)
+        }
+
+        for bus in (snapshot.buses ?? []).sorted(by: { $0.index < $1.index }) {
+            var node = KDLNode(name: "bus", args: [.int(bus.index)])
+            node.props["gain"] = .double(Double(bus.gain))
+            if let custom = bus.customName { node.props["customName"] = .string(custom) }
+            if let color = bus.rotoColor { node.props["rotoColor"] = .int(Int(color)) }
+            if let pan = bus.pan, abs(pan) > 0.0001 { node.props["pan"] = .double(Double(pan)) }
+            if bus.mute == true { node.props["mute"] = .bool(true) }
+            if bus.solo == true { node.props["solo"] = .bool(true) }
+            if let output = bus.outputTarget, output != .master {
+                node.props["output"] = .string(output.persistedString)
+            }
+            node.children.append(contentsOf: emitPluginNodes(bus.audioFX, tag: "audioFX"))
+            node.children.append(contentsOf: emitSends(bus.sends))
+            node.children.append(contentsOf: emitKnobs(bus.knobs))
+            nodes.append(node)
+        }
+
+        if let masterFX = snapshot.masterFX {
+            var masterNode = KDLNode(name: "master")
+            masterNode.props["configured"] = .bool(true)
+            masterNode.children.append(contentsOf: emitPluginNodes(masterFX, tag: "audioFX"))
+            nodes.append(masterNode)
         }
 
         for hash in blobs.keys.sorted() {
@@ -228,7 +249,6 @@ struct LlDataSnapshot {
         """
     }
 
-    /// 自己記述の schema ノード（人が読んで分かる + 版の判定に使う）
     private static func schemaNode(includeBlobs: Bool) -> KDLNode {
         var schema = KDLNode(name: "schema", args: [.string("lldata-snapshot")])
         schema.props["version"] = .int(formatVersion)
@@ -244,6 +264,12 @@ struct LlDataSnapshot {
                         "席 1 つ = 部分ロードの単位。第 1 引数が席番号（0 起点、= トラック総数 はドラム席）")
                 ]),
             KDLNode(
+                name: "node", args: [.string("bus")],
+                props: ["doc": .string("常設 Bus ストリップ（0-7 = Bus 1〜8）")]),
+            KDLNode(
+                name: "node", args: [.string("master")],
+                props: ["doc": .string("Master Audio FX スタック")]),
+            KDLNode(
                 name: "node", args: [.string("knob")],
                 props: ["doc": .string("Track ノブの割当（cc = Ctrl 番号 0-127 / 128 = PB）")]),
             KDLNode(
@@ -251,7 +277,7 @@ struct LlDataSnapshot {
                 props: ["doc": .string("席の棚の 1 着（工房と舞台の分離。design/06 §8）")]),
             KDLNode(
                 name: "node", args: [.string("blob")],
-                props: ["doc": .string("音色（AU fullState）。sha256 の内容アドレスで席・棚から参照")]),
+                props: ["doc": .string("音色（AU fullState）。sha256 の内容アドレスで席・棚・FX から参照")]),
         ]
         return schema
     }
@@ -273,8 +299,6 @@ struct LlDataSnapshot {
         }
     }
 
-    /// KDL テキスト → スナップショット。**知らない版は開かない**
-    /// （半端に読んで席を壊さない）
     static func `import`(_ text: String) throws -> LlDataSnapshot {
         let nodes = try KDLMini.parse(text)
         guard let schema = nodes.first(where: { $0.name == "schema" }),
@@ -283,7 +307,6 @@ struct LlDataSnapshot {
         let version = schema["version"]?.intValue ?? 0
         guard version <= formatVersion else { throw ImportError.unsupportedVersion(version) }
 
-        // 音色を先に集める（席より後ろに置いてあるため）
         var blobs: [String: Data] = [:]
         for node in nodes where node.name == "blob" {
             guard let hash = node.args.first?.stringValue,
@@ -293,12 +316,57 @@ struct LlDataSnapshot {
             blobs[hash] = data
         }
 
+        func parsePluginNodes(in parent: KDLNode, tag: String) -> [PluginNodeSnapshot]? {
+            let parsed = parent.children(named: tag).map { child in
+                PluginNodeSnapshot(
+                    id: child["id"]?.stringValue.flatMap(UUID.init(uuidString:)) ?? UUID(),
+                    componentType: UInt32(child["type"]?.intValue ?? 0),
+                    componentSubType: UInt32(child["subType"]?.intValue ?? 0),
+                    componentManufacturer: UInt32(child["manufacturer"]?.intValue ?? 0),
+                    name: child["name"]?.stringValue ?? "",
+                    bypassed: child["bypassed"]?.boolValue,
+                    state: child["state"]?.stringValue.flatMap { blobs[$0] })
+            }
+            return parsed.isEmpty ? nil : parsed
+        }
+
+        func parseSends(in parent: KDLNode) -> [Int: Float]? {
+            var dict: [Int: Float] = [:]
+            for child in parent.children(named: "send") {
+                if let busIdx = child["bus"]?.intValue,
+                   let level = child["level"]?.doubleValue,
+                   level > 0
+                {
+                    dict[busIdx] = Float(level)
+                }
+            }
+            return dict.isEmpty ? nil : dict
+        }
+
+        func parseDraft(_ child: KDLNode) -> Draft {
+            Draft(
+                id: child["id"]?.stringValue.flatMap(UUID.init(uuidString:)) ?? UUID(),
+                componentType: UInt32(child["type"]?.intValue ?? 0),
+                componentSubType: UInt32(child["subType"]?.intValue ?? 0),
+                componentManufacturer: UInt32(child["manufacturer"]?.intValue ?? 0),
+                name: child["name"]?.stringValue ?? "",
+                gain: Float(child["gain"]?.doubleValue ?? 0.8),
+                state: child["state"]?.stringValue.flatMap { blobs[$0] },
+                knobs: knobs(in: child),
+                savedAt: child["savedAt"]?.stringValue.flatMap(timestampFormatter.date(from:))
+                    ?? Date(timeIntervalSince1970: 0),
+                instrumentNodeID: child["instrumentNodeID"]?.stringValue.flatMap(UUID.init(uuidString:)),
+                midiFX: parsePluginNodes(in: child, tag: "midiFX"),
+                audioFX: parsePluginNodes(in: child, tag: "audioFX"))
+        }
+
         var snapshot = LlDataSnapshot()
         if let rack = nodes.first(where: { $0.name == "rack" }) {
             snapshot.globals = Globals(
                 trackCount: rack["trackCount"]?.intValue,
                 selected: rack["selected"]?.intValue,
                 outputDeviceUID: rack.child(named: "output")?["uid"]?.stringValue,
+                masterGain: rack["masterGain"]?.doubleValue.map(Float.init),
                 keyRoot: rack.child(named: "key")?["root"]?.intValue,
                 keyScale: rack.child(named: "key")?["scale"]?.stringValue,
                 ledFeedback: rack.child(named: "led")?["feedback"]?.boolValue,
@@ -321,48 +389,53 @@ struct LlDataSnapshot {
 
         for node in nodes where node.name == "slot" {
             guard let index = node.args.first?.intValue else { continue }
-            let drafts = node.children(named: "draft").map { child in
-                Draft(
-                    id: child["id"]?.stringValue.flatMap(UUID.init(uuidString:)) ?? UUID(),
-                    componentType: UInt32(child["type"]?.intValue ?? 0),
-                    componentSubType: UInt32(child["subType"]?.intValue ?? 0),
-                    componentManufacturer: UInt32(child["manufacturer"]?.intValue ?? 0),
-                    name: child["name"]?.stringValue ?? "",
-                    gain: Float(child["gain"]?.doubleValue ?? 0.8),
-                    state: child["state"]?.stringValue.flatMap { blobs[$0] },
-                    knobs: knobs(in: child),
-                    savedAt: child["savedAt"]?.stringValue.flatMap(timestampFormatter.date(from:))
-                        ?? Date(timeIntervalSince1970: 0))
-            }
-            let defaultSnapshot = node.child(named: "default").map { child in
-                Draft(
-                    id: child["id"]?.stringValue.flatMap(UUID.init(uuidString:)) ?? UUID(),
-                    componentType: UInt32(child["type"]?.intValue ?? 0),
-                    componentSubType: UInt32(child["subType"]?.intValue ?? 0),
-                    componentManufacturer: UInt32(child["manufacturer"]?.intValue ?? 0),
-                    name: child["name"]?.stringValue ?? "",
-                    gain: Float(child["gain"]?.doubleValue ?? 0.8),
-                    state: child["state"]?.stringValue.flatMap { blobs[$0] },
-                    knobs: knobs(in: child),
-                    savedAt: child["savedAt"]?.stringValue.flatMap(timestampFormatter.date(from:))
-                        ?? Date(timeIntervalSince1970: 0))
-            }
-            snapshot.slots.append(
-                SlotSnapshot(
-                    index: index,
-                    componentType: UInt32(node["type"]?.intValue ?? 0),
-                    componentSubType: UInt32(node["subType"]?.intValue ?? 0),
-                    componentManufacturer: UInt32(node["manufacturer"]?.intValue ?? 0),
-                    name: node["name"]?.stringValue ?? "",
-                    gain: Float(node["gain"]?.doubleValue ?? 0.8),
-                    mute: node["mute"]?.boolValue,
-                    rotoColor: node["rotoColor"]?.intValue.map(UInt8.init),
-                    customName: node["customName"]?.stringValue,
-                    state: node["state"]?.stringValue.flatMap { blobs[$0] },
-                    knobs: knobs(in: node),
-                    drafts: drafts.isEmpty ? nil : drafts,
-                    defaultSnapshot: defaultSnapshot))
+            let drafts = node.children(named: "draft").map(parseDraft)
+            let defaultSnapshot = node.child(named: "default").map(parseDraft)
+            var slotSnap = SlotSnapshot(
+                index: index,
+                componentType: UInt32(node["type"]?.intValue ?? 0),
+                componentSubType: UInt32(node["subType"]?.intValue ?? 0),
+                componentManufacturer: UInt32(node["manufacturer"]?.intValue ?? 0),
+                name: node["name"]?.stringValue ?? "",
+                gain: Float(node["gain"]?.doubleValue ?? 0.8),
+                mute: node["mute"]?.boolValue,
+                pan: node["pan"]?.doubleValue.map(Float.init),
+                solo: node["solo"]?.boolValue,
+                rotoColor: node["rotoColor"]?.intValue.map(UInt8.init),
+                customName: node["customName"]?.stringValue,
+                state: node["state"]?.stringValue.flatMap { blobs[$0] },
+                knobs: knobs(in: node),
+                drafts: drafts.isEmpty ? nil : drafts,
+                defaultSnapshot: defaultSnapshot)
+            slotSnap.instrumentNodeID = node["instrumentNodeID"]?.stringValue.flatMap(UUID.init(uuidString:))
+            slotSnap.midiFX = parsePluginNodes(in: node, tag: "midiFX")
+            slotSnap.audioFX = parsePluginNodes(in: node, tag: "audioFX")
+            slotSnap.outputTarget = AudioOutputTarget(persistedString: node["output"]?.stringValue)
+            slotSnap.sends = parseSends(in: node)
+            snapshot.slots.append(slotSnap)
         }
+
+        for node in nodes where node.name == "bus" {
+            guard let index = node.args.first?.intValue else { continue }
+            snapshot.buses.append(
+                BusSnapshot(
+                    index: index,
+                    customName: node["customName"]?.stringValue,
+                    rotoColor: node["rotoColor"]?.intValue.map(UInt8.init),
+                    gain: Float(node["gain"]?.doubleValue ?? 0.8),
+                    pan: node["pan"]?.doubleValue.map(Float.init),
+                    mute: node["mute"]?.boolValue,
+                    solo: node["solo"]?.boolValue,
+                    audioFX: parsePluginNodes(in: node, tag: "audioFX"),
+                    outputTarget: AudioOutputTarget(persistedString: node["output"]?.stringValue),
+                    sends: parseSends(in: node),
+                    knobs: knobs(in: node)))
+        }
+
+        if let masterNode = nodes.first(where: { $0.name == "master" }) {
+            snapshot.masterFX = parsePluginNodes(in: masterNode, tag: "audioFX") ?? []
+        }
+
         return snapshot
     }
 
@@ -380,17 +453,16 @@ struct LlDataSnapshot {
 
     // MARK: - 部分ロード
 
-    /// 選んだ席だけを取り出して RackSnapshot に仕立てる（部分ロードの本体）。
-    /// 席番号は**書き出し時の番号**で選ぶ。globals を含めるかは別途選べる
     func partial(slotIndices: Set<Int>, includeGlobals: Bool) -> RackSnapshot {
         var snapshot = RackSnapshot(
             slots: slots.filter { slotIndices.contains($0.index) },
             selected: includeGlobals ? (globals.selected ?? 0) : 0)
-        // ドラム席の解決規約（index = 保存時のトラック総数）に必要なので
-        // trackCount は部分ロードでも必ず載せる
         snapshot.trackCount = globals.trackCount
         if includeGlobals {
             snapshot.outputDeviceUID = globals.outputDeviceUID
+            snapshot.masterGain = globals.masterGain
+            snapshot.buses = buses.isEmpty ? nil : buses
+            snapshot.masterFX = masterFX
             snapshot.keyRoot = globals.keyRoot
             snapshot.keyScale = globals.keyScale
             snapshot.ledFeedback = globals.ledFeedback
@@ -408,10 +480,9 @@ struct LlDataSnapshot {
         return snapshot
     }
 
-    /// 選択 UI に出す一覧（席番号・名前・音色の有無・棚の数）
     var contents: [(index: Int, name: String, hasState: Bool, drafts: Int)] {
         slots.sorted { $0.index < $1.index }.map {
-            ($0.index, $0.name, $0.state != nil, $0.drafts?.count ?? 0)
+            ($0.index, $0.name, $0.state != nil || $0.audioFX != nil || $0.midiFX != nil, $0.drafts?.count ?? 0)
         }
     }
 }

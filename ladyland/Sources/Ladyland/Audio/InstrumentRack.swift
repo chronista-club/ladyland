@@ -1,13 +1,8 @@
-//! インストゥルメントラック（design/06 §4）。
+//! インストゥルメントラック & 直列プラグインスタック / Bus 1〜8 / Master（design/06 §4・design/17）。
 //!
-//! AVAudioEngine に 8 スロット + ドラムスロットを常駐させる。
-//! 全ノードを mainMixer に繋ぎっぱなしにし、MIDI ルーティングだけを切り替える
-//! （鳴っていないノードはほぼ無負荷。cortex の「process は選択中+リリース中のみ」
-//! に相当する自前スケジューリングは不要 — エンジンが面倒を見る）。
-//!
-//! 切替作法は cortex から持ち越し（design/06 §5-3）:
-//! 旧スロットへ All Notes Off (CC123) + サスティンオフ (CC64=0) を全 16ch に送り、
-//! リリースは自然に鳴り終わらせる。
+//! AVAudioEngine に 64 トラック + ドラム + 常設 8 Bus + Master スタックを構成する。
+//! 各 Track は [MIDI FX 0..N] → [Instrument 0..1] → [Audio FX 0..N] → [Channel Mixer] を持ち、
+//! Bus 1〜8 と Master も同じ Audio FX 直列スタックを持つ。
 
 import AVFoundation
 import Combine
@@ -32,9 +27,6 @@ enum AudioUnitLoading {
 /// MIDI バイト列の生成 — 純関数（テスト対象）
 enum MIDIBytes {
     /// 全 16ch への All Notes Off (CC123) + サスティンオフ (CC64=0)。
-    ///
-    /// サスティンペダルが踏まれたまま切り替わるとノートオフ後も鳴り続けるため、
-    /// CC64=0 を各チャンネルで先に送る（cortex から持ち越した切替作法。design/06 §5-3）。
     static func allNotesOff() -> [[UInt8]] {
         (0..<16).flatMap { channel -> [[UInt8]] in
             let status = UInt8(0xB0 | channel)
@@ -43,44 +35,11 @@ enum MIDIBytes {
     }
 }
 
-/// **出力バスをデバイスのレートへ追従させるか**（mako 指示 2026-08-06、
-/// 実機で 44.1k 素材が 4.35 倍に間延びしたため）。
-///
-/// ## 既定は on（mako 裁定 2026-08-06「192000 で揃えよう」）
-///
-/// 端から端まで 192k で、**リアルタイム SRC が 1 つも挟まらない**のが本番の姿。
-/// **実機（Zenith 2 / 4ch）で全段が揃ったことを確認済み**:
-///
-/// ```
-/// device[start 前]: 192000 Hz / 4 ch（合流点へ渡す形式: 192000 Hz / 2 ch）
-/// format[ロード直後]: AU 192000 / node 192000 / mixer 192000 / device 192000
-/// ```
-///
-/// 鎖の内訳: バッファは読み込み時にオフライン変換（`99dea4a`）→ 出力バス
-/// （`a052455`）→ FX 4 段（`9847bac`）→ 合流点（`f781983`）→ 出力。
-///
-/// ⚠️ **止めるのはロード時と切替時の両方**。片方だけ止めると半分だけ追従して
-/// 最悪の状態（申告と実際が食い違ったまま）になる。
-///
-/// ⚠️ **`=0` は会場での最後の手段**。`init` の 44.1k のまま = バスもバッファも
-/// 44.1k で**一貫する**（`99dea4a` の状態）ので、追従で何かあっても確実に鳴る。
-/// この退避路は消さないこと。
-///
-/// ```bash
-/// swift run -c release Ladyland                        # on（既定・本番）
-/// LADYLAND_BUS_FOLLOW=0 swift run -c release Ladyland  # off（退避路）
-/// ```
-///
-/// ⚠️ `99dea4a` の不変条件（メモリ上のバッファは常にエンジンのレートに対応済み）は
-/// **どちらのモードでも成立している**。off では「エンジンのレート」が 44.1k、
-/// というだけ
 @MainActor
 enum BusFollowing {
-    /// **既定 on**。`LADYLAND_BUS_FOLLOW=0` でだけ切れる（`RenderMetering` と同じ作法）。
-    /// `var` なのはテストが両モードを踏むため（本番では環境変数が唯一の入口）
+    /// **既定 on**。`LADYLAND_BUS_FOLLOW=0` でだけ切れる。
     static var enabled = ProcessInfo.processInfo.environment["LADYLAND_BUS_FOLLOW"] != "0"
 
-    /// 起動時に 1 行だけ出す（どちらで動いているかを後から辿れるように）
     static var describe: String {
         enabled
             ? "bus-follow: on — 出力バスをデバイスのレートへ追従させる（既定。"
@@ -89,16 +48,50 @@ enum BusFollowing {
     }
 }
 
-/// 楽器スロット 1 つ分の状態
+/// 楽器スロット（Track / Drum）1 つ分の状態
 @MainActor
 final class InstrumentSlot: ObservableObject, Identifiable {
     let index: Int
 
-    /// ロード済みの AU ノード（nil = 空スロット）
-    @Published private(set) var audioUnit: AVAudioUnit?
+    /// 前段 MIDI FX スタック（直列 0..N）
+    @Published fileprivate(set) var midiFXNodes: [PluginNode] = []
 
-    /// 表示名（空スロットは nil）
-    @Published private(set) var displayName: String?
+    /// 先頭音源ノード（nil = 音源未ロード）
+    @Published fileprivate(set) var instrumentNode: PluginNode?
+
+    /// 後段 Audio FX スタック（直列 0..N）
+    @Published fileprivate(set) var audioFXNodes: [PluginNode] = []
+
+    /// FocusPane で現在フォーカスしているプラグイン個体 ID（nil = 先頭音源優先で自動選択）
+    @Published var focusedNodeID: UUID?
+
+    /// ロード済みの先頭音源 AU ノード（nil = 音源未ロード。既存互換プロパティ）
+    var audioUnit: AVAudioUnit? { instrumentNode?.avAudioUnit }
+
+    /// 先頭音源の表示名（空スロットは nil）
+    var displayName: String? { instrumentNode?.name }
+
+    /// この Track に積まれている全プラグイン（MIDI FX → 音源 → Audio FX の直列順）
+    var allNodes: [PluginNode] {
+        var list = midiFXNodes
+        if let instrumentNode { list.append(instrumentNode) }
+        list.append(contentsOf: audioFXNodes)
+        return list
+    }
+
+    /// FocusPane / エディタ操作の対象ノード
+    var focusedNode: PluginNode? {
+        if let id = focusedNodeID, let matched = allNodes.first(where: { $0.id == id }) {
+            return matched
+        }
+        return instrumentNode ?? audioFXNodes.first ?? midiFXNodes.first
+    }
+
+    /// 出力先（Master [既定] または Bus 0..<8）
+    @Published fileprivate(set) var outputTarget: AudioOutputTarget = .master
+
+    /// Post-Fader Aux Send（Bus index 0..<8 -> 送出量 0...1）
+    @Published fileprivate(set) var sends: [Int: Float] = [:]
 
     /// スロットのマスター音量 0.0-1.0（↑↓ キーと GUI フェーダーが動かす）
     @Published var gain: Float = 0.8 {
@@ -106,9 +99,6 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     }
 
     /// ミュート。gain とは独立 — 解除でフェーダー位置がそのまま戻る。
-    /// 主は ROTO MIXER 冊の TOGGLE ボタン（ボタン LED は外から動かせない
-    /// 実測 2026-08-12 のため、実機が主・こちらは追従の一方向）。UI からも
-    /// 切れるが、実機トグルとズレたらボタン 1 押しで再び一致する
     @Published var mute: Bool = false {
         didSet { applyGain() }
     }
@@ -119,49 +109,34 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     var soloSuppressed = false { didSet { applyGain() } }
     var effectiveGain: Float { mute || soloSuppressed ? 0 : gain }
 
-    /// トラックカラー（ROTO 83 色パレットの index。nil = 未設定）。
-    /// **席の属性であって楽器の属性ではない** — 差し替えても残る。
-    /// Track 面で設定し、タイルのストライプと ROTO の焼き色に出る
+    /// トラックカラー（ROTO 83 色パレットの index。nil = 未設定）。席の属性。
     @Published var rotoColor: UInt8?
 
-    /// トラック名（nil = プラグイン名にフォールバック）。
-    /// rotoColor と同じく席の属性 — MIXER 冊の席名などの表示名になる
+    /// トラック名（nil = プラグイン名にフォールバック）。席の属性。
     @Published var customName: String?
 
-    /// 表示に使うトラック名: **トラック名 > プラグイン名** の順（どちらも
-    /// 無ければ nil — 呼び手が T 番号に落とす）
+    /// 表示に使うトラック名: **トラック名 > プラグイン名**
     var trackName: String? { customName ?? displayName }
 
-    /// 出力ピークレベル 0.0-1.0（レベルメーター表示用。tap から ~23Hz で更新）
-    ///
-    /// 選択中でなくても更新される — 切替後のリリース（余韻）も
-    /// メーターに見える。減衰は更新時に前値へ 0.7 を掛けて自然に落とす
+    /// 出力ピークレベル 0.0-1.0（Post-FX / Post-Fader レベルメーター表示用）
     @Published private(set) var level: Float = 0
 
-    /// Keystage ノブ → AU パラメータの顔つまみ割当（楽器ごと 2〜4 個が目安。
-    /// design/06 §3 物理楽器なみシンプル）
+    /// Keystage / ROTO ノブ → AU パラメータ割当
     @Published var knobMappings: [FaceKnobMapping] = []
 
-    /// この席の棚 — 非アクティブな draft たち（design/06 §8 Drafts）。
-    /// アクティブ draft は棚に居ない = live のスロット状態そのもの。
-    /// 差し替え（load）のたびに現在の姿が暗黙で棚に入るので音色は消えない
+    /// この席の棚 — 非アクティブな draft たち（design/06 §8 Drafts）
     @Published private(set) var drafts: [Draft] = []
 
-    /// fullState の直近キャッシュ。常時保存はこれを読む — **保存のたびに
-    /// AU へ fullState を問い合わせない**（fullState 取得はレンダースレッドと
-    /// ロックを競合しうる。2026-08-01「パツパツいう」の解剖で、毎秒の
-    /// 全 AU query が犯人だった）。再取得は音の節目だけ:
-    /// ロード直後 / draft 操作 / プラグイン画面を閉じた時 / 終了時 / 書き出し
-    private var cachedState: Data?
+    /// この席の既定（mako 要望 2026-08-06）
+    @Published private(set) var defaultSnapshot: Draft?
 
-    /// AU に fullState を問い合わせてキャッシュを更新する（節目でだけ呼ぶ）
-    func refreshStateCache() {
-        guard let unit = audioUnit else {
-            cachedState = nil
-            return
-        }
-        cachedState = RackStore.encodeState(unit.auAudioUnit.fullState)
-    }
+    /// Post-FX 終端ミキサー & Aux Send 分岐ミキサー
+    fileprivate var outputMixer = AVAudioMixerNode()
+    fileprivate var sendMixers: [Int: AVAudioMixerNode] = [:]
+    fileprivate weak var lastSamplerEffect: AVAudioNode?
+    private weak var tappedNode: AVAudioNode?
+    private var preRenderObserverToken: Int?
+    private weak var observedInstrumentAU: AUAudioUnit?
 
     nonisolated var id: Int { index }
 
@@ -169,34 +144,175 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         self.index = index
     }
 
-    fileprivate func attach(_ unit: AVAudioUnit, name: String) {
-        audioUnit = unit
-        displayName = name
-        applyGain()
-        installLevelTap(on: unit)
+    /// 全ノード（MIDI FX / 音源 / Audio FX）の fullState キャッシュを更新する（音の節目でだけ呼ぶ）
+    func refreshStateCache() {
+        for node in midiFXNodes { node.refreshStateCache() }
+        instrumentNode?.refreshStateCache()
+        for node in audioFXNodes { node.refreshStateCache() }
     }
 
-    /// 中身を取り外して持ち出す（タイル並び替え用）。detach と違い
-    /// engine からは外さない — ノードグラフは不変のまま、所属スロットだけ変わる。
-    /// タップは必ず外す: installLevelTap のクロージャが旧スロットの self を
-    /// 捕まえているため、移した先で張り直す必要がある
+    fileprivate func setInstrumentNode(_ node: PluginNode?, lastSamplerFX: AVAudioNode?) {
+        removePreRenderObserver()
+        instrumentNode = node
+        lastSamplerEffect = lastSamplerFX
+        if focusedNodeID == nil || (node != nil && !allNodes.contains(where: { $0.id == focusedNodeID })) {
+            focusedNodeID = node?.id
+        }
+        installPreRenderObserverIfNeeded()
+        applyGain()
+    }
+
+    fileprivate func setMIDIFXNodes(_ nodes: [PluginNode]) {
+        midiFXNodes = nodes
+        normalizeFocus()
+        installPreRenderObserverIfNeeded()
+    }
+
+    fileprivate func setAudioFXNodes(_ nodes: [PluginNode]) {
+        audioFXNodes = nodes
+        normalizeFocus()
+        installPreRenderObserverIfNeeded()
+        applyGain()
+    }
+
+    fileprivate func normalizeFocus() {
+        if let focusedNodeID, allNodes.contains(where: { $0.id == focusedNodeID }) {
+            return
+        }
+        focusedNodeID = (instrumentNode ?? audioFXNodes.first ?? midiFXNodes.first)?.id
+    }
+
+    private struct MIDITargetToken: Hashable {
+        let slotIndex: Int
+        let activeStageIDs: [UUID]
+        let instrumentID: UUID?
+        let activeMusicFXIDs: [UUID]
+    }
+
+    /// MIDIRouter（CoreMIDI / PC キー演奏）から `@MainActor` を踏まずに直列 MIDI FX + 音源/aumf へ送る配送先
+    func midiDeliveryTarget() -> MIDIDeliveryTarget? {
+        var sinks: [MIDIDeliveryTarget.Sink] = []
+        if let instUnit = instrumentNode?.avAudioUnit {
+            sinks.append(
+                MIDIDeliveryTarget.Sink(
+                    scheduleBlock: instUnit.auAudioUnit.scheduleMIDIEventBlock,
+                    instrument: instUnit as? AVAudioUnitMIDIInstrument))
+        }
+        var activeMusicFXIDs: [UUID] = []
+        for fx in audioFXNodes where !fx.bypassed && fx.description.componentType == kAudioUnitType_MusicEffect {
+            activeMusicFXIDs.append(fx.id)
+            sinks.append(
+                MIDIDeliveryTarget.Sink(
+                    scheduleBlock: fx.auAudioUnit.scheduleMIDIEventBlock,
+                    instrument: fx.avAudioUnit as? AVAudioUnitMIDIInstrument))
+        }
+        let activeMIDINodes = midiFXNodes.filter { !$0.bypassed && $0.midiStage != nil }
+        guard !sinks.isEmpty || !activeMIDINodes.isEmpty else { return nil }
+        let token = MIDITargetToken(
+            slotIndex: index,
+            activeStageIDs: activeMIDINodes.map(\.id),
+            instrumentID: instrumentNode?.id,
+            activeMusicFXIDs: activeMusicFXIDs)
+        return MIDIDeliveryTarget(
+            identityToken: AnyHashable(token),
+            midiStages: activeMIDINodes.compactMap(\.midiStage),
+            sinks: sinks)
+    }
+
+    /// 時間駆動型 `aumi`（アルペジエータ等）がレンダー量子ごとにクロック進行できるよう、
+    /// 音源の PreRender で非 Bypass の MIDI FX チェーンを全段 trylock（非ブロッキング）駆動する。
+    private func installPreRenderObserverIfNeeded() {
+        removePreRenderObserver()
+        guard !midiFXNodes.isEmpty, let instAU = instrumentNode?.auAudioUnit else { return }
+        let stages: [(MIDIFXStageBox, AUAudioUnit)] = midiFXNodes.compactMap { node in
+            guard let stage = node.midiStage else { return nil }
+            return (stage, node.auAudioUnit)
+        }
+        guard !stages.isEmpty else { return }
+        let downstreamSchedule = instAU.scheduleMIDIEventBlock
+        let fxSchedules: [AUScheduleMIDIEventBlock?] = audioFXNodes.compactMap { node in
+            guard !node.bypassed, node.description.componentType == kAudioUnitType_MusicEffect else { return nil }
+            return node.auAudioUnit.scheduleMIDIEventBlock
+        }
+        let token = instAU.token { actionFlags, timestamp, frameCount, _ in
+            guard actionFlags.contains(.unitRenderAction_PreRender) else { return }
+            var generated: [[UInt8]] = []
+            for (idx, pair) in stages.enumerated() {
+                let (stage, au) = pair
+                if au.shouldBypassEffect { continue }
+                let inputs = idx == 0 ? [] : generated
+                generated = stage.tickRenderQuantum(
+                    inputs: inputs, timestamp: timestamp, frameCount: frameCount)
+            }
+            guard !generated.isEmpty else { return }
+            for ev in generated where !ev.isEmpty {
+                ev.withUnsafeBufferPointer { ptr in
+                    downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                    for fxSched in fxSchedules {
+                        fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                    }
+                }
+            }
+        }
+        preRenderObserverToken = token
+        observedInstrumentAU = instAU
+    }
+
+    fileprivate func removePreRenderObserver() {
+        if let token = preRenderObserverToken, let au = observedInstrumentAU {
+            au.removeRenderObserver(token)
+        }
+        preRenderObserverToken = nil
+        observedInstrumentAU = nil
+    }
+
+    /// タイル並び替え・昇格用の中身取り出し（engine 上の接続を維持したまま席だけ移す）
     fileprivate func releaseContents() -> SlotContents {
+        refreshLevelTap(install: false)
         let contents = SlotContents(
-            audioUnit: audioUnit, displayName: displayName,
-            gain: gain, mute: mute, pan: pan, solo: solo, rotoColor: rotoColor, customName: customName,
+            midiFXNodes: midiFXNodes,
+            instrumentNode: instrumentNode,
+            audioFXNodes: audioFXNodes,
+            focusedNodeID: focusedNodeID,
+            outputTarget: outputTarget,
+            sends: sends,
+            outputMixer: outputMixer,
+            sendMixers: sendMixers,
+            lastSamplerEffect: lastSamplerEffect,
+            gain: gain,
+            mute: mute,
+            pan: pan,
+            solo: solo,
+            rotoColor: rotoColor,
+            customName: customName,
             knobMappings: knobMappings
         )
-        audioUnit?.removeTap(onBus: 0)
-        audioUnit = nil
-        displayName = nil
+        removePreRenderObserver()
+        midiFXNodes = []
+        instrumentNode = nil
+        audioFXNodes = []
+        focusedNodeID = nil
+        outputTarget = .master
+        sends = [:]
+        outputMixer = AVAudioMixerNode()
+        sendMixers = [:]
+        lastSamplerEffect = nil
         level = 0
         knobMappings = []
         return contents
     }
 
-    /// 持ち出した中身を受け入れる（releaseContents と対）。
-    /// gain を先に置いてから attach — attach 内の applyGain が正しい値で効く
-    fileprivate func adoptContents(_ contents: SlotContents) {
+    fileprivate func adoptContents(_ contents: SlotContents, installTap: Bool) {
+        removePreRenderObserver()
+        outputMixer = contents.outputMixer
+        sendMixers = contents.sendMixers
+        lastSamplerEffect = contents.lastSamplerEffect
+        midiFXNodes = contents.midiFXNodes
+        instrumentNode = contents.instrumentNode
+        audioFXNodes = contents.audioFXNodes
+        focusedNodeID = contents.focusedNodeID
+        outputTarget = contents.outputTarget
+        sends = contents.sends
         gain = contents.gain
         mute = contents.mute
         pan = contents.pan
@@ -204,35 +320,60 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         rotoColor = contents.rotoColor
         customName = contents.customName
         knobMappings = contents.knobMappings
-        if let unit = contents.audioUnit {
-            attach(unit, name: contents.displayName ?? "(unknown)")
-        }
+        installPreRenderObserverIfNeeded()
+        applyGain()
+        refreshLevelTap(install: installTap)
     }
 
-    fileprivate func detach() {
-        audioUnit?.removeTap(onBus: 0)
-        audioUnit = nil
-        displayName = nil
+    fileprivate func detachAll() {
+        refreshLevelTap(install: false)
+        removePreRenderObserver()
+        for node in midiFXNodes { node.tearDownMIDIRenderResourcesIfNeeded() }
+        midiFXNodes = []
+        instrumentNode = nil
+        audioFXNodes = []
+        focusedNodeID = nil
+        lastSamplerEffect = nil
         level = 0
-        // 割当は楽器に属する — 差し替えたら意味を失う（復元経路では
-        // applySnapshot がこの後に上書きする）
         knobMappings = []
     }
 
-    /// アドレスで AU パラメータを引く（顔つまみの適用先）
-    func parameter(at address: UInt64) -> AUParameter? {
-        audioUnit?.auAudioUnit.parameterTree?.parameter(withAddress: address)
+    /// アドレスで AU パラメータを引く（既定は先頭音源、無ければフォーカス中ノード）
+    func parameter(at address: UInt64, nodeID: UUID? = nil) -> AUParameter? {
+        if let nodeID, let target = allNodes.first(where: { $0.id == nodeID }) {
+            return target.auAudioUnit.parameterTree?.parameter(withAddress: address)
+        }
+        let fallback = instrumentNode ?? focusedNode
+        return fallback?.auAudioUnit.parameterTree?.parameter(withAddress: address)
     }
 
-    /// 割当 UI 用の全パラメータ列挙（Gadget 系は数百になりうる → UI 側でページに畳む）
+    /// 割当 UI 用のパラメータ列挙（先頭音源。Step 2 で全ノード横断へ拡張）
     var parameterList: [AUParameter] {
-        audioUnit?.auAudioUnit.parameterTree?.allParameters ?? []
+        (instrumentNode ?? focusedNode)?.auAudioUnit.parameterTree?.allParameters ?? []
     }
 
-    /// ノード出力にレベル計測タップを張る（mainMixer ではなく各ノード自身の
-    /// バスなので、テストやデバッグ計測の tap と衝突しない）
-    private func installLevelTap(on unit: AVAudioUnit) {
-        unit.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+    fileprivate func upstreamBeforeOutputMixer() -> AVAudioNode? {
+        if let lastFX = audioFXNodes.last?.avAudioUnit {
+            return lastFX
+        }
+        if let inst = instrumentNode?.avAudioUnit {
+            if inst.auAudioUnit is LadySampler, let lastSamplerEffect {
+                return lastSamplerEffect
+            }
+            return inst
+        }
+        return nil
+    }
+
+    fileprivate func refreshLevelTap(install: Bool) {
+        if let tapped = tappedNode, tapped.engine != nil {
+            tapped.removeTap(onBus: 0)
+        }
+        tappedNode = nil
+        guard install, let target = audioFXNodes.last?.avAudioUnit ?? instrumentNode?.avAudioUnit,
+              target.engine != nil
+        else { return }
+        target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             guard let data = buffer.floatChannelData else { return }
             let frames = Int(buffer.frameLength)
             let channels = Int(buffer.format.channelCount)
@@ -245,50 +386,88 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                // post-fader 表示: tap はゲイン適用前の生出力なので、表示時に
-                // gain を掛ける（フェーダーを下げたらメーターも下がる = DAW の慣習）。
-                // attack は即時、release は緩やか（メーターバリスティクス）
                 self.level = max(peak * self.effectiveGain, self.level * 0.7)
             }
         }
+        tappedNode = target
     }
 
-    private func applyGain() {
-        // AVAudioUnit は AVAudioMixing に適合しており volume を直接持つ
-        (audioUnit as? AVAudioMixing)?.volume = effectiveGain
-        (audioUnit as? AVAudioMixing)?.pan = pan
+    fileprivate func applyGain() {
+        if outputMixer.engine != nil {
+            outputMixer.outputVolume = 1.0
+            if let upstream = upstreamBeforeOutputMixer() {
+                (upstream as? AVAudioMixing)?.volume = effectiveGain
+                (upstream as? AVAudioMixing)?.pan = pan
+            }
+        } else if let unit = audioUnit {
+            (unit as? AVAudioMixing)?.volume = effectiveGain
+            (unit as? AVAudioMixing)?.pan = pan
+        }
     }
 
-    /// MIDI バイト列を送る（ロード済みのときだけ）
+    /// MIDI バイト列を前段 MIDI FX スタックへ直列に通してから音源（および aumf）へ送る
     func sendMIDI(_ bytes: [UInt8]) {
-        guard let unit = audioUnit, bytes.count >= 1 else { return }
-        let status = bytes[0]
-        let data1 = bytes.count > 1 ? bytes[1] : 0
-        let data2 = bytes.count > 2 ? bytes[2] : 0
-        if let instrument = unit as? AVAudioUnitMIDIInstrument {
-            instrument.sendMIDIEvent(status, data1: data1, data2: data2)
+        guard bytes.count >= 1 else { return }
+        guard instrumentNode != nil || !midiFXNodes.isEmpty else { return }
+
+        var events: [[UInt8]] = [bytes]
+        for node in midiFXNodes where !node.bypassed {
+            guard let stage = node.midiStage else { continue }
+            events = stage.processImmediate(events)
+            if events.isEmpty { return }
+        }
+        for ev in events where !ev.isEmpty {
+            deliverMIDIDirectlyToAudioNodes(ev)
+        }
+    }
+
+    /// MIDI FX を経由せず音源・aumf へ直接送る（Bypass 切替時の消音や最終段配信用）
+    fileprivate func deliverMIDIDirectlyToAudioNodes(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        if let unit = instrumentNode?.avAudioUnit {
+            if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
+                bytes.withUnsafeBufferPointer { ptr in
+                    schedule(AUEventSampleTimeImmediate, 0, bytes.count, ptr.baseAddress!)
+                }
+            } else if let instrument = unit as? AVAudioUnitMIDIInstrument {
+                let status = bytes[0]
+                let data1 = bytes.count > 1 ? bytes[1] : 0
+                let data2 = bytes.count > 2 ? bytes[2] : 0
+                instrument.sendMIDIEvent(status, data1: data1, data2: data2)
+            }
+        }
+        for fx in audioFXNodes where !fx.bypassed && fx.description.componentType == kAudioUnitType_MusicEffect {
+            if let schedule = fx.auAudioUnit.scheduleMIDIEventBlock {
+                bytes.withUnsafeBufferPointer { ptr in
+                    schedule(AUEventSampleTimeImmediate, 0, bytes.count, ptr.baseAddress!)
+                }
+            } else if let musicFX = fx.avAudioUnit as? AVAudioUnitMIDIInstrument {
+                let status = bytes[0]
+                let data1 = bytes.count > 1 ? bytes[1] : 0
+                let data2 = bytes.count > 2 ? bytes[2] : 0
+                musicFX.sendMIDIEvent(status, data1: data1, data2: data2)
+            }
         }
     }
 
     /// 全 16ch に All Notes Off (CC123) + サスティンオフ (CC64=0) を送る
     func allNotesOff() {
         for bytes in MIDIBytes.allNotesOff() {
-            sendMIDI(bytes)
+            if !midiFXNodes.isEmpty {
+                sendMIDI(bytes)
+            }
+            deliverMIDIDirectlyToAudioNodes(bytes)
         }
     }
 
-    /// 現在の状態のスナップショット（空スロットでも棚・席の属性・既定が
-    /// あれば残す — 昇格直後の工房（live 空・棚あり）や、空にした席の
-    /// 色・名前・既定を再起動で失わないため）。
-    /// fullState は**キャッシュを読む** — ここで AU に問い合わせない
-    /// （常時保存が毎秒呼ぶ経路。節目の refreshStateCache が鮮度を担保）
+    /// 現在の状態のスナップショット（fullState はキャッシュを読む）
     func snapshot() -> SlotSnapshot? {
-        guard let unit = audioUnit else {
+        let hasStack = instrumentNode != nil || !midiFXNodes.isEmpty || !audioFXNodes.isEmpty
+        let hasRouting = outputTarget != .master || !sends.isEmpty
+        if !hasStack {
             guard !drafts.isEmpty || defaultSnapshot != nil || rotoColor != nil
-                || customName != nil || gain != 0.8 || mute || pan != 0 || solo
+                || customName != nil || gain != 0.8 || mute || pan != 0 || solo || hasRouting
             else { return nil }
-            // live は空（component 識別 0 = 空印。復元側はロードせず
-            // 棚と席の属性だけ戻す）
             var snap = SlotSnapshot(
                 index: index, componentType: 0, componentSubType: 0,
                 componentManufacturer: 0, name: "", gain: gain, state: nil, knobs: nil)
@@ -299,19 +478,29 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             snap.customName = customName
             snap.drafts = drafts.isEmpty ? nil : drafts
             snap.defaultSnapshot = defaultSnapshot
+            snap.outputTarget = outputTarget == .master ? nil : outputTarget
+            snap.sends = sends.isEmpty ? nil : sends
             return snap
         }
-        let desc = unit.audioComponentDescription
+
+        let desc = instrumentNode?.description ?? AudioComponentDescription(
+            componentType: 0, componentSubType: 0, componentManufacturer: 0,
+            componentFlags: 0, componentFlagsMask: 0)
         var snap = SlotSnapshot(
             index: index,
             componentType: desc.componentType,
             componentSubType: desc.componentSubType,
             componentManufacturer: desc.componentManufacturer,
-            name: displayName ?? "(unknown)",
+            name: instrumentNode?.name ?? "",
             gain: gain,
-            state: cachedState,
+            state: instrumentNode?.cachedState,
             knobs: knobMappings.isEmpty ? nil : knobMappings
         )
+        snap.instrumentNodeID = instrumentNode?.id
+        snap.midiFX = midiFXNodes.isEmpty ? nil : midiFXNodes.map { $0.snapshot() }
+        snap.audioFX = audioFXNodes.isEmpty ? nil : audioFXNodes.map { $0.snapshot() }
+        snap.outputTarget = outputTarget == .master ? nil : outputTarget
+        snap.sends = sends.isEmpty ? nil : sends
         snap.mute = mute ? true : nil
         snap.pan = pan
         snap.solo = solo
@@ -322,11 +511,19 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         return snap
     }
 
-    /// スナップショットの音色 blob と gain を適用する（ロード済みが前提）
+    /// スナップショットの属性と各ノードの fullState を適用する（ノードのロード済みが前提）
     func applySnapshot(_ snap: SlotSnapshot) {
-        if let state = RackStore.decodeState(snap.state) {
-            audioUnit?.auAudioUnit.fullState = state
-            cachedState = snap.state  // 適用した blob がそのままキャッシュ
+        instrumentNode?.applyState(snap.state)
+        for fxSnap in snap.midiFX ?? [] {
+            midiFXNodes.first(where: { $0.id == fxSnap.id })?.applyState(fxSnap.state)
+        }
+        for fxSnap in snap.audioFX ?? [] {
+            audioFXNodes.first(where: { $0.id == fxSnap.id })?.applyState(fxSnap.state)
+        }
+        outputTarget = snap.outputTarget ?? .master
+        sends = (snap.sends ?? [:]).filter { $0.value > 0 }
+        for (busIdx, lvl) in sends {
+            sendMixers[busIdx]?.outputVolume = lvl
         }
         gain = snap.gain
         mute = snap.mute ?? false
@@ -339,90 +536,91 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         defaultSnapshot = snap.defaultSnapshot
     }
 
-    // MARK: - Drafts（design/06 §8。棚の実体はここ、切替と昇格は Rack）
+    // MARK: - Drafts（design/06 §8）
 
-    /// live の現在の姿を draft として写し取る（空スロットは nil）。
-    /// fullState はここで新鮮に取得する（draft 操作 = 音の節目）— ついでに
-    /// キャッシュも更新する
     func captureDraft() -> Draft? {
-        guard let unit = audioUnit else { return nil }
+        guard instrumentNode != nil || !midiFXNodes.isEmpty || !audioFXNodes.isEmpty else {
+            return nil
+        }
         refreshStateCache()
-        let desc = unit.audioComponentDescription
+        let desc = instrumentNode?.description ?? AudioComponentDescription(
+            componentType: 0, componentSubType: 0, componentManufacturer: 0,
+            componentFlags: 0, componentFlagsMask: 0)
+        // 稼働中ノードと Draft / Default で PluginNode.id が重複して VC 台帳や DB 参照が衝突しないよう新規採番する
+        let freshInstID: UUID? = instrumentNode != nil ? UUID() : nil
+        let freshMIDI: [PluginNodeSnapshot]? = midiFXNodes.isEmpty ? nil : midiFXNodes.map {
+            var s = $0.snapshot(); s.id = UUID(); return s
+        }
+        let freshAudio: [PluginNodeSnapshot]? = audioFXNodes.isEmpty ? nil : audioFXNodes.map {
+            var s = $0.snapshot(); s.id = UUID(); return s
+        }
         return Draft(
             id: UUID(),
             componentType: desc.componentType,
             componentSubType: desc.componentSubType,
             componentManufacturer: desc.componentManufacturer,
-            name: displayName ?? "(unknown)",
+            name: instrumentNode?.name ?? audioFXNodes.first?.name ?? midiFXNodes.first?.name ?? "(stack)",
             gain: gain,
-            state: cachedState,
+            state: instrumentNode?.cachedState,
             knobs: knobMappings.isEmpty ? nil : knobMappings,
-            savedAt: Date()
+            savedAt: Date(),
+            instrumentNodeID: freshInstID,
+            midiFX: freshMIDI,
+            audioFX: freshAudio
         )
     }
 
-    /// 現在の姿を棚へ入れる（差し替え・draft 切替の直前に呼ばれる暗黙生成）
     fileprivate func stashDraft() {
         if let draft = captureDraft() {
             drafts.append(draft)
         }
     }
 
-    /// **この席の既定**（mako 要望 2026-08-06「set default / load default が欲しい」）。
-    ///
-    /// draft と同じ中身（音色 + 割当）を持つが、性質が違う:
-    ///
-    /// | | draft | default |
-    /// |---|---|---|
-    /// | 作られ方 | 差し替えの直前に**暗黙生成** | **明示的に「覚えろ」** |
-    /// | 使われ方 | 選ぶと棚から**消える**（1 回きり） | **何度でも戻れる** |
-    ///
-    /// ライブ前に基準の音を作って覚えておき、演奏で崩したら 1 手で戻す用途。
-    /// 棚（`drafts`）と同じ列に保存されるので DB の変更は要らない
-    @Published private(set) var defaultSnapshot: Draft?
-
-    /// いまの姿を「この席の既定」として覚える（上書き）
     func rememberAsDefault() {
         defaultSnapshot = captureDraft()
     }
 
-    /// 既定を捨てる
     func forgetDefault() {
         defaultSnapshot = nil
     }
 
-    /// 棚から 1 着取り出す（見つからなければ nil）
     fileprivate func removeDraft(id: UUID) -> Draft? {
         guard let index = drafts.firstIndex(where: { $0.id == id }) else { return nil }
         return drafts.remove(at: index)
     }
 
-    /// 棚の最新を取り出す（昇格後の工房の着せ直し用）
     fileprivate func popLatestDraft() -> Draft? {
         drafts.popLast()
     }
 
-    /// draft の音色 blob と gain・割当を適用する（ロード済みが前提）
-    fileprivate func applyDraft(_ draft: Draft) {
-        if let state = RackStore.decodeState(draft.state) {
-            audioUnit?.auAudioUnit.fullState = state
-            cachedState = draft.state
+    fileprivate func applyDraftScalars(_ draft: Draft) {
+        instrumentNode?.applyState(draft.state)
+        for fxSnap in draft.midiFX ?? [] {
+            midiFXNodes.first(where: { $0.id == fxSnap.id })?.applyState(fxSnap.state)
+        }
+        for fxSnap in draft.audioFX ?? [] {
+            audioFXNodes.first(where: { $0.id == fxSnap.id })?.applyState(fxSnap.state)
         }
         gain = draft.gain
         knobMappings = draft.knobs ?? []
     }
 
-    /// 棚ごと入れ替える（タイル並び替え用 — 棚は席に付いて動く）
     fileprivate func exchangeDrafts(with other: InstrumentSlot) {
         swap(&drafts, &other.drafts)
     }
 }
 
-/// スロットの中身一式（並び替えで運ぶもの。level は運ばない —
-/// タップ張り直し後に即再充填されるため）
+/// スロットの中身一式（並び替え・昇格で運ぶもの）
 fileprivate struct SlotContents {
-    var audioUnit: AVAudioUnit?
-    var displayName: String?
+    var midiFXNodes: [PluginNode]
+    var instrumentNode: PluginNode?
+    var audioFXNodes: [PluginNode]
+    var focusedNodeID: UUID?
+    var outputTarget: AudioOutputTarget
+    var sends: [Int: Float]
+    var outputMixer: AVAudioMixerNode
+    var sendMixers: [Int: AVAudioMixerNode]
+    var lastSamplerEffect: AVAudioNode?
     var gain: Float
     var mute: Bool
     var pan: Float
@@ -432,24 +630,13 @@ fileprivate struct SlotContents {
     var knobMappings: [FaceKnobMapping]
 }
 
-/// ラック本体 — N トラック + ドラムスロット + 選択状態 + 表示窓
+/// ラック本体 — 64 トラック + ドラム + 常設 8 Bus + Master スタック
 @MainActor
 final class InstrumentRack: ObservableObject {
-    /// トラック総数 N（8 列 × 8 バンク。mako 裁定 2026-08-01「rack に全部
-    /// 表示・結構たくさん作っておく」— 全トラックが 1 画面のグリッドに見える。
-    /// 2026-08-04 に 24 → 32、2026-08-09 に 32 → 64 へ拡張。⚠️ 空きスロットは
-    /// AU を持たないので、増やしたぶんの起動・保存コストはほぼ無い）。
-    ///
-    /// ⚠️ **ROTO の MIX 面は 16 席まで**（`RotoParam.mixCells`）。17 番目から
-    /// 先はデバイスに送れないので、MIX 面の投影は先頭 16 で打ち切っている
-    /// （上限を超えて書き込んだらデバイスが停止し、電源を入れ直す羽目になった）
     static let trackCount = 64
-
-    /// バンク幅 = グリッドの列数（数字キー 1-8 / LED パッドと対応）
     static let visibleCount = 8
-
-    /// バンク数 = グリッドの行数
     static var bankCount: Int { trackCount / visibleCount }
+    static let busCount = BusStrip.count
 
     let engine = AVAudioEngine()
     @Published var masterGain: Float = 1 {
@@ -457,46 +644,45 @@ final class InstrumentRack: ObservableObject {
     }
 
     func refreshSolos() {
-        let all = slots + [drumSlot]
-        let anySolo = all.contains { $0.solo }
-        for slot in all { slot.soloSuppressed = anySolo && !slot.solo }
+        let allTracks = slots + [drumSlot]
+        let trackInputs: [SoloResolution.Strip] = allTracks.map { slot in
+            SoloResolution.Strip(
+                solo: slot.solo,
+                output: slot.outputTarget,
+                activeSends: Set(slot.sends.filter { $0.value > 0 }.keys))
+        }
+        let busInputs: [SoloResolution.Strip] = buses.map { bus in
+            SoloResolution.Strip(
+                solo: bus.solo,
+                output: bus.outputTarget,
+                activeSends: Set(bus.sends.filter { $0.value > 0 }.keys))
+        }
+        let resolved = SoloResolution.resolve(tracks: trackInputs, buses: busInputs)
+        for (idx, slot) in allTracks.enumerated() {
+            slot.soloSuppressed = resolved.trackSuppressed[idx]
+        }
+        for (idx, bus) in buses.enumerated() {
+            bus.soloSuppressed = resolved.busSuppressed[idx]
+        }
     }
 
     let slots: [InstrumentSlot]
     let drumSlot: InstrumentSlot
+    let buses: [BusStrip]
+    let masterStrip = MasterStrip()
 
-    /// **楽器が自分から「音の節目」を知らせてきたとき**の通知先
-    /// （AppState が重い保存を配線する）。
-    ///
-    /// 普通の AU はプラグイン画面を閉じた瞬間が節目になるが、**画面を閉じない
-    /// 楽器**（focus pane 常設の Lady Sampler）はその機会が無い。
-    /// ホストが察する術は無いので、楽器側から言ってもらう
     var onInstrumentStateChanged: (() -> Void)?
 
-    /// 選択中のスロット。切替時に旧スロットへ All Notes Off を送る
     @Published private(set) var selected = 0
-
-    /// アクティブバンクの先頭 index — 選択のいる行（導出値。数字キー 1-8 /
-    /// LED パッドはこの行に対応する。表示窓時代の windowStart の後継）
     var bankStart: Int { (selected / Self.visibleCount) * Self.visibleCount }
-
-    /// ユーザーが選んだ出力デバイスの UID（nil = 既定 = L6max pin → OS 既定）。
-    /// 永続化され、次回起動時の restore で再適用される（design/06 §8）
     @Published private(set) var outputDeviceUID: String?
 
-    /// カタログ（起動時に列挙、deny list 適用済み）
+    /// カタログ（音源 / MIDI FX / Audio FX）
     let catalog: [InstrumentComponent]
+    let midiFXCatalog: [InstrumentComponent]
+    let audioFXCatalog: [InstrumentComponent]
 
-    /// マスターリミッター（Apple PeakLimiter）。複数スロットの合算が
-    /// 0dBFS を超えたときのハードクリップを防ぐ（2026-08-01 mako 報告
-    /// 「結構クリップする」— gain 100+95+80… の同時発音は素で超える）。
-    /// 経路: slots → mainMixer → limiter → output
-    /// **サンプラー後段のエフェクト 4 段**（mako 裁定 2026-08-06「CC の方はその
-    /// プラグインの後にかけるエフェクトを切り替えるのに使う」）。
-    ///
-    /// ⚠️ **常に繋いでおいて `bypass` で切る**。挿し替えるとエンジンを止めることに
-    /// なり、演奏中に音が途切れる。4 段ぶんの CPU は常に払うが、Apple 標準の
-    /// エフェクトは bypass 中ほぼ無負荷
+    /// サンプラー後段のエフェクト 4 段（既存互換）
     let samplerEffects: [AVAudioUnitEffect] = [
         kAudioUnitSubType_Delay,
         kAudioUnitSubType_MatrixReverb,
@@ -508,24 +694,17 @@ final class InstrumentRack: ObservableObject {
         desc.componentSubType = subType
         desc.componentManufacturer = kAudioUnitManufacturer_Apple
         let effect = AVAudioUnitEffect(audioComponentDescription: desc)
-        effect.bypass = true  // 既定は素通し — 挿しただけで音が変わるのは事故
+        effect.bypass = true
         return effect
     }
 
-    /// **サンプラーが控えた「鳴らなかった理由」を汲む係**（2026-08-06）。
-    ///
-    /// 空打ち / 音量ゼロ / STOP はリアルタイム経路では文字にできない
-    /// （`LadySampler.padEvents`）ので、AU が控えたものをここで `debug.log` へ流す。
-    ///
-    /// ⚠️ **画面に持たせない**。サンプラーのペインを閉じていても
-    /// 「後から何が起きたか分かる」（design/06 §1 の価値基準②）が要る —
-    /// ステージで起きたことを後から読めることが、この仕組みの目的だった
     private var samplerEventTimer: Timer?
-
     private var floorBurstTap: FloorBurstLink.Tap?
     private var floorBurstTapInstalled = false
+    private var offlineRenderFormat: AVAudioFormat?
+    private var masterFXExplicitlyConfigured = false
 
-    let masterLimiter: AVAudioUnitEffect = {
+    private let fallbackMasterLimiter: AVAudioUnitEffect = {
         var desc = AudioComponentDescription()
         desc.componentType = kAudioUnitType_Effect
         desc.componentSubType = kAudioUnitSubType_PeakLimiter
@@ -533,134 +712,402 @@ final class InstrumentRack: ObservableObject {
         return AVAudioUnitEffect(audioComponentDescription: desc)
     }()
 
+    /// Master スタック内の PeakLimiter（初期状態で常設。既存テスト互換プロパティ）
+    var masterLimiter: AVAudioUnitEffect {
+        if let node = masterStrip.audioFXNodes.first(where: {
+            $0.description.componentSubType == kAudioUnitSubType_PeakLimiter
+        }), let effect = node.avAudioUnit as? AVAudioUnitEffect {
+            return effect
+        }
+        return fallbackMasterLimiter
+    }
+
+    /// **ホストのテンポ**（全プラグインで 1 つ）
+    let hostTempo = HostTempo()
+
     init() {
         slots = (0..<Self.trackCount).map(InstrumentSlot.init)
-        // ドラムは「index = トラック総数」の規約（rack.json の新旧互換もこの規約で
-        // 解決する — 旧ファイルは総数 8 の時代なので drum=8 が自然に一致する）
         drumSlot = InstrumentSlot(index: Self.trackCount)
-        // **自作シンセをプロセス内に登録**（mako 要望 2026-08-05）。
-        // カタログを組む前にやること — 後だと列挙に間に合わない
+        buses = (0..<Self.busCount).map(BusStrip.init)
+
         LadySynth.register()
         LadyFM.register()
         LadySampler.register()
-        // 登録は一覧へ非同期に届くので、3 台は記述から直接足す（PluginCatalog.instruments）
-        catalog = PluginCatalog.instruments(builtIns: [LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry])
+        catalog = PluginCatalog.instruments(builtIns: [
+            LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
+        ])
+        midiFXCatalog = PluginCatalog.midiEffects()
+        audioFXCatalog = PluginCatalog.audioEffects()
+
+        // Master 初期状態: Apple PeakLimiter 1 台入り
+        let defaultLimiter = PluginNode.makeDefaultMasterPeakLimiter(hostTempo: hostTempo)
+        masterStrip.setAudioFXNodes([defaultLimiter])
+
         for slot in slots + [drumSlot] {
             slot.onSoloChanged = { [weak self] in self?.refreshSolos() }
         }
+        for bus in buses {
+            bus.onSoloChanged = { [weak self] in self?.refreshSolos() }
+        }
 
-        // 登録がカタログに届いたかを残す（`registerSubclass` はプロセス内
-        // 登録なので、`AVAudioUnitComponentManager` が拾うかは実測でしか分からない）
         let found = catalog.contains { $0.name == LadySynth.displayName }
         NSLog(
             "synth: %@ を登録 — カタログに%@（全 %d 機種）",
             LadySynth.displayName, found ? "出た" : "**出なかった**", catalog.count)
     }
 
-    /// グリッドの行（バンク）ごとのスロット列
     var slotRows: [[InstrumentSlot]] {
         stride(from: 0, to: Self.trackCount, by: Self.visibleCount).map { start in
             Array(slots[start..<(start + Self.visibleCount)])
         }
     }
 
-    /// 選択カーソルを相対移動する（Cmd+矢印。±1 = 左右、±visibleCount =
-    /// 行ジャンプ。全体をラップ — 2 行なら ↑↓ は行トグルになる）
     func selectOffset(_ delta: Int) {
         let count = Self.trackCount
         select(((selected + delta) % count + count) % count)
     }
 
-    /// エンジンを開始する（起動時に一度）
+    private var shouldInstallMeterTaps: Bool {
+        !engine.isInManualRenderingMode
+    }
+
+    private func activeGraphFormat() -> AVAudioFormat? {
+        if let offlineRenderFormat {
+            return offlineRenderFormat
+        }
+        return BusFollowing.enabled ? deviceFormat() : nil
+    }
+
+    /// エンジンをハードウェア出力で開始する（起動時に一度）
     func start() throws {
-        // マスターリミッターを mainMixer と output の間に常設する
-        // （暗黙の mainMixer → output 接続を明示接続で置き換える）
-        // サンプラー後段の 4 段も先に attach しておく（繋ぐのはロード時）
+        offlineRenderFormat = nil
         NSLog("%@", BusFollowing.describe)
         NSLog("%@", RotoService.describeFlags)
         NSLog("%@", KeystageService.Handshake.describe)
-        samplerEffects.forEach(engine.attach)
-        engine.attach(masterLimiter)
+        attachPermanentNodes()
 
-        // ⚠️ **デバイスの固定を先にやる**（2026-08-06、実機で `mixer 44100` が出た）。
-        //
-        // `engine.mainMixerNode` は **lazy で、初回アクセス時のフォーマットで
-        // 生まれて固定される**。以前はこの `pin` より前に mainMixer へ触っていたので、
-        // **OS 既定の 44.1kHz で生まれていた** — AU が 192k で回るところまで
-        // 直っても、`AU 192k → FX → mixer 44.1k → limiter → output 192k` と
-        // **合流点で往復**して 192/32 の意味が失われていた。
-        //
-        // 出力を L6max に固定（不在なら OS 既定のまま = fail-open。
-        // 自宅開発とライブリグで同じビルドが動く）
         OutputDevice.pin(nameContains: "L6max", engine: engine)
 
-        // ⚠️ **共有ノードなので off では触らない**。全楽器（KORG も第三者 AU も）が
-        // ここを通るので、既定では従来どおり `nil`（= ノードの現在値）で繋ぐ
         let mixerFormat = BusFollowing.enabled ? deviceFormat() : nil
-        // 🧪 **`start()` の前後で値が違うか**を 1 回の起動で確定させる
-        // （2026-08-06、実機で `mixer 44100` が残った件の切り分け）
-        // 🧪 **チャンネル数も出す** — 3ch 以上だと `deviceFormat()` が nil を
-        // 返していた（`deviceFormat` の説明）。真因がここだったので残す
         let probe = engine.outputNode.outputFormat(forBus: 0)
         NSLog(
             "device[start 前]: %.0f Hz / %u ch（合流点へ渡す形式: %@）",
             probe.sampleRate, probe.channelCount,
             mixerFormat.map { String(format: "%.0f Hz / %u ch", $0.sampleRate, $0.channelCount) }
                 ?? "なし（追従しない）")
-        connectMixerChain(format: mixerFormat)
+        connectAllBusesAndMaster(format: mixerFormat)
+        reconnectAllLoadedTracks(format: mixerFormat)
 
         do {
             try engine.start()
             hostTempo.running = true
         } catch {
-            // ⚠️ **fail-open**。明示フォーマットが原因かもしれないので、
-            // 従来の繋ぎ方へ戻してもう一度だけ試す。ここも駄目なら呼び出し元へ
-            // 投げる（起動時エラーとして画面に出る）
             NSLog(
                 "engine: ⚠️ 明示フォーマットで始動できない（%@）— 従来の繋ぎ方で再試行",
                 error.localizedDescription)
-            connectMixerChain(format: nil)
+            connectAllBusesAndMaster(format: nil)
+            reconnectAllLoadedTracks(format: nil)
             try engine.start()
             hostTempo.running = true
         }
         let after = engine.outputNode.outputFormat(forBus: 0)
         NSLog("device[start 後]: %.0f Hz / %u ch", after.sampleRate, after.channelCount)
 
-        // ⚠️ **デバイスが確定するのは `start()` の後**（AVAudioEngine の定番の罠）。
-        // 前に読んだ `outputNode.outputFormat` はプレースホルダのことがあり、
-        // その値で繋いでいたので**明示フォーマット自体が 44.1kHz だった**。
-        // 掛かった後にもう一度読んで、食い違っていれば繋ぎ直す
         realignMixerChain()
+        refreshAllLevelTaps()
         installFloorBurstTapIfReady()
         logMixerFormat(at: "起動")
     }
 
-    /// **合流点をデバイスの実レートへ揃え直す**（`start()` の後に 1 回）。
-    ///
-    /// ⚠️ **既に合っていれば何もしない** — 余計な stop/start を作らない。
-    /// 起動時の一度きりなので停止窓を挟んでも音は誰も聞いていないが、
-    /// 無意味な瞬断は残さない。
-    ///
-    /// ⚠️ 停止窓の中でやるのは `5b057ee` と同じ理由 — `engine.connect` の
-    /// ObjC 例外は Swift で捕まえられないが、**停止中なら交渉が `start()` まで
-    /// 遅れて Swift の throw に化ける**
-    private func realignMixerChain() {
-        guard BusFollowing.enabled, let target = deviceFormat() else { return }
-        let current = engine.mainMixerNode.outputFormat(forBus: 0)
-        guard current.sampleRate != target.sampleRate else { return }  // 既に合っている
+    /// オフライン手動レンダリングでエンジンを開始する（決定論的オーディオ検証用）
+    func startOffline(
+        sampleRate: Double = 48_000,
+        maximumFrames: AVAudioFrameCount = 512
+    ) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+            throw NSError(
+                domain: "ladyland", code: 10,
+                userInfo: [NSLocalizedDescriptionKey: "オフライン用フォーマットを生成できません"])
+        }
+        if engine.isRunning {
+            hostTempo.running = false
+            engine.stop()
+        }
+        offlineRenderFormat = format
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: maximumFrames)
+        attachPermanentNodes()
+        connectAllBusesAndMaster(format: format)
+        reconnectAllLoadedTracks(format: format)
+        try engine.start()
+        hostTempo.running = true
+    }
 
-        defer { installFloorBurstTapIfReady() }
+    /// オフライン手動レンダリングで 1 ブロックを描画する
+    func renderOffline(frames: AVAudioFrameCount = 256) throws -> AVAudioPCMBuffer {
+        let format = engine.manualRenderingFormat
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+            throw NSError(
+                domain: "ladyland", code: 11,
+                userInfo: [NSLocalizedDescriptionKey: "オフライン出力バッファを生成できません"])
+        }
+        let status = try engine.renderOffline(frames, to: buffer)
+        guard status == .success || status == .insufficientDataFromInputNode else {
+            throw NSError(
+                domain: "ladyland", code: 12,
+                userInfo: [NSLocalizedDescriptionKey: "renderOffline failed (\(status.rawValue))"])
+        }
+        return buffer
+    }
+
+    private func attachPermanentNodes() {
+        for fx in samplerEffects where fx.engine == nil {
+            engine.attach(fx)
+        }
+        for bus in buses {
+            if bus.inputMixer.engine == nil { engine.attach(bus.inputMixer) }
+            if bus.outputMixer.engine == nil { engine.attach(bus.outputMixer) }
+            for fx in bus.audioFXNodes {
+                if let unit = fx.avAudioUnit, unit.engine == nil { engine.attach(unit) }
+            }
+        }
+        if masterStrip.outputMixer.engine == nil {
+            engine.attach(masterStrip.outputMixer)
+        }
+        for fx in masterStrip.audioFXNodes {
+            if let unit = fx.avAudioUnit, unit.engine == nil { engine.attach(unit) }
+        }
+    }
+
+    private func connectAllBusesAndMaster(format: AVAudioFormat?) {
+        for bus in buses {
+            rewireBusChain(bus, format: format)
+        }
+        connectMixerChain(format: format)
+    }
+
+    private func reconnectAllLoadedTracks(format: AVAudioFormat?) {
+        for slot in slots + [drumSlot] where slot.instrumentNode != nil {
+            let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? format
+            rewireTrackChain(slot, format: fmt)
+        }
+    }
+
+    private func refreshAllLevelTaps() {
+        let install = shouldInstallMeterTaps && engine.isRunning
+        for slot in slots + [drumSlot] {
+            slot.refreshLevelTap(install: install && slot.instrumentNode != nil)
+        }
+        for bus in buses {
+            bus.refreshLevelTap(install: install)
+        }
+    }
+
+    /// 走行中エンジンのグラフ変更を安全な停止窓で包む（ObjC NSException 防止 + fail-open）
+    private func withEngineGraphMutation(_ mutate: (AVAudioFormat?) -> Void) {
+        let wasRunning = engine.isRunning
+        if wasRunning {
+            removeFloorBurstTap()
+            for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
+            for bus in buses { bus.refreshLevelTap(install: false) }
+            hostTempo.running = false
+            engine.stop()
+        }
+        let fmt = activeGraphFormat()
+        mutate(fmt)
+        if wasRunning {
+            if !restart(true) {
+                connectAllBusesAndMaster(format: nil)
+                reconnectAllLoadedTracks(format: nil)
+                _ = restart(true)
+            }
+            refreshAllLevelTaps()
+            installFloorBurstTapIfReady()
+        }
+    }
+
+    private func rewireTrackChain(_ slot: InstrumentSlot, format: AVAudioFormat?) {
+        slot.refreshLevelTap(install: false)
+        guard let instNode = slot.instrumentNode, let instUnit = instNode.avAudioUnit else {
+            if slot.outputMixer.engine != nil {
+                engine.disconnectNodeInput(slot.outputMixer)
+                engine.disconnectNodeOutput(slot.outputMixer)
+                engine.detach(slot.outputMixer)
+            }
+            for (_, sm) in slot.sendMixers where sm.engine != nil {
+                engine.detach(sm)
+            }
+            slot.sendMixers.removeAll()
+            for fx in slot.audioFXNodes {
+                if let u = fx.avAudioUnit, u.engine != nil {
+                    engine.detach(u)
+                }
+            }
+            return
+        }
+
+        if instUnit.engine == nil { engine.attach(instUnit) }
+        if slot.outputMixer.engine == nil { engine.attach(slot.outputMixer) }
+        for fx in slot.audioFXNodes {
+            if let u = fx.avAudioUnit, u.engine == nil { engine.attach(u) }
+        }
+
+        engine.disconnectNodeOutput(instUnit)
+        let isSampler = instUnit.auAudioUnit is LadySampler
+        if isSampler {
+            for sfx in samplerEffects {
+                if sfx.engine == nil { engine.attach(sfx) }
+                engine.disconnectNodeInput(sfx)
+                engine.disconnectNodeOutput(sfx)
+            }
+        }
+        for fx in slot.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                engine.disconnectNodeInput(u)
+                engine.disconnectNodeOutput(u)
+            }
+        }
+        engine.disconnectNodeInput(slot.outputMixer)
+        engine.disconnectNodeOutput(slot.outputMixer)
+
+        var previous: AVAudioNode = instUnit
+        if isSampler {
+            for sfx in samplerEffects {
+                engine.connect(previous, to: sfx, format: format)
+                previous = sfx
+            }
+        }
+        for fx in slot.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                engine.connect(previous, to: u, format: format)
+                previous = u
+            }
+        }
+        engine.connect(previous, to: slot.outputMixer, format: format)
+        connectStripDownstream(
+            outputMixer: slot.outputMixer,
+            outputTarget: slot.outputTarget,
+            sends: slot.sends,
+            sendMixers: &slot.sendMixers,
+            format: format)
+        slot.applyGain()
+    }
+
+    private func rewireBusChain(_ bus: BusStrip, format: AVAudioFormat?) {
+        bus.refreshLevelTap(install: false)
+        if bus.inputMixer.engine == nil { engine.attach(bus.inputMixer) }
+        if bus.outputMixer.engine == nil { engine.attach(bus.outputMixer) }
+        for fx in bus.audioFXNodes {
+            if let u = fx.avAudioUnit, u.engine == nil { engine.attach(u) }
+        }
+
+        engine.disconnectNodeOutput(bus.inputMixer)
+        for fx in bus.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                engine.disconnectNodeInput(u)
+                engine.disconnectNodeOutput(u)
+            }
+        }
+        engine.disconnectNodeInput(bus.outputMixer)
+        engine.disconnectNodeOutput(bus.outputMixer)
+
+        var previous: AVAudioNode = bus.inputMixer
+        for fx in bus.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                engine.connect(previous, to: u, format: format)
+                previous = u
+            }
+        }
+        engine.connect(previous, to: bus.outputMixer, format: format)
+        connectStripDownstream(
+            outputMixer: bus.outputMixer,
+            outputTarget: bus.outputTarget,
+            sends: bus.sends,
+            sendMixers: &bus.sendMixers,
+            format: format)
+        bus.applyMix()
+    }
+
+    private func connectStripDownstream(
+        outputMixer: AVAudioMixerNode,
+        outputTarget: AudioOutputTarget,
+        sends: [Int: Float],
+        sendMixers: inout [Int: AVAudioMixerNode],
+        format: AVAudioFormat?
+    ) {
+        let primaryDest: AVAudioMixerNode
+        switch outputTarget {
+        case .master:
+            primaryDest = engine.mainMixerNode
+        case .bus(let b) where (0..<buses.count).contains(b):
+            primaryDest = buses[b].inputMixer
+        default:
+            primaryDest = engine.mainMixerNode
+        }
+
+        let activeSends = sends
+            .filter { $0.value > 0 && (0..<buses.count).contains($0.key) }
+            .sorted { $0.key < $1.key }
+
+        // 不要になった sendMixer を外す
+        let activeBusKeys = Set(activeSends.map(\.key))
+        for (busIdx, sm) in sendMixers where !activeBusKeys.contains(busIdx) {
+            if sm.engine != nil {
+                engine.disconnectNodeInput(sm)
+                engine.disconnectNodeOutput(sm)
+                engine.detach(sm)
+            }
+        }
+        sendMixers = sendMixers.filter { activeBusKeys.contains($0.key) }
+
+        if activeSends.isEmpty {
+            engine.connect(outputMixer, to: primaryDest, format: format)
+            return
+        }
+
+        var points: [AVAudioConnectionPoint] = [
+            AVAudioConnectionPoint(node: primaryDest, bus: primaryDest.nextAvailableInputBus)
+        ]
+        for (busIdx, level) in activeSends {
+            let sm = sendMixers[busIdx] ?? AVAudioMixerNode()
+            sendMixers[busIdx] = sm
+            if sm.engine == nil { engine.attach(sm) }
+            engine.disconnectNodeInput(sm)
+            engine.disconnectNodeOutput(sm)
+            sm.outputVolume = level
+            let destMixer = buses[busIdx].inputMixer
+            if destMixer.engine == nil { engine.attach(destMixer) }
+            engine.connect(sm, to: destMixer, format: format)
+            points.append(AVAudioConnectionPoint(node: sm, bus: 0))
+        }
+        engine.connect(outputMixer, to: points, fromBus: 0, format: format)
+    }
+
+    private func realignMixerChain() {
+        guard offlineRenderFormat == nil, BusFollowing.enabled, let target = deviceFormat() else { return }
+        let current = engine.mainMixerNode.outputFormat(forBus: 0)
+        guard current.sampleRate != target.sampleRate else { return }
+
+        defer {
+            refreshAllLevelTaps()
+            installFloorBurstTapIfReady()
+        }
         NSLog(
             "mixer: 合流点が %.0f Hz のまま — %.0f Hz へ揃え直す",
             current.sampleRate, target.sampleRate)
         let wasRunning = engine.isRunning
-        if wasRunning { hostTempo.running = false; engine.stop() }
-        connectMixerChain(format: target)
+        if wasRunning {
+            for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
+            for bus in buses { bus.refreshLevelTap(install: false) }
+            hostTempo.running = false
+            engine.stop()
+        }
+        connectAllBusesAndMaster(format: target)
+        reconnectAllLoadedTracks(format: target)
         if restart(wasRunning) { return }
 
-        // ⚠️ **fail-open**。揃え直せなければ元の繋ぎ方へ戻して音を出し続ける
         NSLog("mixer: ⚠️ 揃え直しに失敗 — 従来の繋ぎ方へ戻す")
-        connectMixerChain(format: nil)
+        connectAllBusesAndMaster(format: nil)
+        reconnectAllLoadedTracks(format: nil)
         if !restart(wasRunning) {
             NSLog("mixer: ⚠️ 戻した後もエンジンが始動しない — 音が出ない状態")
         }
@@ -674,41 +1121,53 @@ final class InstrumentRack: ObservableObject {
 
     private func removeFloorBurstTap() {
         guard floorBurstTapInstalled else { return }
-        masterLimiter.removeTap(onBus: 0)
+        if masterStrip.outputMixer.engine != nil {
+            masterStrip.outputMixer.removeTap(onBus: 0)
+        }
         floorBurstTapInstalled = false
     }
 
     private func installFloorBurstTapIfReady() {
-        guard !floorBurstTapInstalled, let floorBurstTap, engine.isRunning else { return }
-        let format = masterLimiter.outputFormat(forBus: 0)
+        guard !floorBurstTapInstalled, let floorBurstTap, engine.isRunning,
+              masterStrip.outputMixer.engine != nil
+        else { return }
+        let format = masterStrip.outputMixer.outputFormat(forBus: 0)
         guard format.commonFormat == .pcmFormatFloat32,
               format.sampleRate > 0, format.channelCount > 0 else { return }
-        masterLimiter.installTap(onBus: 0, bufferSize: 512, format: nil, block: floorBurstTap)
+        masterStrip.outputMixer.installTap(onBus: 0, bufferSize: 512, format: nil, block: floorBurstTap)
         floorBurstTapInstalled = true
     }
 
-    /// `mainMixer → masterLimiter → outputNode` を繋ぐ（起動時と追従で同じ手順）
+    /// `mainMixer → [Master Audio FX...] → masterStrip.outputMixer → outputNode` を繋ぐ
     private func connectMixerChain(format: AVAudioFormat?) {
         removeFloorBurstTap()
-        engine.connect(engine.mainMixerNode, to: masterLimiter, format: format)
-        engine.connect(masterLimiter, to: engine.outputNode, format: format)
+        if masterStrip.outputMixer.engine == nil {
+            engine.attach(masterStrip.outputMixer)
+        }
+        engine.disconnectNodeOutput(engine.mainMixerNode)
+        for fx in masterStrip.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                if u.engine == nil { engine.attach(u) }
+                engine.disconnectNodeInput(u)
+                engine.disconnectNodeOutput(u)
+            }
+        }
+        engine.disconnectNodeInput(masterStrip.outputMixer)
+        engine.disconnectNodeOutput(masterStrip.outputMixer)
+
+        var previous: AVAudioNode = engine.mainMixerNode
+        for fx in masterStrip.audioFXNodes {
+            if let u = fx.avAudioUnit {
+                engine.connect(previous, to: u, format: format)
+                previous = u
+            }
+        }
+        engine.connect(previous, to: masterStrip.outputMixer, format: format)
+        engine.connect(masterStrip.outputMixer, to: engine.outputNode, format: format)
     }
 
-    /// いまのデバイスのレートで作った標準フォーマット（合流点に通す形）。
-    ///
-    /// ⚠️ **`standardFormatWithSampleRate:channels:` は 3ch 以上で `nil` を返す**
-    /// （チャンネルレイアウトが要るため。実測 2026-08-06）。
-    ///
-    /// これが実機で `mixer 44100` が残った真因だった — **多チャンネルの
-    /// インターフェース**（Zenith 2 / L6max）では `outputNode.channelCount` が
-    /// 3 以上になり、この関数が `nil` を返していた。呼び出し側は `nil` を
-    /// 「追従しない」と解釈するので、**合流点は `format: nil` で繋がれ 44.1k の
-    /// まま**になり、`realignMixerChain` も `guard let target` で黙って抜けていた
-    /// （だから「揃え直す」のログも出なかった）。
-    ///
-    /// 合流点は 2ch で足りる（`masterLimiter` も stereo）ので**2 に落とす**。
-    /// デバイスが何チャンネル出そうと、こちらが決めるのはレートだけ
     private func deviceFormat() -> AVAudioFormat? {
+        if let offlineRenderFormat { return offlineRenderFormat }
         let output = engine.outputNode.outputFormat(forBus: 0)
         guard output.sampleRate > 0 else { return nil }
         let channels = max(1, min(output.channelCount, 2))
@@ -723,14 +1182,7 @@ final class InstrumentRack: ObservableObject {
         return format
     }
 
-    /// 合流点のレートをログに出す（`format[…]` の `mixer` と突き合わせる用）
     private func logMixerFormat(at moment: String) {
-        // **FX 4 段も並べる** — 「192k の鎖に切れ目が無い」ことは、
-        // 途中の段を 1 つでも見落とすと確かめられない。
-        //
-        // ⚠️ **繋がっていないときは値を出さない**。FX は `start()` で `attach`
-        // するだけで、**繋ぐのはサンプラーをロードした時**。未接続ノードの
-        // 既定値（44.1k）を並べると「FX も詰まっている」と誤読させる
         let samplerLoaded = (slots + [drumSlot]).contains {
             $0.audioUnit?.auAudioUnit is LadySampler
         }
@@ -741,22 +1193,13 @@ final class InstrumentRack: ObservableObject {
                 .joined(separator: "/")
             : "未接続（サンプラー未ロード）"
         NSLog(
-            "mixer[%@]: FX %@ / mainMixer %.0f / limiter %.0f / device %.0f",
+            "mixer[%@]: FX %@ / mainMixer %.0f / masterOut %.0f / device %.0f",
             moment, fx,
             engine.mainMixerNode.outputFormat(forBus: 0).sampleRate,
-            masterLimiter.outputFormat(forBus: 0).sampleRate,
+            masterStrip.outputMixer.outputFormat(forBus: 0).sampleRate,
             engine.outputNode.outputFormat(forBus: 0).sampleRate)
     }
 
-    /// 出力デバイスを UID で切り替える（設定 UI と起動復元から呼ばれる）。
-    ///
-    /// 見つからなければ何もしない — **動作中のエンジンを不在デバイスのために
-    /// 止めない**（挿し忘れ・抜線後の起動でも音が出続ける）。
-    /// 不在で切替できなかった出力の UID（**後から現れたら適用する** —
-    /// AirPods 等の Bluetooth は性質上いつも起動より後に繋がるので、
-    /// 復元時の「現状維持」だけだと毎回手で選び直しになる。
-    /// 実例 2026-08-22「GoFast Packing から音が出ない」。
-    /// 挿抜リスナー（AppState）が一覧更新のたびにここを見て再試行する）
     private(set) var wantedOutputUID: String?
 
     @discardableResult
@@ -767,7 +1210,6 @@ final class InstrumentRack: ObservableObject {
             return false
         }
         wantedOutputUID = nil
-        // 切替の瞬断でノートが残らないように先に消音する
         slots.forEach { $0.allNotesOff() }
         drumSlot.allNotesOff()
         removeFloorBurstTap()
@@ -778,17 +1220,12 @@ final class InstrumentRack: ObservableObject {
         return true
     }
 
-    /// サンプラーの控えを定期的に汲んでログへ流す。
-    ///
-    /// 0.5 秒に 1 回・**ふだんは空で返る**ので、演奏中の負荷は毎秒 2 回の
-    /// ロック取得だけ。叩いた瞬間から遅くとも 0.5 秒でログに出る —
-    /// 設営中の切り分け（「叩いたのに鳴らない」）はこの速さで足りる
     private func startSamplerEventDrain(_ sampler: LadySampler) {
         samplerEventTimer?.invalidate()
         samplerEventTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
             [weak self, weak sampler] timer in
             guard let self, let sampler else {
-                timer.invalidate()  // サンプラーを降ろしたら自分で店じまいする
+                timer.invalidate()
                 return
             }
             for message in sampler.drainEvents() { NSLog("%@", message) }
@@ -796,26 +1233,25 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    /// **render のコストを `debug.log` へ流す**（mako 裁定 2026-08-06
-    /// 「まず計測してから決める」）。
-    ///
-    /// 平均・最大・締切に対する占有率に直すのはここ（main）。RT 側は加算と
-    /// max を控えるだけ（`RenderStats`）。**計測が切れていれば何も出ない**。
-    ///
-    /// 自作 AU（`LadySampler` / `LadySynth`）だけが対象 — 第三者プラグインの
-    /// 中は測れない（測りたければ Instruments を使う）
     private func drainRenderStats() {
         guard RenderMetering.enabled else { return }
         var units: [RenderMetered] = []
         for slot in slots + [drumSlot] {
-            if let metered = slot.audioUnit?.auAudioUnit as? RenderMetered {
-                units.append(metered)
+            for node in slot.allNodes {
+                if let metered = node.auAudioUnit as? RenderMetered {
+                    units.append(metered)
+                }
+            }
+        }
+        for bus in buses {
+            for node in bus.audioFXNodes {
+                if let metered = node.auAudioUnit as? RenderMetered {
+                    units.append(metered)
+                }
             }
         }
         for unit in units {
             guard let stats = unit.drainRenderStats() else { continue }
-            // ⚠️ **判定は排出側（main）でやる。** RT 経路は加算と max を
-            // 控えるだけのまま — そこに比較を足すと計測が音を削る
             let name = unit.meteredName
             let reason = RenderLogGate.reason(for: stats, previous: renderLogSeen[name])
             renderLogSeen[name] = RenderLogGate.Mark(stats)
@@ -824,47 +1260,26 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    /// 楽器ごとの**前回の姿**（何が変わったかを見るため）。
-    /// ⚠️ main からしか触らない
     private var renderLogSeen: [String: RenderLogGate.Mark] = [:]
 
-    /// サンプラーが持つ on/off を実際の `bypass` へ写す。
-    ///
-    /// ⚠️ **切替のログはここで出す**（2026-08-06）。トグルを受けるのは CoreMIDI の
-    /// 高優先度スレッドで、そこで NSLog を呼ぶとオーディオを削る
-    /// （`LadySampler.padEvents` の説明）。ここは main なので安全 —
-    /// しかも**実際に反映した値**を出せる
     func applySamplerEffects(_ sampler: LadySampler) {
         let states = sampler.effectStates()
         for (index, effect) in samplerEffects.enumerated() where index < states.count {
             let enabled = states[index]
-            if effect.bypass == enabled {  // 変化したときだけ言う
+            if effect.bypass == enabled {
                 NSLog("sampler: FX%d を %@", index + 1, enabled ? "入れた" : "切った")
             }
             effect.bypass = !enabled
         }
     }
 
-    /// **出力レートが変わったことを楽器へ伝える**（実測 2026-08-06）。
-    ///
-    /// ⚠️ `engine.stop()` → `start()` では **AU の `allocateRenderResources` が
-    /// 呼ばれ直さない**。デバイスを 3 回切り替えてもサンプラーは 44.1kHz のまま
-    /// 計算していて、Zenith 2 を 192kHz にした瞬間に 4.35 倍速になった。
-    ///
-    /// レートを自分で読める AU（AVAudioUnit のラッパー）は追従するが、
-    /// **素の `AUAudioUnit` は教えてもらうしかない**
-    /// **繋ぐ前にバスをデバイスのレートへ合わせる**（mako 裁定 2026-08-06）。
-    ///
-    /// 繋いだ後だと `setFormat` が通らないうえ、起動時に
-    /// 「44.1k で変換 → 直後に再変換」の二度手間が起きる。
-    ///
-    /// ⚠️ **追従できる楽器なら種類を問わない。** ここを `LadySampler` で
-    /// 絞っていたのが 2026-08-07 の 2 度目の取りこぼしだった。
-    ///
-    /// ⚠️ **off なら nil を返す**（`BusFollowing`）。バスは 44.1k のまま =
-    /// バッファも 44.1k で一貫する。fail-open —
-    /// 失敗しても 44.1k のまま繋いで音は出す
     private func alignedBusFormat(_ unit: AVAudioUnit) -> AVAudioFormat? {
+        if let offlineRenderFormat {
+            if let instrument = unit.auAudioUnit as? any EngineRateFollowing {
+                try? instrument.outputBusses[0].setFormat(offlineRenderFormat)
+            }
+            return offlineRenderFormat
+        }
         let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         guard BusFollowing.enabled, rate > 0,
             let instrument = unit.auAudioUnit as? any EngineRateFollowing
@@ -886,51 +1301,43 @@ final class InstrumentRack: ObservableObject {
     }
 
     func followOutputRate() {
-        // ⚠️ off ならここでも止める（ロード時だけ止めると半分追従になる）
-        guard BusFollowing.enabled else { return }
+        guard offlineRenderFormat == nil, BusFollowing.enabled else { return }
         let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         guard rate > 0 else { return }
 
-        // 追従が要る席だけ集める。**同レートなら何もしない** = エンジンも止めない
         var targets: [BusFollow] = []
         for slot in slots + [drumSlot] {
-            // ⚠️ **具体型で絞らない**（実測 2026-08-07: `as? LadySampler` で
-            // 絞っていたので LadySynth にレートが渡らず、192000/44100 = 4.35 倍
-            // 音程がずれた）。`EngineRateFollowing` なら**楽器を足す人が
-            // 適合を強制される**ので、同じ漏れが二度と起きない
             guard let unit = slot.audioUnit,
                 let instrument = unit.auAudioUnit as? any EngineRateFollowing
             else { continue }
             let previous = instrument.outputBusses[0].format
             guard previous.sampleRate != rate else { continue }
             targets.append(
-                BusFollow(unit: unit, instrument: instrument, previous: previous))
+                BusFollow(slot: slot, unit: unit, instrument: instrument, previous: previous))
         }
-        guard !targets.isEmpty else { return }
-        defer { installFloorBurstTapIfReady() }
+        let mixerNeedsFollow = abs(engine.mainMixerNode.outputFormat(forBus: 0).sampleRate - rate) > 1
+        guard !targets.isEmpty || mixerNeedsFollow else { return }
+        defer {
+            refreshAllLevelTaps()
+            installFloorBurstTapIfReady()
+        }
 
-        // ⚠️ **エンジンを止めてからやる**（2026-08-06、fail-open の穴を塞ぐ）。
-        //
-        // `engine.connect` は Swift の `Error` を投げない — フォーマット不整合では
-        // **ObjC の `NSException` を raise する**（`required condition is false: …`）。
-        // Swift の `catch` はこれを捕まえられないので、走行中に繋ぎ替えると
-        // **catch 節が走らずプロセスごと落ちる**。
-        //
-        // しかも繋ぎ替えは**必ず走行中に起きる**構造だった:
-        // `switchOutput` → `OutputDevice.select` が stop → start まで済ませて返り、
-        // **その後で**ここが呼ばれる。
-        //
-        // 停止中のエンジンはフォーマット交渉を `start()` まで遅らせるので、
-        // **捕まえられない ObjC 例外が、捕まえられる Swift の throw に変わる**。
-        // これで fail-open が意図どおり効くようになる
         let wasRunning = engine.isRunning
-        if wasRunning { hostTempo.running = false; engine.stop() }
+        if wasRunning {
+            removeFloorBurstTap()
+            for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
+            for bus in buses { bus.refreshLevelTap(install: false) }
+            hostTempo.running = false
+            engine.stop()
+        }
 
-        // ⚠️ **合流点も一緒に追従させる**（同じ停止窓に相乗り）。
-        // ここを置いていくと `AU 192k → mixer 44.1k → output 192k` の往復が残り、
-        // 速度は狂わないが 192/32 の意味が失われる
         let previousMixer = engine.mainMixerNode.outputFormat(forBus: 0)
-        connectMixerChain(format: deviceFormat())
+        let nextMixer = deviceFormat()
+        connectAllBusesAndMaster(format: nextMixer)
+        let targetIndices = Set(targets.map { $0.slot.index })
+        for slot in slots + [drumSlot] where slot.instrumentNode != nil && !targetIndices.contains(slot.index) {
+            rewireTrackChain(slot, format: nextMixer)
+        }
 
         let applied = applyBusRate(targets, to: rate)
 
@@ -938,40 +1345,36 @@ final class InstrumentRack: ObservableObject {
             logMixerFormat(at: "追従直後")
             applied.forEach { $0.instrument.refreshEngineRate() }
             NSLog("sampler: 出力バスを %.0f Hz へ追従させた（%d 席）", rate, applied.count)
-            // **成功直後こそ確かめる** — setFormat が通っても接続に伝わっている
-            // とは限らない（それが今の疑い）
             applied.forEach { logFormatViews($0.unit, at: "追従直後") }
             return
         }
 
-        // ⚠️ **ここが fail-open の実体**。元の形式へ戻して繋ぎ直し、
-        // 「前のレートのまま鳴り続ける」に着地させる
         NSLog("sampler: ⚠️ %.0f Hz への追従に失敗 — 元のレートへ戻す", rate)
         revertBusRate(applied)
-        // 合流点も戻す（共有ノードなので、失敗を持ち越さない）
-        connectMixerChain(format: previousMixer)
+        connectAllBusesAndMaster(format: previousMixer)
+        for slot in slots + [drumSlot] where slot.instrumentNode != nil && !targetIndices.contains(slot.index) {
+            rewireTrackChain(slot, format: previousMixer)
+        }
         if !restart(wasRunning) {
-            // ここまで来たら打つ手が無い。**黙って無音にしない**ことだけはする
-            NSLog("sampler: ⚠️ 戻した後もエンジンが始動しない — 音が出ない状態")
+            connectAllBusesAndMaster(format: nil)
+            reconnectAllLoadedTracks(format: nil)
+            if !restart(wasRunning) {
+                NSLog("sampler: ⚠️ 戻した後もエンジンが始動しない — 音が出ない状態")
+            }
         }
         applied.forEach { $0.instrument.refreshEngineRate() }
     }
 
-    /// 追従の対象 1 件（元の形式を覚えておく = 戻せるようにする）
     private struct BusFollow {
+        let slot: InstrumentSlot
         let unit: AVAudioUnit
-        /// ⚠️ **具体型で持たない** — ここを `LadySampler` にしていたのが
-        /// 4.35 倍ずれの入口だった
         let instrument: any EngineRateFollowing
         let previous: AVAudioFormat
     }
 
-    /// **エンジンを止めた状態で**バスの形式を書き換えて繋ぎ直す。
-    /// 失敗した時点で打ち切り、**そこまでに適用できた分**を返す（戻す対象）
     private func applyBusRate(_ targets: [BusFollow], to rate: Double) -> [BusFollow] {
         var applied: [BusFollow] = []
         for target in targets {
-            // 鳴らしたまま繋ぎ替えると、古いレートの音が一瞬漏れる
             target.instrument.silenceForRateChange()
             guard let next = AVAudioFormat(
                 standardFormatWithSampleRate: rate,
@@ -981,10 +1384,9 @@ final class InstrumentRack: ObservableObject {
                 return applied
             }
             do {
-                // 繋ぎ替えの前に外す（render resources を握ったままでは通らない）
                 engine.disconnectNodeOutput(target.unit)
                 try target.instrument.outputBusses[0].setFormat(next)
-                connectSamplerChain(target.unit, format: next)
+                rewireTrackChain(target.slot, format: next)
                 applied.append(target)
             } catch {
                 NSLog(
@@ -996,17 +1398,14 @@ final class InstrumentRack: ObservableObject {
         return applied
     }
 
-    /// 適用した分を元の形式へ戻す（**止まっている間に呼ぶこと**）
     private func revertBusRate(_ applied: [BusFollow]) {
         for target in applied {
             engine.disconnectNodeOutput(target.unit)
             try? target.instrument.outputBusses[0].setFormat(target.previous)
-            connectSamplerChain(target.unit, format: target.previous)
+            rewireTrackChain(target.slot, format: target.previous)
         }
     }
 
-    /// 止めていたエンジンを掛け直す。**始動できたかを返す** —
-    /// `start()` は Swift の throw なので、ここで確実に拾える
     private func restart(_ wasRunning: Bool) -> Bool {
         guard wasRunning else { return true }
         do {
@@ -1019,22 +1418,7 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    /// **同じフォーマットを 3 つの視点から見て並べる**（2026-08-06、実機で
-    /// まだ間延びしていたため）。
-    ///
-    /// `setFormat` は成功しているのにエンジンが古いレートで引き続けていれば、
-    /// **192k で作ったバッファが 44.1k で吐かれて 4.35 倍に間延びする**。
-    /// どの層で嘘になっているかは、3 つを並べないと分からない:
-    ///
-    /// | 視点 | 意味 |
-    /// |---|---|
-    /// | AU | 自分はこのレートで回っているはずだ、という申告 |
-    /// | **node** | **エンジンから見たノードの出力** — ここが AU と違えば `setFormat` が接続に伝わっていない |
-    /// | mixer | 合流点。ここで SRC が挟まっているかが読める |
-    /// | device | 出音の出口 |
     private func logFormatViews(_ unit: AVAudioUnit, at moment: String) {
-        // ⚠️ **ここも絞っていた** — 診断器が synth を黙って飛ばしていたので、
-        // 「AU と node が食い違い」の警告が synth については一度も出なかった
         guard let instrument = unit.auAudioUnit as? any EngineRateFollowing else { return }
         let au = instrument.outputBusses[0].format.sampleRate
         let node = unit.outputFormat(forBus: 0).sampleRate
@@ -1046,29 +1430,9 @@ final class InstrumentRack: ObservableObject {
             moment, au, node, mixer, device, mark)
     }
 
-    /// `sampler → FX×4 → mainMixer` を繋ぐ（ロード時と繋ぎ直しで同じ手順を使う）。
-    ///
-    /// ⚠️ **`format` を明示できるようにした**（2026-08-06）。`nil` は
-    /// 「**ノードの現在の出力フォーマットを使う**」の意味で、`AVAudioUnit` 側が
-    /// 古い値をキャッシュしていると `setFormat` が接続に伝わらない —
-    /// AU は 192k のつもりなのにエンジンは 44.1k で引く、という食い違いになる
-    /// （`95973c0` の `format[…]` 行で `AU 192000 / node 44100` として見える形）。
-    ///
-    /// 追従する時は **FX 各段と mainMixer への接続まで全部**同じフォーマットで通す。
-    /// `AVAudioUnitEffect` が受け付けなければ `5b057ee` の fail-open が拾う
-    private func connectSamplerChain(_ unit: AVAudioUnit, format: AVAudioFormat? = nil) {
-        var previous: AVAudioNode = unit
-        for effect in samplerEffects {
-            engine.connect(previous, to: effect, format: format)
-            previous = effect
-        }
-        engine.connect(previous, to: engine.mainMixerNode, format: format)
-    }
-
-    /// 既定（L6max pin → OS 既定）へ戻す。UID の記憶も消す
     func resetOutputToDefault() {
         outputDeviceUID = nil
-        wantedOutputUID = nil  // 既定へ戻す = 待っていた望みも捨てる
+        wantedOutputUID = nil
         slots.forEach { $0.allNotesOff() }
         drumSlot.allNotesOff()
         if let l6max = OutputDevice.all().first(where: { $0.name.contains("L6max") }) {
@@ -1079,10 +1443,6 @@ final class InstrumentRack: ObservableObject {
         followOutputRate()
     }
 
-    /// デバッグ用: 出力 RMS の監視タップを張る（selftest 時のみ呼ぶ）。
-    ///
-    /// mainMixer のバスに常設すると、テストや他の計測が tap を張れなくなる
-    /// （1 バスに tap は 1 つ）ため、必要なときだけ opt-in する。
     func installDebugRMSTap() {
         engine.mainMixerNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
             guard let data = buffer.floatChannelData?[0] else { return }
@@ -1097,35 +1457,24 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    /// スロットを選択する（絶対 index）。旧スロットはリリースを鳴らし切る。
-    /// 全トラックが常時見えているので追従スクロールは存在しない
     func select(_ index: Int) {
         guard (0..<Self.trackCount).contains(index), index != selected else { return }
         slots[selected].allNotesOff()
         selected = index
     }
 
-    /// 順送り / 戻し（方向キー ←→。N 全域を巡る）
     func selectNext() { selectOffset(+1) }
     func selectPrevious() { selectOffset(-1) }
 
-    /// スロット a と b の中身（楽器・名前・音量・つまみ割当）を入れ替える
-    /// （タイル並び替え。design/06 §8 追補）。
-    ///
-    /// 位置＝同一性（index）は動かさない — ForEach の id・エディタキー・
-    /// rack.json・LED パッド・数字キーの全対応が無傷。選択は楽器に追従する
-    /// （selected==a → b）ため keyboard target の AU は変わらず、
-    /// **All Notes Off 不要で音が切れない**。ドラム枠（index 8）は対象外
     func swapSlots(_ a: Int, _ b: Int) {
         guard a != b,
               (0..<Self.trackCount).contains(a),
               (0..<Self.trackCount).contains(b) else { return }
+        let installTap = shouldInstallMeterTaps && engine.isRunning
         let contentsA = slots[a].releaseContents()
         let contentsB = slots[b].releaseContents()
-        slots[a].adoptContents(contentsB)
-        slots[b].adoptContents(contentsA)
-        // 棚は席に付いて動く（タイル = トラックの引っ越し。
-        // 昇格は逆に「1 着だけ舞台へ」なので棚を持たない — 対比に注意）
+        slots[a].adoptContents(contentsB, installTap: installTap && contentsB.instrumentNode != nil)
+        slots[b].adoptContents(contentsA, installTap: installTap && contentsA.instrumentNode != nil)
         slots[a].exchangeDrafts(with: slots[b])
         if selected == a {
             selected = b
@@ -1134,77 +1483,71 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    /// **ホストのテンポ**（全楽器で 1 つ。design は `HostTempo.swift`）。
-    /// nil = 同期を切る（プラグインは自前の既定で動く）
-    let hostTempo = HostTempo()
-
-    /// テンポを変える。AU の口は差し替えない — 口が毎回ここを読む
     func setMusicalTempo(_ bpm: Double?) {
         hostTempo.bpm = bpm
     }
 
-    /// 選択中スロットの参照
     var selectedSlot: InstrumentSlot { slots[selected] }
 
-    /// 指定スロットにインストゥルメントをロードする（非同期）
+    // MARK: - 音源およびスタック（MIDI FX / Audio FX）のロード・挿入・並替・削除
+
     func load(_ component: InstrumentComponent, into slot: InstrumentSlot) async throws {
         try await load(description: component.description, name: component.name, into: slot)
     }
 
-    /// AudioComponentDescription から直接ロードする（復元経路と共用）
+    /// 先頭音源をロード（または差し替え）する。既存の前後スタック（MIDI FX / Audio FX）は維持し、
+    /// 差し替え前のスタック一式は暗黙 draft として棚に退避する。
     func load(
-        description: AudioComponentDescription, name: String, into slot: InstrumentSlot
+        description: AudioComponentDescription,
+        name: String,
+        id: UUID = UUID(),
+        stashingPrevious: Bool = true,
+        into slot: InstrumentSlot
     ) async throws {
-        // 差し替え時は旧ノードを外す
-        unload(slot)
+        let newNode = try await PluginNode.instantiate(
+            description: description,
+            name: name,
+            expectedKind: .instrument,
+            id: id,
+            hostTempo: hostTempo)
+        guard let unit = newNode.avAudioUnit else { return }
 
-        let unit = try await AVAudioUnit.instantiate(
-            with: description, options: AudioUnitLoading.options(for: description))
-        guard unit is AVAudioUnitMIDIInstrument else {
-            throw NSError(
-                domain: "ladyland", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "\(name) は MIDI インストゥルメントではない"]
-            )
+        if stashingPrevious && (slot.instrumentNode != nil || !slot.midiFXNodes.isEmpty || !slot.audioFXNodes.isEmpty) {
+            slot.stashDraft()
         }
-        // テンポの口は**繋ぐ前に**渡す — render が始まってから差し替えると
-        // 別プロセスの AUv3 が落ちる（HostTempo.swift）
-        unit.auAudioUnit.musicalContextBlock = hostTempo.musicalContextBlock
-        // transport の口も同じく繋ぐ前に 1 回だけ（design/11）
-        unit.auAudioUnit.transportStateBlock = hostTempo.transportStateBlock
-        engine.attach(unit)
 
-        // ⚠️ **レートを合わせるのは楽器の種類と無関係**（実測 2026-08-07）。
-        //
-        // ここは 8/7 の 2 度目の取りこぼし。内側の `as? LadySampler` は直したのに、
-        // **外側の門が `is LadySampler` のまま**だったので synth は `else` へ落ち、
-        // `format: nil`（= 44.1k）で繋がれていた。実機で
-        // `synth 44100Hz / 117 frames`（512 × 44100/192000 ≒ 117）が出ていたのが証拠。
-        //
-        // ⚠️ **繋ぎ方（FX 4 段 か mainMixer 直結か）と、レートを合わせるかは
-        // 別の問い**。前者は楽器の種類で決まるが、後者は全楽器に効く。
-        // 混ぜていたので、片方の分岐を直しても他方が残った
-        let connectFormat = alignedBusFormat(unit)
-        if unit.auAudioUnit is LadySampler {
-            // **サンプラーだけ 4 段を通す** — `sampler → FX×4 → mainMixer`。
-            // 段は常に繋がったままで、効くかどうかは `bypass` が決める
-            connectSamplerChain(unit, format: connectFormat)
-        } else {
-            engine.connect(unit, to: engine.mainMixerNode, format: connectFormat)
+        let oldInstrument = slot.instrumentNode
+        if oldInstrument != nil {
+            slot.allNotesOff()
         }
-        slot.attach(unit, name: name)
 
-        // ⚠️ **載せた直後にレートを取り直させる**（実測 2026-08-06）。
-        // 繋いだ時点で出力バスの形式が決まるので、その値でバッファを揃える。
-        // **デバイスのレートを渡してはいけない** — `followOutputRate` の説明
+        withEngineGraphMutation { baseFormat in
+            if let oldUnit = oldInstrument?.avAudioUnit {
+                slot.refreshLevelTap(install: false)
+                if oldUnit.engine != nil {
+                    engine.disconnectNodeOutput(oldUnit)
+                    engine.detach(oldUnit)
+                }
+            }
+            slot.knobMappings = []
+            engine.attach(unit)
+            let connectFormat = alignedBusFormat(unit) ?? baseFormat
+            let lastSamplerFX = (unit.auAudioUnit is LadySampler) ? samplerEffects.last : nil
+            slot.setInstrumentNode(newNode, lastSamplerFX: lastSamplerFX)
+            rewireTrackChain(slot, format: connectFormat)
+        }
+
+        if !engine.isRunning {
+            slot.refreshLevelTap(install: shouldInstallMeterTaps)
+        }
+
         (unit.auAudioUnit as? any EngineRateFollowing)?.refreshEngineRate()
         logFormatViews(unit, at: "ロード直後")
+        wireBuiltInCallbacks(on: unit)
+        newNode.refreshStateCache()
+    }
 
-        // ⚠️ **サンプラーは自分から節目を知らせる**（実測 2026-08-06）。
-        //
-        // 重い保存（`fullState` の取り直し）が走るのは「プラグイン画面を閉じた」
-        // 「終了時」「draft 操作」だけ。**focus pane は常設なので閉じる節目が
-        // 来ない**ため、音を割り当てても記録されずに消えていた。
-        // 普通のプラグインは画面を閉じる操作があるが、これは無い
+    private func wireBuiltInCallbacks(on unit: AVAudioUnit) {
         if let synth = unit.auAudioUnit as? BuiltinSynthAU {
             synth.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
@@ -1214,8 +1557,6 @@ final class InstrumentRack: ObservableObject {
             sampler.onSamplesChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
             }
-            // **AU の中からは自分の後段に手が届かない** — 状態はサンプラーが持ち、
-            // bypass の反映はホストがやる
             sampler.onEffectsChanged = { [weak self, weak sampler] in
                 Task { @MainActor in
                     guard let self, let sampler else { return }
@@ -1225,40 +1566,400 @@ final class InstrumentRack: ObservableObject {
             applySamplerEffects(sampler)
             startSamplerEventDrain(sampler)
         }
-
-        // ロード直後は音の節目 — fullState キャッシュをここで初期化する
-        // （復元/draft 適用の場合は直後の applySnapshot/applyDraft が上書き）
-        slot.refreshStateCache()
     }
 
-    /// 席を空にする（差し替えの前半と共用。mako 要望 2026-09-23
-    /// 「右クリックで空にできるように」）。空の席では何もしない。
-    ///
-    /// 順序が重要: tap の除去（slot.detach 内）→ engine.detach。逆にすると
-    /// 「NULL != engine」の NSException でクラッシュする
-    /// （engine から外れたノードには removeTap できない）
+    /// Track 前段へ MIDI FX（`aumi`）を挿入する（`at: nil` は末尾追加、0 は先頭＝最前段への挿入）
+    @discardableResult
+    func insertMIDIFX(
+        _ component: InstrumentComponent,
+        into slot: InstrumentSlot,
+        at index: Int? = nil,
+        id: UUID = UUID()
+    ) async throws -> PluginNode {
+        let node = try await PluginNode.instantiate(
+            description: component.description,
+            name: component.name,
+            expectedKind: .midiFX,
+            id: id,
+            hostTempo: hostTempo)
+        var list = slot.midiFXNodes
+        let pos = min(max(index ?? list.count, 0), list.count)
+        list.insert(node, at: pos)
+        slot.setMIDIFXNodes(list)
+        slot.focusedNodeID = node.id
+        return node
+    }
+
+    func moveMIDIFX(in slot: InstrumentSlot, from source: Int, to destination: Int) {
+        var list = slot.midiFXNodes
+        guard list.indices.contains(source), source != destination else { return }
+        let item = list.remove(at: source)
+        let target = min(max(destination, 0), list.count)
+        list.insert(item, at: target)
+        slot.setMIDIFXNodes(list)
+    }
+
+    /// Track 後段へ Audio FX（`aufx` / `aumf`）を挿入する（`at: nil` は末尾追加、任意位置への前後挿入対応）
+    @discardableResult
+    func insertAudioFX(
+        _ component: InstrumentComponent,
+        into slot: InstrumentSlot,
+        at index: Int? = nil,
+        id: UUID = UUID()
+    ) async throws -> PluginNode {
+        let node = try await PluginNode.instantiate(
+            description: component.description,
+            name: component.name,
+            expectedKind: .audioFX,
+            id: id,
+            hostTempo: hostTempo)
+        var list = slot.audioFXNodes
+        let pos = min(max(index ?? list.count, 0), list.count)
+        list.insert(node, at: pos)
+        withEngineGraphMutation { baseFormat in
+            slot.setAudioFXNodes(list)
+            let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+            rewireTrackChain(slot, format: fmt)
+        }
+        slot.focusedNodeID = node.id
+        node.refreshStateCache()
+        return node
+    }
+
+    func moveAudioFX(in slot: InstrumentSlot, from source: Int, to destination: Int) {
+        var list = slot.audioFXNodes
+        guard list.indices.contains(source), source != destination else { return }
+        let item = list.remove(at: source)
+        let target = min(max(destination, 0), list.count)
+        list.insert(item, at: target)
+        withEngineGraphMutation { baseFormat in
+            slot.setAudioFXNodes(list)
+            let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+            rewireTrackChain(slot, format: fmt)
+        }
+    }
+
+    /// Bus ストリップへ Audio FX を挿入する
+    @discardableResult
+    func insertAudioFX(
+        _ component: InstrumentComponent,
+        into bus: BusStrip,
+        at index: Int? = nil,
+        id: UUID = UUID()
+    ) async throws -> PluginNode {
+        let node = try await PluginNode.instantiate(
+            description: component.description,
+            name: component.name,
+            expectedKind: .audioFX,
+            id: id,
+            hostTempo: hostTempo)
+        var list = bus.audioFXNodes
+        let pos = min(max(index ?? list.count, 0), list.count)
+        list.insert(node, at: pos)
+        withEngineGraphMutation { baseFormat in
+            bus.setAudioFXNodes(list)
+            rewireBusChain(bus, format: baseFormat)
+        }
+        bus.focusedNodeID = node.id
+        node.refreshStateCache()
+        return node
+    }
+
+    func moveAudioFX(in bus: BusStrip, from source: Int, to destination: Int) {
+        var list = bus.audioFXNodes
+        guard list.indices.contains(source), source != destination else { return }
+        let item = list.remove(at: source)
+        let target = min(max(destination, 0), list.count)
+        list.insert(item, at: target)
+        withEngineGraphMutation { baseFormat in
+            bus.setAudioFXNodes(list)
+            rewireBusChain(bus, format: baseFormat)
+        }
+    }
+
+    /// Master ストリップへ Audio FX を挿入する
+    @discardableResult
+    func insertMasterAudioFX(
+        _ component: InstrumentComponent,
+        at index: Int? = nil,
+        id: UUID = UUID()
+    ) async throws -> PluginNode {
+        let node = try await PluginNode.instantiate(
+            description: component.description,
+            name: component.name,
+            expectedKind: .audioFX,
+            id: id,
+            hostTempo: hostTempo)
+        masterFXExplicitlyConfigured = true
+        var list = masterStrip.audioFXNodes
+        let pos = min(max(index ?? list.count, 0), list.count)
+        list.insert(node, at: pos)
+        withEngineGraphMutation { baseFormat in
+            masterStrip.setAudioFXNodes(list)
+            connectMixerChain(format: baseFormat)
+        }
+        masterStrip.focusedNodeID = node.id
+        node.refreshStateCache()
+        return node
+    }
+
+    func moveMasterAudioFX(from source: Int, to destination: Int) {
+        var list = masterStrip.audioFXNodes
+        guard list.indices.contains(source), source != destination else { return }
+        masterFXExplicitlyConfigured = true
+        let item = list.remove(at: source)
+        let target = min(max(destination, 0), list.count)
+        list.insert(item, at: target)
+        withEngineGraphMutation { baseFormat in
+            masterStrip.setAudioFXNodes(list)
+            connectMixerChain(format: baseFormat)
+        }
+    }
+
+    func clearMasterAudioFX() {
+        masterFXExplicitlyConfigured = true
+        let oldNodes = masterStrip.audioFXNodes
+        withEngineGraphMutation { baseFormat in
+            masterStrip.setAudioFXNodes([])
+            connectMixerChain(format: baseFormat)
+            for old in oldNodes {
+                if let u = old.avAudioUnit, u.engine != nil {
+                    engine.detach(u)
+                }
+            }
+        }
+    }
+
+    // MARK: - Bypass（無瞬断）と個別ノード削除
+
+    func setPluginBypassed(_ nodeID: UUID, _ bypassed: Bool, in slot: InstrumentSlot) {
+        guard let node = slot.allNodes.first(where: { $0.id == nodeID }) else { return }
+        if node.kind == .midiFX && bypassed != node.bypassed {
+            for bytes in MIDIBytes.allNotesOff() {
+                slot.deliverMIDIDirectlyToAudioNodes(bytes)
+            }
+        }
+        node.setBypassed(bypassed)
+    }
+
+    func setPluginBypassed(_ nodeID: UUID, _ bypassed: Bool, in bus: BusStrip) {
+        bus.audioFXNodes.first(where: { $0.id == nodeID })?.setBypassed(bypassed)
+    }
+
+    func setMasterPluginBypassed(_ nodeID: UUID, _ bypassed: Bool) {
+        masterStrip.audioFXNodes.first(where: { $0.id == nodeID })?.setBypassed(bypassed)
+    }
+
+    func removePluginNode(_ nodeID: UUID, from slot: InstrumentSlot) {
+        if let mIdx = slot.midiFXNodes.firstIndex(where: { $0.id == nodeID }) {
+            var list = slot.midiFXNodes
+            let removed = list.remove(at: mIdx)
+            for bytes in MIDIBytes.allNotesOff() {
+                slot.deliverMIDIDirectlyToAudioNodes(bytes)
+            }
+            slot.setMIDIFXNodes(list)
+            removed.tearDownMIDIRenderResourcesIfNeeded()
+            return
+        }
+        if slot.instrumentNode?.id == nodeID {
+            let oldInst = slot.instrumentNode
+            slot.allNotesOff()
+            withEngineGraphMutation { baseFormat in
+                slot.setInstrumentNode(nil, lastSamplerFX: nil)
+                rewireTrackChain(slot, format: baseFormat)
+                if let u = oldInst?.avAudioUnit, u.engine != nil {
+                    engine.detach(u)
+                }
+            }
+            return
+        }
+        if let aIdx = slot.audioFXNodes.firstIndex(where: { $0.id == nodeID }) {
+            var list = slot.audioFXNodes
+            let removed = list.remove(at: aIdx)
+            withEngineGraphMutation { baseFormat in
+                slot.setAudioFXNodes(list)
+                let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+                rewireTrackChain(slot, format: fmt)
+                if let u = removed.avAudioUnit, u.engine != nil {
+                    engine.detach(u)
+                }
+            }
+        }
+    }
+
+    func removePluginNode(_ nodeID: UUID, from bus: BusStrip) {
+        guard let idx = bus.audioFXNodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        var list = bus.audioFXNodes
+        let removed = list.remove(at: idx)
+        withEngineGraphMutation { baseFormat in
+            bus.setAudioFXNodes(list)
+            rewireBusChain(bus, format: baseFormat)
+            if let u = removed.avAudioUnit, u.engine != nil {
+                engine.detach(u)
+            }
+        }
+    }
+
+    func removeMasterPluginNode(_ nodeID: UUID) {
+        guard let idx = masterStrip.audioFXNodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        masterFXExplicitlyConfigured = true
+        var list = masterStrip.audioFXNodes
+        let removed = list.remove(at: idx)
+        withEngineGraphMutation { baseFormat in
+            masterStrip.setAudioFXNodes(list)
+            connectMixerChain(format: baseFormat)
+            if let u = removed.avAudioUnit, u.engine != nil {
+                engine.detach(u)
+            }
+        }
+    }
+
+    // MARK: - Output 先切替と Post-Fader Aux Send（DAG 循環防止付き）
+
+    func setTrackOutput(_ slot: InstrumentSlot, to target: AudioOutputTarget) {
+        let normalized: AudioOutputTarget
+        if case .bus(let b) = target, !(0..<buses.count).contains(b) {
+            normalized = .master
+        } else {
+            normalized = target
+        }
+        guard slot.outputTarget != normalized else { return }
+        slot.outputTarget = normalized
+        if slot.instrumentNode != nil {
+            withEngineGraphMutation { baseFormat in
+                let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+                rewireTrackChain(slot, format: fmt)
+            }
+        }
+        refreshSolos()
+    }
+
+    /// Send 量 0 で休眠中の Bus 間 `sendMixer` があれば切断し、AVAudioEngine 内部グラフの偽閉路を防ぐ
+    private func pruneDormantBusSendMixers(format: AVAudioFormat?) {
+        for candidate in buses {
+            let hasDormant = candidate.sendMixers.keys.contains { (candidate.sends[$0] ?? 0) <= 0 }
+            if hasDormant {
+                rewireBusChain(candidate, format: format)
+            }
+        }
+    }
+
+    @discardableResult
+    func setBusOutput(_ busIndex: Int, to target: AudioOutputTarget) -> Bool {
+        guard buses.indices.contains(busIndex) else { return false }
+        if case .bus(let targetBus) = target {
+            let currentOutputs = buses.enumerated().map { idx, bus in
+                idx == busIndex ? AudioOutputTarget.master : bus.outputTarget
+            }
+            let currentSends = buses.map(\.sends)
+            guard BusRoutingGraph.canRoute(
+                fromBus: busIndex, toBus: targetBus,
+                outputs: currentOutputs, sends: currentSends)
+            else { return false }
+        }
+        let bus = buses[busIndex]
+        guard bus.outputTarget != target else { return true }
+        bus.setOutputTarget(target)
+        withEngineGraphMutation { baseFormat in
+            pruneDormantBusSendMixers(format: baseFormat)
+            rewireBusChain(bus, format: baseFormat)
+        }
+        refreshSolos()
+        return true
+    }
+
+    func setTrackSend(_ slot: InstrumentSlot, busIndex: Int, level: Float) {
+        guard (0..<buses.count).contains(busIndex) else { return }
+        let clamped = min(1, max(0, level))
+        let hadActiveMixer = slot.sendMixers[busIndex] != nil
+        if clamped <= 0 {
+            slot.sends.removeValue(forKey: busIndex)
+        } else {
+            slot.sends[busIndex] = clamped
+        }
+
+        if hadActiveMixer {
+            // 既に分岐ミキサーが接続済みなら outputVolume の変更のみで無瞬断反映
+            slot.sendMixers[busIndex]?.outputVolume = clamped
+            if clamped <= 0 && !engine.isRunning {
+                withEngineGraphMutation { baseFormat in
+                    let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+                    rewireTrackChain(slot, format: fmt)
+                }
+            }
+        } else if clamped > 0 && slot.instrumentNode != nil {
+            withEngineGraphMutation { baseFormat in
+                let fmt = slot.audioUnit.flatMap(alignedBusFormat) ?? baseFormat
+                rewireTrackChain(slot, format: fmt)
+            }
+        }
+        refreshSolos()
+    }
+
+    @discardableResult
+    func setBusSend(_ sourceBusIndex: Int, toBus targetBusIndex: Int, level: Float) -> Bool {
+        guard buses.indices.contains(sourceBusIndex),
+              buses.indices.contains(targetBusIndex)
+        else { return false }
+        let clamped = min(1, max(0, level))
+        if clamped > 0 {
+            let currentOutputs = buses.map(\.outputTarget)
+            var currentSends = buses.map(\.sends)
+            currentSends[sourceBusIndex].removeValue(forKey: targetBusIndex)
+            guard BusRoutingGraph.canRoute(
+                fromBus: sourceBusIndex, toBus: targetBusIndex,
+                outputs: currentOutputs, sends: currentSends)
+            else { return false }
+        }
+        let bus = buses[sourceBusIndex]
+        let hadActiveMixer = bus.sendMixers[targetBusIndex] != nil
+        bus.setSendLevel(clamped, forBus: targetBusIndex)
+        if !hadActiveMixer && clamped > 0 {
+            withEngineGraphMutation { baseFormat in
+                pruneDormantBusSendMixers(format: baseFormat)
+                rewireBusChain(bus, format: baseFormat)
+            }
+        }
+        refreshSolos()
+        return true
+    }
+
+    /// 席を空にする（現在のスタック一式を暗黙 draft として棚に入れてから外す）
     func unload(_ slot: InstrumentSlot) {
-        guard let old = slot.audioUnit else { return }
-        // 暗黙 draft 生成（design/06 §8 Drafts）: 外しても今の音色が
-        // 消えない — 現在の姿を棚へ入れてから外す
+        let oldNodes = slot.allNodes
+        guard !oldNodes.isEmpty else { return }
         slot.stashDraft()
         slot.allNotesOff()
-        slot.detach()
-        engine.detach(old)
+        let oldOutputMixer = slot.outputMixer
+        let oldSendMixers = Array(slot.sendMixers.values)
+
+        withEngineGraphMutation { _ in
+            slot.detachAll()
+            if oldOutputMixer.engine != nil {
+                engine.disconnectNodeInput(oldOutputMixer)
+                engine.disconnectNodeOutput(oldOutputMixer)
+                engine.detach(oldOutputMixer)
+            }
+            for sm in oldSendMixers where sm.engine != nil {
+                engine.disconnectNodeInput(sm)
+                engine.disconnectNodeOutput(sm)
+                engine.detach(sm)
+            }
+            slot.sendMixers.removeAll()
+            for node in oldNodes {
+                if let u = node.avAudioUnit, u.engine != nil {
+                    engine.disconnectNodeInput(u)
+                    engine.disconnectNodeOutput(u)
+                    engine.detach(u)
+                }
+            }
+        }
     }
 
-    /// 全ロード済みスロットの fullState キャッシュを更新する
-    /// （重い保存の直前にだけ呼ぶ — プラグイン画面を閉じた時 / 30 秒 / 終了時）
-    /// 全 AU に fullState を問い合わせて控えを取り直す。
-    ///
-    /// ⚠️ **ここが重い保存の main コストの主役**（実測 2026-08-03: 24 台で
-    /// 512-590ms。SQLite 書き込みの 250-350ms より大きい）。AU は main 前提の
-    /// 相手なので逃がせない — だから**呼ぶ場面を節目だけに絞っている**
-    /// （30 秒の定期保険は廃止。mako 裁定 2026-08-03）。
-    /// 高い楽器を名指しできるよう、50ms を超えた席だけログに出す
+    /// 全ロード済みプラグインの fullState キャッシュを更新する（重い保存の直前に呼ぶ）
     func refreshAllStateCaches() {
         func refresh(_ slot: InstrumentSlot) {
-            guard slot.audioUnit != nil else { return }
+            guard !slot.allNodes.isEmpty else { return }
             let start = DispatchTime.now().uptimeNanoseconds
             slot.refreshStateCache()
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
@@ -1268,27 +1969,104 @@ final class InstrumentRack: ObservableObject {
                     slot.displayName ?? "?", ms)
             }
         }
-        for slot in slots {
-            refresh(slot)
-        }
+        for slot in slots { refresh(slot) }
         refresh(drumSlot)
+        for bus in buses { bus.refreshStateCaches() }
+        masterStrip.refreshStateCaches()
     }
 
-    // MARK: - Drafts の切替と昇格（design/06 §8。mako 発案「工房と舞台の分離」）
+    // MARK: - Drafts の切替と昇格（スタック一式の復元）
 
-    /// 棚の draft を着る。現在の姿は load 内の暗黙 stash で棚に入るので、
-    /// 「試しに変えて、やっぱり戻る」が無損失に往復できる
-    /// **この席の既定へ戻す**（mako 要望 2026-08-06）。
-    ///
-    /// ⚠️ draft と違って**消えない** — 何度でも戻れるのが「既定」の意味。
-    /// 楽器が違っていればロードし直してから着せる（席に別の楽器が載っていても戻せる）
+    private func tearDownSlotContentsWithoutStashing(_ slot: InstrumentSlot) {
+        let oldNodes = slot.allNodes
+        let oldOutputMixer = slot.outputMixer
+        let oldSendMixers = Array(slot.sendMixers.values)
+        guard !oldNodes.isEmpty || oldOutputMixer.engine != nil || !oldSendMixers.isEmpty else { return }
+        slot.allNotesOff()
+        withEngineGraphMutation { _ in
+            slot.detachAll()
+            if oldOutputMixer.engine != nil {
+                engine.disconnectNodeInput(oldOutputMixer)
+                engine.disconnectNodeOutput(oldOutputMixer)
+                engine.detach(oldOutputMixer)
+            }
+            for sm in oldSendMixers where sm.engine != nil {
+                engine.disconnectNodeInput(sm)
+                engine.disconnectNodeOutput(sm)
+                engine.detach(sm)
+            }
+            slot.sendMixers.removeAll()
+            for node in oldNodes {
+                if let u = node.avAudioUnit, u.engine != nil {
+                    engine.disconnectNodeInput(u)
+                    engine.disconnectNodeOutput(u)
+                    engine.detach(u)
+                }
+            }
+        }
+    }
+
+    private func restoreDraftStack(_ draft: Draft, into slot: InstrumentSlot, stashCurrent: Bool) async throws {
+        if stashCurrent && !slot.allNodes.isEmpty {
+            slot.stashDraft()
+        }
+        tearDownSlotContentsWithoutStashing(slot)
+
+        // 稼働中の他席と UUID が衝突しないよう、復元ごとに必要なら新規 UUID を採番する
+        let occupiedIDs = Set((slots + [drumSlot]).flatMap { $0.allNodes.map(\.id) })
+            .union(buses.flatMap { $0.audioFXNodes.map(\.id) })
+            .union(masterStrip.audioFXNodes.map(\.id))
+        func safeID(_ preferred: UUID?) -> UUID {
+            guard let preferred, !occupiedIDs.contains(preferred) else { return UUID() }
+            return preferred
+        }
+
+        // MIDI FX 復元
+        var newMIDIFX: [PluginNode] = []
+        for fxSnap in draft.midiFX ?? [] {
+            if let node = try? await PluginNode.instantiate(
+                description: fxSnap.description, name: fxSnap.name,
+                expectedKind: .midiFX, id: safeID(fxSnap.id), hostTempo: hostTempo) {
+                node.setBypassed(fxSnap.bypassed == true)
+                node.applyState(fxSnap.state)
+                newMIDIFX.append(node)
+            }
+        }
+        slot.setMIDIFXNodes(newMIDIFX)
+
+        // Audio FX 復元
+        var newAudioFX: [PluginNode] = []
+        for fxSnap in draft.audioFX ?? [] {
+            if let node = try? await PluginNode.instantiate(
+                description: fxSnap.description, name: fxSnap.name,
+                expectedKind: .audioFX, id: safeID(fxSnap.id), hostTempo: hostTempo) {
+                node.setBypassed(fxSnap.bypassed == true)
+                node.applyState(fxSnap.state)
+                newAudioFX.append(node)
+            }
+        }
+        slot.setAudioFXNodes(newAudioFX)
+
+        // 先頭音源復元
+        if draft.componentType != 0 {
+            try await load(
+                description: draft.description,
+                name: draft.name,
+                id: safeID(draft.instrumentNodeID),
+                stashingPrevious: false,
+                into: slot)
+        } else {
+            withEngineGraphMutation { baseFormat in
+                rewireTrackChain(slot, format: baseFormat)
+            }
+        }
+        slot.applyDraftScalars(draft)
+    }
+
     func loadDefault(on slot: InstrumentSlot) async {
         guard let snapshot = slot.defaultSnapshot else { return }
         do {
-            if slot.audioUnit == nil || slot.displayName != snapshot.name {
-                try await load(description: snapshot.description, name: snapshot.name, into: slot)
-            }
-            slot.applyDraft(snapshot)
+            try await restoreDraftStack(snapshot, into: slot, stashCurrent: false)
             NSLog("default: %@ を既定へ戻した", snapshot.name)
         } catch {
             NSLog("default: %@ の復元に失敗: %@", snapshot.name, String(describing: error))
@@ -1298,15 +2076,12 @@ final class InstrumentRack: ObservableObject {
     func activateDraft(withID id: UUID, on slot: InstrumentSlot) async {
         guard let draft = slot.removeDraft(id: id) else { return }
         do {
-            try await load(description: draft.description, name: draft.name, into: slot)
-            slot.applyDraft(draft)
+            try await restoreDraftStack(draft, into: slot, stashCurrent: true)
         } catch {
             NSLog("draft: %@ の切替に失敗: %@", draft.name, String(describing: error))
         }
     }
 
-    /// 昇格先の解決 — 純関数（テスト対象。状態を触らないので nonisolated）。
-    /// 現在位置から前方へ探して最初の空席（ラップあり）。満席なら nil
     nonisolated static func promotionTarget(from index: Int, occupied: [Bool]) -> Int? {
         let count = occupied.count
         for step in 1..<count {
@@ -1316,43 +2091,33 @@ final class InstrumentRack: ObservableObject {
         return nil
     }
 
-    /// Cmd+Return: アクティブ draft（live の姿そのもの）を空きトラックへ
-    /// **移動**し、選択もそこへ移る。工房には棚の最新 draft を着せ直す
-    /// （棚が空なら空席のまま）。
-    ///
-    /// AU は releaseContents/adoptContents で席ごと移すため**音は切れない**
-    /// （並び替えと同じ機構 — ルータの送り先は AU オブジェクト参照）。
-    /// 棚は工房に残る: 昇格は「1 着だけ舞台へ」、引っ越し（swap）とは逆の作法
     @discardableResult
     func promoteActiveDraft() async -> Int? {
         let source = selectedSlot
-        guard source.audioUnit != nil,
+        guard !source.allNodes.isEmpty,
               let target = Self.promotionTarget(
-                  from: selected, occupied: slots.map { $0.audioUnit != nil })
+                  from: selected, occupied: slots.map { !$0.allNodes.isEmpty })
         else { return nil }
 
+        let installTap = shouldInstallMeterTaps && engine.isRunning
         let contents = source.releaseContents()
-        slots[target].adoptContents(contents)
-        selected = target  // focus 移動（弾いている AU はそのまま）
+        slots[target].adoptContents(contents, installTap: installTap && contents.instrumentNode != nil)
+        selected = target
 
-        // 工房の着せ直し（ここは async — 昇格と focus は上で確定済み）
         if let next = source.popLatestDraft() {
             do {
-                try await load(description: next.description, name: next.name, into: source)
-                source.applyDraft(next)
+                try await restoreDraftStack(next, into: source, stashCurrent: false)
             } catch {
                 NSLog("draft: 工房の着せ直しに失敗 (%@): %@", next.name,
                       String(describing: error))
             }
         }
+        refreshSolos()
         return target
     }
 
-    // MARK: - 永続化（design/06 §2「再起動しても自分の楽器が並んでいる」）
+    // MARK: - 永続化（Snapshot / Restore）
 
-    /// 復元先の解決 — 純関数（テスト対象）。ドラムは「index = 保存時の
-    /// トラック総数」規約: 旧 rack.json（総数 8 の時代、trackCount 無し）でも
-    /// drum=8 が自然に一致し、総数が変わっても壊れない
     enum RestoreTarget: Equatable {
         case drum
         case track(Int)
@@ -1367,7 +2132,6 @@ final class InstrumentRack: ObservableObject {
         return .invalid
     }
 
-    /// ラック全体のスナップショットを取る
     func snapshot() -> RackSnapshot {
         var snaps = slots.compactMap { $0.snapshot() }
         if let drum = drumSlot.snapshot() {
@@ -1377,18 +2141,105 @@ final class InstrumentRack: ObservableObject {
             slots: snaps, selected: selected, outputDeviceUID: outputDeviceUID)
         snapshot.trackCount = Self.trackCount
         snapshot.masterGain = masterGain
-        // windowStart は表示窓時代の遺物 — 全面グリッド化（2026-08-01）で
-        // 導出値（bankStart）になったため、もう書かない（旧ファイルは読み飛ばす）
+        let busSnaps = buses.compactMap { $0.snapshot() }
+        snapshot.buses = busSnaps.isEmpty ? nil : busSnaps
+        if masterFXExplicitlyConfigured || masterStrip.audioFXNodes.count != 1
+            || masterStrip.audioFXNodes.first?.description.componentSubType != kAudioUnitSubType_PeakLimiter
+            || masterStrip.audioFXNodes.first?.bypassed == true
+        {
+            snapshot.masterFX = masterStrip.audioFXNodes.map { $0.snapshot() }
+        }
         return snapshot
     }
 
-    /// スナップショットからラックを復元する（起動時に一度）
-    ///
-    /// 1 スロットの失敗（AU がアンインストールされた等）は該当スロットを
-    /// 空のまま残して続行する — fail-open（design/06 §1「確実に動く」）。
-    func restore(from snapshot: RackSnapshot) async {
-        masterGain = min(1, max(0, snapshot.masterGain ?? 1))
-        let savedTrackCount = snapshot.trackCount ?? 8  // 旧ファイル = 総数 8 の時代
+    func restore(from snapshot: RackSnapshot, resetGlobals: Bool = true) async {
+        if resetGlobals {
+            masterGain = min(1, max(0, snapshot.masterGain ?? 1))
+
+            // Master スタックの復元（nil = 初期 PeakLimiter 1 台へ戻す）
+            let oldMasterNodes = masterStrip.audioFXNodes
+            let newMasterFX: [PluginNode]
+            if let masterSnaps = snapshot.masterFX {
+                masterFXExplicitlyConfigured = true
+                var loaded: [PluginNode] = []
+                for fxSnap in masterSnaps {
+                    if let node = try? await PluginNode.instantiate(
+                        description: fxSnap.description, name: fxSnap.name,
+                        expectedKind: .audioFX, id: fxSnap.id, hostTempo: hostTempo) {
+                        node.setBypassed(fxSnap.bypassed == true)
+                        node.applyState(fxSnap.state)
+                        loaded.append(node)
+                    }
+                }
+                newMasterFX = loaded
+            } else {
+                masterFXExplicitlyConfigured = false
+                newMasterFX = [PluginNode.makeDefaultMasterPeakLimiter(hostTempo: hostTempo)]
+            }
+            withEngineGraphMutation { baseFormat in
+                masterStrip.setAudioFXNodes(newMasterFX)
+                connectMixerChain(format: baseFormat)
+                for old in oldMasterNodes {
+                    if let u = old.avAudioUnit, u.engine != nil { engine.detach(u) }
+                }
+            }
+
+            // Bus 1〜8 の復元（snapshot.buses に無い Bus は既定状態へリセット）
+            let busSnapMap = Dictionary(
+                uniqueKeysWithValues: (snapshot.buses ?? [])
+                    .filter { buses.indices.contains($0.index) }
+                    .map { ($0.index, $0) })
+
+            for bus in buses {
+                let oldFX = bus.audioFXNodes
+                if let busSnap = busSnapMap[bus.index] {
+                    var newFX: [PluginNode] = []
+                    for fxSnap in busSnap.audioFX ?? [] {
+                        if let node = try? await PluginNode.instantiate(
+                            description: fxSnap.description, name: fxSnap.name,
+                            expectedKind: .audioFX, id: fxSnap.id, hostTempo: hostTempo) {
+                            node.setBypassed(fxSnap.bypassed == true)
+                            node.applyState(fxSnap.state)
+                            newFX.append(node)
+                        }
+                    }
+                    bus.resetToDefaults()
+                    bus.customName = busSnap.customName
+                    bus.rotoColor = busSnap.rotoColor
+                    bus.gain = busSnap.gain
+                    bus.pan = min(1, max(-1, busSnap.pan ?? 0))
+                    bus.mute = busSnap.mute ?? false
+                    bus.solo = busSnap.solo ?? false
+                    bus.knobMappings = busSnap.knobs ?? []
+                    withEngineGraphMutation { baseFormat in
+                        bus.setAudioFXNodes(newFX)
+                        rewireBusChain(bus, format: baseFormat)
+                        for old in oldFX {
+                            if let u = old.avAudioUnit, u.engine != nil { engine.detach(u) }
+                        }
+                    }
+                } else if !bus.isDefaultState || !oldFX.isEmpty || !bus.sendMixers.isEmpty {
+                    bus.resetToDefaults()
+                    withEngineGraphMutation { baseFormat in
+                        bus.setAudioFXNodes([])
+                        rewireBusChain(bus, format: baseFormat)
+                        for old in oldFX {
+                            if let u = old.avAudioUnit, u.engine != nil { engine.detach(u) }
+                        }
+                    }
+                }
+            }
+            for (_, busSnap) in busSnapMap.sorted(by: { $0.key < $1.key }) {
+                if let out = busSnap.outputTarget {
+                    _ = setBusOutput(busSnap.index, to: out)
+                }
+                for (targetBus, lvl) in (busSnap.sends ?? [:]).sorted(by: { $0.key < $1.key }) {
+                    _ = setBusSend(busSnap.index, toBus: targetBus, level: lvl)
+                }
+            }
+        }
+
+        let savedTrackCount = snapshot.trackCount ?? 8
         for snap in snapshot.slots {
             let slot: InstrumentSlot
             switch Self.restoreTarget(snapIndex: snap.index, savedTrackCount: savedTrackCount) {
@@ -1396,37 +2247,72 @@ final class InstrumentRack: ObservableObject {
             case .track(let index): slot = slots[index]
             case .invalid: continue
             }
-            // 空席 + 棚のみ（昇格直後の工房など）はロードせず棚だけ戻す
+
+            // 稼働中の旧ノード（音源・MIDI FX・Audio FX・分岐ミキサー）を先に完全撤去する
+            tearDownSlotContentsWithoutStashing(slot)
+
+            // 前段 MIDI FX と後段 Audio FX を復元
+            var restoredMIDIFX: [PluginNode] = []
+            for fxSnap in snap.midiFX ?? [] {
+                if let node = try? await PluginNode.instantiate(
+                    description: fxSnap.description, name: fxSnap.name,
+                    expectedKind: .midiFX, id: fxSnap.id, hostTempo: hostTempo) {
+                    node.setBypassed(fxSnap.bypassed == true)
+                    node.applyState(fxSnap.state)
+                    restoredMIDIFX.append(node)
+                }
+            }
+            slot.setMIDIFXNodes(restoredMIDIFX)
+
+            var restoredAudioFX: [PluginNode] = []
+            for fxSnap in snap.audioFX ?? [] {
+                if let node = try? await PluginNode.instantiate(
+                    description: fxSnap.description, name: fxSnap.name,
+                    expectedKind: .audioFX, id: fxSnap.id, hostTempo: hostTempo) {
+                    node.setBypassed(fxSnap.bypassed == true)
+                    node.applyState(fxSnap.state)
+                    restoredAudioFX.append(node)
+                }
+            }
+            slot.setAudioFXNodes(restoredAudioFX)
+
+            slot.outputTarget = snap.outputTarget ?? .master
+            slot.sends = (snap.sends ?? [:]).filter { $0.value > 0 }
+
             if snap.componentType == 0 {
                 slot.applySnapshot(snap)
                 continue
             }
             do {
-                try await load(description: snap.description, name: snap.name, into: slot)
+                try await load(
+                    description: snap.description,
+                    name: snap.name,
+                    id: snap.instrumentNodeID ?? UUID(),
+                    stashingPrevious: false,
+                    into: slot)
                 slot.applySnapshot(snap)
             } catch {
                 NSLog("restore: slot %d (%@) failed: %@", snap.index + 1, snap.name,
                       String(describing: error))
             }
         }
-        if (0..<Self.trackCount).contains(snapshot.selected) {
-            selected = snapshot.selected
-        }
-        // 記憶した出力デバイスを最後に適用する。start() の L6max pin →
-        // engine 稼働 → ここでランタイム切替、という順序なので
-        // 「load が start より後」問題は構造的に起きない。不在ならスキップ
-        if let uid = snapshot.outputDeviceUID {
-            _ = switchOutput(toUID: uid)
+
+        refreshSolos()
+        if resetGlobals {
+            if (0..<Self.trackCount).contains(snapshot.selected) {
+                selected = snapshot.selected
+            }
+            if let uid = snapshot.outputDeviceUID {
+                _ = switchOutput(toUID: uid)
+            }
         }
         NSLog("restore: %d slots restored", snapshot.slots.count)
     }
 
-    /// Keystage からのノート系イベントを選択中スロットへ
     func routeKeyboard(_ bytes: [UInt8]) {
         selectedSlot.sendMIDI(bytes)
     }
 
-    /// LPD8 からのノート系イベントをドラムスロットへ（持ち替えの影響を受けない）
     func routeDrums(_ bytes: [UInt8]) {
         drumSlot.sendMIDI(bytes)
     }

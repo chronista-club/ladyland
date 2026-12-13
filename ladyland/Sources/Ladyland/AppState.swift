@@ -312,8 +312,8 @@ final class AppState: ObservableObject {
     /// PluginEditorWindows（borrow/reclaim）— VC は 1 ユニット 1 回の制約
     @Published private(set) var focusPaneView: NSView?
 
-    /// focus pane が担当中のスロット index（選択変更時に前の借用を返す）
-    private var focusPaneIndex: Int?
+    /// focus pane が担当中のプラグイン個体 ID（切替時に前の借用を返す）
+    private var focusPaneNodeID: UUID?
 
     /// 選択スクラブ（VALUE エンコーダー連打）中に VC 取得を蹴りまくらない
     /// ためのデバウンス
@@ -349,9 +349,9 @@ final class AppState: ObservableObject {
         rack.onInstrumentStateChanged = { [weak self] in
             self?.saveRack(refresh: .all)
         }
-        // VC が届いたら focus pane が借りに行く（選択中スロットのみ）
-        editors.onViewReady = { [weak self] index in
-            guard let self, index == self.rack.selected else { return }
+        // VC が届いたら focus pane が借りに行く（現在フォーカス中のノードのみ）
+        editors.onNodeViewReady = { [weak self] nodeID in
+            guard let self, self.rack.selectedSlot.focusedNode?.id == nodeID else { return }
             self.refreshFocusPane(afterDebounce: false)
         }
         thumbnails.objectWillChange
@@ -1181,13 +1181,14 @@ final class AppState: ObservableObject {
     func load(_ component: InstrumentComponent, into slot: InstrumentSlot) {
         Task {
             do {
-                // 差し替え前に旧プラグインの画面を閉じる（死んだ view を残さない。
-                // 閉じ際の撮り納めは willClose 側が旧 desc で行う）。
-                // focus pane が借りていたら先に手放す（死んだ view を映さない）
-                if focusPaneIndex == slot.index {
-                    focusPaneView = nil
+                // 差し替え前に旧音源ノードの画面だけを閉じる（同トラック上の FX 窓は維持）
+                if let oldInstID = slot.instrumentNode?.id {
+                    if focusPaneNodeID == oldInstID {
+                        focusPaneView = nil
+                        focusPaneNodeID = nil
+                    }
+                    editors.close(for: oldInstID)
                 }
-                editors.close(for: slot.index)
                 try await rack.load(component, into: slot)
                 // プラグイン変更時は全パラメータを既定配置する（mako 裁定
                 // 2026-08-01 — マトリクスは配置図。draft は自分の配置を持って
@@ -1214,9 +1215,13 @@ final class AppState: ObservableObject {
                         [], parameters: parameters)
                 }
                 updateRouting()
-                // 新しい顔を自動で撮りに行く（design/06 §8 追補 — サムネ refresh。
-                // VC の所有は editors に一本化 — 二重要求で画面が開けなくなる）
-                editors.refreshThumbnail(for: slot)
+                if let newInst = slot.instrumentNode {
+                    slot.focusedNodeID = newInst.id
+                    editors.refreshThumbnail(for: newInst, slotIndex: slot.index)
+                }
+                if slot.index == rack.selected {
+                    refreshFocusPane(afterDebounce: false)
+                }
                 scheduleAutosave()  // [常時保存 4] 楽器のロード / 差し替え
             } catch {
                 let detail = "\(component.name) — \(error.localizedDescription)"
@@ -1229,12 +1234,15 @@ final class AppState: ObservableObject {
     /// 今の姿は draft として棚に残るので、タイルメニューから着せ直せる。
     /// 席の属性（色・名前・既定・席色）は席に残る
     func unload(_ slot: InstrumentSlot) {
-        guard slot.audioUnit != nil else { return }
+        guard !slot.allNodes.isEmpty else { return }
         // 差し替えと同じ作法: 死んだ view を残さない
-        if focusPaneIndex == slot.index {
-            focusPaneView = nil
+        for node in slot.allNodes {
+            if focusPaneNodeID == node.id {
+                focusPaneView = nil
+                focusPaneNodeID = nil
+            }
+            editors.close(for: node.id)
         }
-        editors.close(for: slot.index)
         rack.unload(slot)
         updateRouting()  // 割当が消える = 横取り集合も変わる
         scheduleAutosave()  // [常時保存 29] 席を空にする
@@ -1262,22 +1270,39 @@ final class AppState: ObservableObject {
     /// **この席の既定へ戻す**。draft と違って何度でも戻れる
     func loadDefault(on slot: InstrumentSlot) {
         Task { @MainActor in
+            for node in slot.allNodes {
+                if focusPaneNodeID == node.id {
+                    focusPaneView = nil
+                    focusPaneNodeID = nil
+                }
+                editors.close(for: node.id)
+            }
             await rack.loadDefault(on: slot)
             updateRouting()  // 割当が変わる = 横取り集合も変わる
+            editors.refreshThumbnail(for: slot)
+            if slot.index == rack.selected {
+                refreshFocusPane(afterDebounce: false)
+            }
             saveRack(refresh: .all)
         }
     }
 
     func activateDraft(_ draft: Draft, on slot: InstrumentSlot) {
         Task {
-            // 差し替えと同じ作法: 旧プラグインの画面を閉じてから
-            if focusPaneIndex == slot.index {
-                focusPaneView = nil
+            // 差し替えと同じ作法: 旧プラグイン群の画面を閉じてから
+            for node in slot.allNodes {
+                if focusPaneNodeID == node.id {
+                    focusPaneView = nil
+                    focusPaneNodeID = nil
+                }
+                editors.close(for: node.id)
             }
-            editors.close(for: slot.index)
             await rack.activateDraft(withID: draft.id, on: slot)
             updateRouting()
             editors.refreshThumbnail(for: slot)
+            if slot.index == rack.selected {
+                refreshFocusPane(afterDebounce: false)
+            }
             scheduleAutosave()  // [常時保存 16] draft 切替
         }
     }
@@ -1662,12 +1687,205 @@ final class AppState: ObservableObject {
     /// focus pane が同じスロットの view を借りていたら先に手放す
     /// （editors.open 内の reclaim がウィンドウへ戻す）
     func openEditor(for slot: InstrumentSlot) {
-        if focusPaneIndex == slot.index {
+        guard let node = slot.focusedNode else { return }
+        openEditor(for: node, slotIndex: slot.index)
+    }
+
+    func openEditor(for node: PluginNode, slotIndex: Int? = nil) {
+        if focusPaneNodeID == node.id {
             focusPaneView = nil
+            focusPaneNodeID = nil
         }
-        editors.open(for: slot)
-        // isOpenOnScreen の変化（focus pane のプレースホルダ文言）を描画に反映
+        editors.open(for: node, slotIndex: slotIndex)
         objectWillChange.send()
+    }
+
+    // MARK: - 直列プラグインスタック & Bus / Send 操作（design/17）
+
+    func selectFocusedPlugin(_ nodeID: UUID, on slot: InstrumentSlot) {
+        slot.focusedNodeID = nodeID
+        objectWillChange.send()
+        if slot.index == rack.selected {
+            refreshFocusPane(afterDebounce: false)
+        }
+    }
+
+    func insertMIDIFX(_ component: InstrumentComponent, into slot: InstrumentSlot, at index: Int? = nil) {
+        Task {
+            do {
+                let node = try await rack.insertMIDIFX(component, into: slot, at: index)
+                updateRouting()
+                editors.refreshThumbnail(for: node, slotIndex: slot.index)
+                if slot.index == rack.selected {
+                    refreshFocusPane(afterDebounce: false)
+                }
+                objectWillChange.send()
+                scheduleAutosave()
+            } catch {
+                let detail = "\(component.name) — \(error.localizedDescription)"
+                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+            }
+        }
+    }
+
+    func moveMIDIFX(in slot: InstrumentSlot, from source: Int, to destination: Int) {
+        rack.moveMIDIFX(in: slot, from: source, to: destination)
+        updateRouting()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func insertAudioFX(_ component: InstrumentComponent, into slot: InstrumentSlot, at index: Int? = nil) {
+        Task {
+            do {
+                let node = try await rack.insertAudioFX(component, into: slot, at: index)
+                updateRouting()
+                editors.refreshThumbnail(for: node, slotIndex: slot.index)
+                if slot.index == rack.selected {
+                    refreshFocusPane(afterDebounce: false)
+                }
+                objectWillChange.send()
+                scheduleAutosave()
+            } catch {
+                let detail = "\(component.name) — \(error.localizedDescription)"
+                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+            }
+        }
+    }
+
+    func moveAudioFX(in slot: InstrumentSlot, from source: Int, to destination: Int) {
+        rack.moveAudioFX(in: slot, from: source, to: destination)
+        updateRouting()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func insertBusAudioFX(_ component: InstrumentComponent, into bus: BusStrip, at index: Int? = nil) {
+        Task {
+            do {
+                let node = try await rack.insertAudioFX(component, into: bus, at: index)
+                editors.refreshThumbnail(for: node)
+                objectWillChange.send()
+                scheduleAutosave()
+            } catch {
+                let detail = "\(component.name) — \(error.localizedDescription)"
+                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+            }
+        }
+    }
+
+    func moveBusAudioFX(in bus: BusStrip, from source: Int, to destination: Int) {
+        rack.moveAudioFX(in: bus, from: source, to: destination)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func insertMasterAudioFX(_ component: InstrumentComponent, at index: Int? = nil) {
+        Task {
+            do {
+                let node = try await rack.insertMasterAudioFX(component, at: index)
+                editors.refreshThumbnail(for: node)
+                objectWillChange.send()
+                scheduleAutosave()
+            } catch {
+                let detail = "\(component.name) — \(error.localizedDescription)"
+                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+            }
+        }
+    }
+
+    func moveMasterAudioFX(from source: Int, to destination: Int) {
+        rack.moveMasterAudioFX(from: source, to: destination)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func togglePluginBypass(_ node: PluginNode, in slot: InstrumentSlot) {
+        rack.setPluginBypassed(node.id, !node.bypassed, in: slot)
+        updateRouting()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func togglePluginBypass(_ node: PluginNode, in bus: BusStrip) {
+        rack.setPluginBypassed(node.id, !node.bypassed, in: bus)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func toggleMasterPluginBypass(_ node: PluginNode) {
+        rack.setMasterPluginBypassed(node.id, !node.bypassed)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func removePlugin(_ node: PluginNode, from slot: InstrumentSlot) {
+        if focusPaneNodeID == node.id {
+            focusPaneView = nil
+            focusPaneNodeID = nil
+        }
+        editors.close(for: node.id)
+        rack.removePluginNode(node.id, from: slot)
+        updateRouting()
+        if slot.index == rack.selected {
+            refreshFocusPane(afterDebounce: false)
+        }
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func removePlugin(_ node: PluginNode, from bus: BusStrip) {
+        if focusPaneNodeID == node.id {
+            focusPaneView = nil
+            focusPaneNodeID = nil
+        }
+        editors.close(for: node.id)
+        rack.removePluginNode(node.id, from: bus)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func removeMasterPlugin(_ node: PluginNode) {
+        if focusPaneNodeID == node.id {
+            focusPaneView = nil
+            focusPaneNodeID = nil
+        }
+        editors.close(for: node.id)
+        rack.removeMasterPluginNode(node.id)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func setTrackOutput(_ slot: InstrumentSlot, to target: AudioOutputTarget) {
+        rack.setTrackOutput(slot, to: target)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    @discardableResult
+    func setBusOutput(_ busIndex: Int, to target: AudioOutputTarget) -> Bool {
+        let ok = rack.setBusOutput(busIndex, to: target)
+        if ok {
+            objectWillChange.send()
+            scheduleAutosave()
+        }
+        return ok
+    }
+
+    func setTrackSend(_ slot: InstrumentSlot, busIndex: Int, level: Float) {
+        rack.setTrackSend(slot, busIndex: busIndex, level: level)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    @discardableResult
+    func setBusSend(_ sourceBusIndex: Int, toBus targetBusIndex: Int, level: Float) -> Bool {
+        let ok = rack.setBusSend(sourceBusIndex, toBus: targetBusIndex, level: level)
+        if ok {
+            objectWillChange.send()
+            scheduleAutosave()
+        }
+        return ok
     }
 
     // MARK: - focus pane（画面中央の常設プラグイン view）
@@ -1689,16 +1907,17 @@ final class AppState: ObservableObject {
 
     private func applyFocusPane() {
         let slot = rack.selectedSlot
-        if let old = focusPaneIndex, old != slot.index {
+        let targetNode = slot.focusedNode
+        if let oldID = focusPaneNodeID, oldID != targetNode?.id {
             focusPaneView = nil
-            editors.reclaimFocusPaneView(old)
+            editors.reclaimFocusPaneView(oldID)
         }
-        focusPaneIndex = slot.index
-        guard slot.audioUnit != nil else {
+        focusPaneNodeID = targetNode?.id
+        guard let targetNode else {
             focusPaneView = nil
             return
         }
-        let view = editors.borrowFocusPaneView(for: slot)
+        let view = editors.borrowFocusPaneView(for: targetNode, slotIndex: slot.index)
         if view !== focusPaneView {
             focusPaneView = view
         }
@@ -1743,11 +1962,28 @@ final class AppState: ObservableObject {
         let partial = snapshot.partial(slotIndices: slotIndices, includeGlobals: includeGlobals)
         Task {
             // 差し替える席のプラグイン画面は先に閉じる（死んだ view を残さない）
+            let savedCount = partial.trackCount ?? 8
             for slot in partial.slots {
                 focusPaneView = nil
-                editors.close(for: slot.index)
+                focusPaneNodeID = nil
+                switch InstrumentRack.restoreTarget(snapIndex: slot.index, savedTrackCount: savedCount) {
+                case .track(let idx):
+                    editors.closeAll(for: rack.slots[idx])
+                case .drum:
+                    editors.closeAll(for: rack.drumSlot)
+                case .invalid:
+                    break
+                }
             }
-            await rack.restore(from: partial)
+            if includeGlobals {
+                focusPaneView = nil
+                focusPaneNodeID = nil
+                for bus in rack.buses {
+                    for node in bus.audioFXNodes { editors.close(for: node.id) }
+                }
+                for node in rack.masterStrip.audioFXNodes { editors.close(for: node.id) }
+            }
+            await rack.restore(from: partial, resetGlobals: includeGlobals)
             if includeGlobals {
                 ledBus.enabled = partial.ledFeedback ?? ledBus.enabled
                 ThemeStore.shared.restore(from: partial.theme)
@@ -1915,8 +2151,8 @@ final class AppState: ObservableObject {
         let synth1Slot =
             synthInput1Slot.flatMap { rack.slots.indices.contains($0) ? rack.slots[$0] : nil }
             ?? slot
-        router.setKeyboardTarget(synth1Slot.audioUnit as? AVAudioUnitMIDIInstrument, track: synth1Slot.index)
-        router.setDrumsTarget(rack.drumSlot.audioUnit as? AVAudioUnitMIDIInstrument)
+        router.setKeyboardTarget(delivery: synth1Slot.midiDeliveryTarget(), track: synth1Slot.index)
+        router.setDrumsTarget(delivery: rack.drumSlot.midiDeliveryTarget())
 
         // ROTO の面も塗り直す（選択・ロード・割当の変更はすべてここを通る）
         roto.refresh()
@@ -1929,7 +2165,7 @@ final class AppState: ObservableObject {
         let secondSlot =
             secondKeyboardSlot.flatMap { rack.slots.indices.contains($0) ? rack.slots[$0] : nil }
             ?? slot
-        router.setSecondKeyboardTarget(secondSlot.audioUnit as? AVAudioUnitMIDIInstrument, track: secondSlot.index)
+        router.setSecondKeyboardTarget(delivery: secondSlot.midiDeliveryTarget(), track: secondSlot.index)
         // ModWheel 席などの駆動先も**担当スロットの割当**を見る（選択と割れて
         // いても正しい席へ。`drumFaceKnobs` と同じ作法）
         secondFaceKnobs.focus(secondSlot)
@@ -1945,7 +2181,7 @@ final class AppState: ObservableObject {
         }
 
         let miniSlot = miniLabSlot.flatMap { rack.slots.indices.contains($0) ? rack.slots[$0] : nil } ?? slot
-        router.setSecondKeyboardTarget(miniSlot.audioUnit as? AVAudioUnitMIDIInstrument, input: .miniLab, track: miniSlot.index)
+        router.setSecondKeyboardTarget(delivery: miniSlot.midiDeliveryTarget(), input: .miniLab, track: miniSlot.index)
         miniLabFaceKnobs.focus(miniSlot)
         let miniCCs = Set(miniSlot.knobMappings.compactMap { UInt8(exactly: $0.knob) })
             .intersection(secondReachable)

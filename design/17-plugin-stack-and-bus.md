@@ -1,0 +1,107 @@
+# 17. 直列プラグインスタックと Bus / Master ルーティング
+
+> **Status**: Draft
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、`mem_1ChzJnkEHuTGzbit227pHK`（Step 1）、`mem_1ChzJp1bnZ3pUqavgcsAcR`（Step 2）
+> **対象**: `ladyland/Sources/Ladyland/Audio/PluginCatalog.swift`, `Audio/InstrumentRack.swift`, `Audio/RackStore.swift`, `Audio/RackDatabase.swift`, `Snapshot/LlDataSnapshot.swift`, `PluginEditorWindows.swift`, `FocusPane.swift`, `XTouch*`, `FaceKnobs.swift`, `TrackEditView.swift`
+
+各 Track（T1〜T64・Drum）に **MIDI FX → 音源 → Audio FX** のシリアル・プラグインスタックを導入し、常設 **Bus 1〜Bus 8** と **Master** にも同じ Audio FX 直列スタックと Output / Post-Fader Aux Send ルーティングを備える。
+
+## アーキテクチャ
+
+```mermaid
+flowchart LR
+    MIDI["MIDI In"] --> MFX["MIDI FX Stack (aumi 0..N)"]
+    MFX --> INST["Instrument (aumu 0..1)"]
+    INST --> AFX["Track Audio FX Stack (aufx/aumf 0..N)"]
+    AFX --> TSTRIP["Track Fader / Pan / M / S / Meter"]
+    TSTRIP -->|"Output (Master or Bus 1-8)"| BSUM["Bus 1..8 Input Sum"]
+    TSTRIP -->|"Aux Send (0..100%)"| BSUM
+    TSTRIP -->|"Output (既定)"| MSUM["Main Mixer"]
+    BSUM --> BFX["Bus Audio FX Stack (0..N)"]
+    BFX --> BSTRIP["Bus Fader / Pan / M / S / Meter"]
+    BSTRIP -->|"Output / Send (DAG 循環防止)"| BSUM
+    BSTRIP -->|"Output (既定)"| MSUM
+    MSUM --> MAFX["Master Audio FX Stack (初期: PeakLimiter)"]
+    MAFX --> MOUT["Master Out / FloorBurst Tap"]
+    MOUT --> DEV["Output Device"]
+```
+
+### 1. プラグイン種別とカタログ（`PluginCatalog`）
+
+| 種別 | Component Type | 役割 |
+|---|---|---|
+| `midiFX` | `kAudioUnitType_MIDIProcessor` (`aumi`) | Track 前段で MIDI イベントを直列変換 |
+| `instrument` | `kAudioUnitType_MusicDevice` (`aumu`) | Track 先頭音源（0..1 台） |
+| `audioFX` | `kAudioUnitType_Effect` (`aufx`) / `kAudioUnitType_MusicEffect` (`aumf`) | Track 後段・Bus 1〜8・Master の直列エフェクト |
+
+既存の `hostingDenyList`（Splice 等）と `AudioUnitLoading`（内蔵 AU の in-process 維持、MAS 環境での外部 AU out-of-process ロード）は全種別に共通適用する。
+
+### 2. シリアル信号フローと RT 境界
+
+- **MIDI FX チェーン（`aumi`）**:
+  - `AVAudioEngine` はノード間の MIDI 配線を自動結線しないため、ホスト側で `AUAudioUnit` の `scheduleMIDIEventBlock` → `internalRenderBlock` → `midiOutputEventBlock` を直列に橋渡しする。
+  - `midiOutputEventBlock` は必ず `allocateRenderResources()` より前に設定する。
+  - 個別 Bypass（`shouldBypassEffect == true`）時は入力 MIDI バイト列を変換せず次段へ素通しする。
+  - Track 切替や Bypass 切替の節目では下流へ All Notes Off（CC64=0 + CC123=0 × 16ch）を流し、ノート残りを防ぐ。
+- **Audio FX チェーンとチャンネル終端**:
+  - 各ストリップ（Track / Drum / Bus 1〜8 / Master）は終端に `AVAudioMixerNode` を持ち、**Post-FX の音量・Pan・Mute・Solo・レベルメーター Tap** を一箇所で担う。
+  - `LadySampler` の既存固定 4 段 FX（CC パッド 1–4 連動）は既存セッション互換のため音源直後に維持し、その外側に汎用 Audio FX スタックを直列接続する。
+  - 普段の ON/OFF は `auAudioUnit.shouldBypassEffect`（`AVAudioUnitEffect.bypass`）で無瞬断に切り替え、プラグインの前後挿入・削除・順序入替時のみグラフを再接続する。192kHz `BusFollowing` と停止窓つき fail-open はチェーン全段に通す。
+- **Bus 1〜8・Aux Send・DAG 循環防止**:
+  - Bus は `Bus 1`〜`Bus 8` の固定 8 本を常設する（X-Touch の 8ch バンク単位と 1:1 対応）。
+  - Track と Bus は `outputTarget`（`.master` [既定] または `.bus(0..<8)`）と Post-Fader `sends`（`[Int: Float]`、各 Bus への送出量 `0...1`）を持つ。
+  - Bus → 別 Bus の Output / Send 変更は純粋計算 `BusRoutingGraph.canRoute` で有向閉路を検査し、自己ループおよび多段サイクルを拒否する。
+  - Solo 解決（純粋計算 `SoloResolution`）は、Solo 中のストリップから Output または有効 Send（`> 0`）で到達する下流 Bus を開いたまま保ち、Solo 中の Track が Bus 経由でも無音にならないことを保証する。
+- **Master スタック**:
+  - `mainMixerNode` 後段を固定 `masterLimiter` 1 台から汎用 Audio FX スタックへ一般化し、未設定の初期状態では Apple `PeakLimiter` 1 台を積む。
+  - `FloorBurstLink.Tap` は Master スタック終端の常設出力ミキサーに張ることで、Master FX の挿抜・全削除に左右されず継続送出する。
+
+### 3. 画面管理と操作面（Step 1 → Step 2）
+
+- **View Custody（`PluginEditorWindows` / `FocusPane`）**:
+  - AU の `requestViewController` は 1 インスタンスにつき 1 度しか取得できない制約（design/06 §8）を守るため、管理キーを `slotIndex: Int` からプラグイン個体 **`nodeID: UUID`** に一般化する。
+  - スロット入替（`swapSlots`）やスタック内の順序入替でも `nodeID` は不変なので、開いている別ウィンドウや保持中の VC を破棄せず維持できる。ノード削除・差し替え時のみ `close(for: nodeID)` で破棄する。
+  - Play 面では選択ストリップの直列チェーンバーから `FocusPane` に映すプラグインを即座に切り替え、別ウィンドウ同時表示とも共存させる。
+- **Mixer / X-Touch（Step 2）**:
+  - `Tracks (T1–T64) ⇄ Buses (B1–B8)` を画面トグルと X-Touch MCU ボタンの両方で 1 タップ切替し、右端 `Master` は常設固定とする。
+  - 各ストリップ上で Inserts（前後挿入・削除・順序入替・Bypass・エディタ表示）、Aux Sends、Output 先を編集する。
+- **ストリップ横断マクロノブ（Step 2）**:
+  - `FaceKnobMapping` に `nodeID: UUID?`（`nil` = 先頭音源で旧データ互換）を持たせ、1 Track / Bus の `INST` マトリクスにスタック内複数プラグインのパラメータを同居割り当てできるようにする。
+
+## データモデルと永続化
+
+`ladyland.sqlite`（spec 05）の「二層保存（軽い保存は AU に触らず `stateHash` を維持、重い保存は内容アドレス `blob` 追記 + 孤児 GC）」をスタック全体に拡張する。
+
+- **SQLite マイグレーション `v15-plugin-stack-and-bus`**:
+  - `pluginNode` 表: `(ownerKind, ownerID, chain, position)` を主キーとし、`nodeID`、AU 識別 3 要素、`name`、`bypassed`、`stateHash REFERENCES blob(hash)` を保持する。軽い保存では `nodeID` に紐づく既存 `stateHash` を引き継ぎ、スタック順序入替だけで `fullState` が消えないようにする。
+  - `bus` 表: `busIndex` (`0..<8`)、`customName`、`rotoColor`、`gain`、`pan`、`mute`、`solo`、`outputTarget`、`sends`、`knobs` を保持する。
+  - `slot` 表へ `instrumentNodeID`・`outputTarget`・`sends`・`defaultInstrumentNodeID`、`draft` 表へ `instrumentNodeID`、`rackState` 表へ `masterFXConfigured` を追加する。
+  - `deleteOrphanBlobs` の参照集合に `pluginNode.stateHash` を加える。
+- **後方互換（旧 SQLite / `rack.json` / `lldata` KDL）**:
+  - 追加列・追加ノードが不在の旧データは「MIDI FX 空・先頭音源 1 台・Audio FX 空・Output = Master・Sends 空・Bus 1〜8 初期値・Master = PeakLimiter 1 台」として無損失で復元する。
+  - `LlDataSnapshot`（KDL）は `slot` 内の `midiFX` / `audioFX` / `routing`、`draft` / `default` 内のスタック子ノード、およびトップレベルの `bus` / `master` ノードで同じ内容アドレス `blob` を参照し、席単位の部分ロードを維持する。
+
+## 検証の境界
+
+- **自動テストで保証する範囲**:
+  - カタログの種別列挙と deny list、MIDI FX 直列変換・Bypass、Audio FX 前後挿入・順序入替・削除・Bypass のオフラインレンダー信号検証。
+  - Output 切替（Master / Bus 1〜8）、Post-Fader Aux Send、DAG 循環防止、Bus 経由の Solo 解決、Master スタックのオフラインレンダー検証。
+  - SQLite（軽い保存での順序入替 `stateHash` 保持・重い保存・孤児 blob GC・旧スキーマ移行）、`RackStore` JSON、`LlDataSnapshot` KDL 往復と部分ロード。
+  - `PluginEditorWindows` の `UUID` 単位 VC 保持・`FocusPane` 貸出返却、X-Touch `Tracks ⇄ Buses` 切替と横断マクロノブ解決（Step 2）。
+- **実機確認待ちとする範囲**:
+  - `/Applications/Ladyland.app`（`--reinstall`）でのサードパーティ AU（Serum / KORG / Valhalla 等）の GUI 表示・192kHz 実オーディオ I/O（Zenith 2 / L6max）での聴感、X-Touch モーターフェーダー / LCD、ROTO / Keystage 実機ノブ操作。
+
+## やってはいけない
+
+- 軽い保存（音量変更・スタック順序入替・Bypass 切替）のたびに AU の `fullState` を問い合わせたり、既存の `stateHash` を `NULL` で潰すこと。また `pluginNode` の軽い保存引き継ぎで `nodeID` 単独キーにして `slot` / `draft` / `default` 間の `stateHash` を混ぜること（オーナー境界を含むキーで隔離し、Draft 控え時にも新規 `UUID` を採番する）。
+- `MIDIRouter`（実演奏の CoreMIDI / PC キーボード経路）から先頭音源 `AVAudioUnitMIDIInstrument` を直叩きして前段 `MIDI FX` や後段 `aumf` をバイパスすること（必ず `MIDIDeliveryTarget` を経由させる）。
+- `allocateRenderResources()` 後に `musicalContextBlock` / `transportStateBlock` / `midiOutputEventBlock` を差し替えたり、`allocateRenderResources()` より後で初めて `renderBlock` / `scheduleMIDIEventBlock` を取得すること。
+- RT `PreRender` Observer 内でブロッキングロック（`os_unfair_lock_lock`）を取ること（全段 `trylock` で非ブロッキング駆動する）。
+- Bus → Bus の Output または Aux Send で有向サイクルを許すこと。特に Send 量を `0` に下げて無瞬断維持している休眠 `sendMixer` を残したまま逆方向の Bus 接続を張り、`AVAudioEngine` 内部グラフで閉路例外を起こすこと（Bus 間トポロジ変更時に休眠 `sendMixer` を先に刈り取る）。
+- Track を Solo にしたとき、その Track の出力先・Send 先 Bus まで `soloSuppressed` で閉じて無音にしてしまうこと。
+- 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。
+
+## Status log
+
+- 2026-12-14: Conception 合意（2 Step で GO）に基づき Draft 作成。
+- 2026-12-14: Step 1 実装（`PluginCatalog` 3 種別列挙、`PluginNode` / `MIDIFXStageBox` / `MIDIDeliveryTarget` / `BusStrip` / `MasterStrip`、DAG 閉路検査・Solo 解決、SQLite `v15-plugin-stack-and-bus` & `LlDataSnapshot` KDL、`PluginEditorWindows` UUID 管理と `PluginChainBarView`）。
