@@ -50,10 +50,10 @@ enum Surface: Equatable {
     case lpd8(knobCCs: [Int])
 }
 
-struct KnobAssignPanel: View {
+struct KnobAssignPanel<Strip: KnobControllableStrip & ObservableObject>: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
-    @ObservedObject var slot: InstrumentSlot
+    @ObservedObject var slot: Strip
 
     var surface: Surface = .keystage
 
@@ -112,14 +112,14 @@ struct KnobAssignPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack(spacing: CreoUITokens.spacingS) {
-                Text(slot.displayName ?? language.text(
+                Text(slot.stripDisplayName ?? language.text(
                     "Empty Track — Load an instrument to list its parameters.",
                     "（空トラック — ロードすると全パラメータが並ぶ）",
                     "Leerer Track — Instrument laden, um seine Parameter anzuzeigen."
                 ))
                     .font(LadylandFont.body.bold())
                     .foregroundColor(
-                        slot.displayName == nil ? theme.textTertiary : theme.textPrimary)
+                        slot.stripDisplayName == nil ? theme.textTertiary : theme.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 0)
@@ -134,7 +134,7 @@ struct KnobAssignPanel: View {
                 // **この席の既定**（mako 要望 2026-08-06「set default / load default が欲しい」）。
                 // ライブ前に基準を覚えておき、演奏で崩したら 1 手で戻す。
                 // draft と違って**何度でも戻れる**のが要点
-                if slot.audioUnit != nil, onSetDefault != nil {
+                if !slot.stackPluginNodes.isEmpty, onSetDefault != nil {
                     Button(language.text("Set", "保存", "Speichern")) { onSetDefault?() }
                         .buttonStyle(.borderless)
                         .font(LadylandFont.caption)
@@ -235,7 +235,13 @@ struct KnobAssignPanel: View {
 
     private var sections: [AssignList.Section] {
         AssignList.sections(
-            mappings: slot.knobMappings, parameters: parameters, surface: surface, pedal: pedal, language: language)
+            mappings: slot.knobMappings,
+            parameters: parameters,
+            surface: surface,
+            pedal: pedal,
+            language: language,
+            defaultNodeID: slot.defaultMacroNodeID
+        )
     }
 
     // groupNames は ParameterInfo.groupNames へ共有化（INST マトリクスと共用）
@@ -363,7 +369,7 @@ struct KnobAssignPanel: View {
             Spacer(minLength: 4)
 
             // 現在値（構造ではなく刻々変わる値なので、ここで slot から読む）
-            if let address = row.address, let text = valueText(address) {
+            if let address = row.address, let text = valueText(address: address, nodeID: row.nodeID) {
                 Text(text)
                     .font(LadylandFont.captionNumber)
                     .foregroundColor(theme.textSecondary)
@@ -416,11 +422,11 @@ struct KnobAssignPanel: View {
         if let cc = row.cc {
             ForEach(groupedParameters, id: \.title) { group in
                 if group.title.isEmpty {
-                    ForEach(group.items, id: \.address) { parameterButton($0, to: cc) }
+                    ForEach(group.items, id: \.uniqueID) { parameterButton($0, to: cc) }
                 } else {
                     // 長い一覧は**グループで階層に抜く** — Lisbon は 67 個ある
                     Menu(group.title) {
-                        ForEach(group.items, id: \.address) { parameterButton($0, to: cc) }
+                        ForEach(group.items, id: \.uniqueID) { parameterButton($0, to: cc) }
                     }
                 }
             }
@@ -430,7 +436,10 @@ struct KnobAssignPanel: View {
                 Button(language.text("Clear Assignment", "この席を空ける", "Zuweisung löschen")) { clear(row) }
             }
         } else if let address = row.address,
-            let info = parameters.first(where: { $0.address == address })
+            let info = parameters.first(where: {
+                $0.address == address
+                    && ($0.nodeID ?? slot.defaultMacroNodeID) == (row.nodeID ?? slot.defaultMacroNodeID)
+            })
         {
             ForEach(assignableSections, id: \.id) { section in
                 Menu(section.title) {
@@ -449,7 +458,14 @@ struct KnobAssignPanel: View {
     /// 置くと、メニュー項目（`NSMenuItem`）へ落ちる過程で描かれず、
     /// **サブメニューが空のまま開かなくなる**（実測 2026-08-05）
     private func parameterButton(_ info: ParameterInfo, to cc: Int) -> some View {
-        let current = slot.knobMappings.first { $0.address == info.address }
+        let current = slot.knobMappings.first {
+            FaceKnobAssignment.matchesParameter(
+                $0,
+                address: info.address,
+                nodeID: info.nodeID,
+                defaultNodeID: slot.defaultMacroNodeID
+            )
+        }
         let mark = current?.knob == cc ? "✓ " : ""
         let elsewhere = current.map { $0.knob != cc ? " · \(label(for: $0.knob))" : "" } ?? ""
         return Button(mark + info.name + elsewhere) { assign(info, to: cc) }
@@ -482,13 +498,25 @@ struct KnobAssignPanel: View {
         // **既存の両方向競合は取り除かれる** = 別の席にあったものは移動になる
         // （mako 裁定 2026-08-05「移動（元の席が空く）」）
         slot.knobMappings = FaceKnobAssignment.assigning(
-            slot.knobMappings, knob: cc, address: info.address, name: info.name)
+            slot.knobMappings,
+            knob: cc,
+            address: info.address,
+            name: info.name,
+            nodeID: info.nodeID,
+            pluginName: info.pluginName,
+            defaultNodeID: slot.defaultMacroNodeID
+        )
         onChanged()
     }
 
     private func clear(_ row: AssignList.Row) {
         guard let address = row.address else { return }
-        slot.knobMappings = FaceKnobAssignment.removing(slot.knobMappings, address: address)
+        slot.knobMappings = FaceKnobAssignment.removing(
+            slot.knobMappings,
+            address: address,
+            nodeID: row.nodeID,
+            defaultNodeID: slot.defaultMacroNodeID
+        )
         onChanged()
     }
 
@@ -663,8 +691,9 @@ struct KnobAssignPanel: View {
     /// プラグイン本体に問い合わせに行き、KORG のプラグイン内で落ちた
     /// （実機クラッシュ 2026-08-02。一覧は数十行を毎描画なぞるので踏みやすい）。
     /// 値と単位から自前で組む
-    private func valueText(_ address: UInt64) -> String? {
-        guard let param = slot.parameter(at: address) else { return nil }
+    private func valueText(address: UInt64, nodeID: UUID?) -> String? {
+        let probe = FaceKnobMapping(knob: 0, address: address, name: "", nodeID: nodeID)
+        guard let param = slot.parameter(for: probe) else { return nil }
         return ParameterFormat.text(value: param.value, unit: param.unit)
     }
 

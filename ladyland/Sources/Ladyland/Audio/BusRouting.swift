@@ -28,6 +28,19 @@ enum AudioOutputTarget: Codable, Equatable, Hashable {
     }
 }
 
+/// Mixer / X-Touch の左右 8ch レイヤー（1-tap 切替）
+enum MixerLayerMode: String, Codable, Equatable, CaseIterable {
+    case tracks
+    case buses
+}
+
+/// Inspector・FocusPane・マクロノブ（ROTO / Keystage INST）が現在フォーカスしている編集対象ストリップ。
+/// 鍵盤演奏先（`InstrumentRack.selected` = Track 0..<64）とは独立しており、Bus 編集中も鍵盤は選択 Track を鳴らし続ける。
+enum MixStripTarget: Equatable, Hashable {
+    case track(Int)
+    case bus(Int)
+}
+
 /// Bus 間有向グラフの閉路検査（Output + Send > 0 の合算グラフ）
 enum BusRoutingGraph {
     /// `source` Bus から `target` Bus への接続（Output または有効 Send）を追加しても

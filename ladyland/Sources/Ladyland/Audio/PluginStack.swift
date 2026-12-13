@@ -464,6 +464,22 @@ final class BusStrip: ObservableObject, Identifiable {
     }
 }
 
+extension BusStrip: KnobControllableStrip {
+    var stripTarget: MixStripTarget { .bus(index) }
+    var rotoTrackKey: Int { 1000 + index }
+    var stripDisplayName: String? { busName }
+    var stackPluginNodes: [PluginNode] { audioFXNodes }
+    var defaultMacroNodeID: UUID? { audioFXNodes.first?.id }
+
+    func parameter(for mapping: FaceKnobMapping) -> AUParameter? {
+        if let targetID = mapping.nodeID {
+            guard let target = audioFXNodes.first(where: { $0.id == targetID }) else { return nil }
+            return target.auAudioUnit.parameterTree?.parameter(withAddress: mapping.address)
+        }
+        return audioFXNodes.first?.auAudioUnit.parameterTree?.parameter(withAddress: mapping.address)
+    }
+}
+
 /// Master ストリップ（mainMixer 後段の Audio FX スタック + 最終出口ミキサー）。
 @MainActor
 final class MasterStrip: ObservableObject {

@@ -24,10 +24,10 @@ import CreoUI
 import RotoKit
 import SwiftUI
 
-struct InstMatrix: View {
+struct InstMatrix<Strip: KnobControllableStrip & ObservableObject>: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
-    @ObservedObject var slot: InstrumentSlot
+    @ObservedObject var slot: Strip
     /// そのセルに実機で出ている色（AppState.cellColor — 解決順込み）
     let cellColor: (Int) -> UInt8
     /// 席の**明示色**（パラメータ色 > 席色。nil = 未設定 — チップは破線）。
@@ -206,7 +206,15 @@ struct InstMatrix: View {
                     lineWidth: isDropTarget ? 2 : 0.5)
         )
         .opacity(isDragSource ? 0.35 : 1)
-        .help(mapping.map { "\(seatName($0)) — CC\(cc)" } ?? language.text(
+        .help(mapping.map { m in
+            let pluginHint: String = {
+                guard slot.stackPluginNodes.count > 1 else { return "" }
+                let resolvedPlugin = m.pluginName
+                    ?? slot.stackPluginNodes.first(where: { $0.id == (m.nodeID ?? slot.defaultMacroNodeID) })?.name
+                return resolvedPlugin.map { " (\($0))" } ?? ""
+            }()
+            return "\(seatName(m))\(pluginHint) — CC\(cc)"
+        } ?? language.text(
             "Empty — CC\(cc) (click to assign)",
             "空き — CC\(cc)（クリックで割当）",
             "Leer — CC\(cc) (zum Zuweisen klicken)"
@@ -252,10 +260,10 @@ struct InstMatrix: View {
             Menu {
                 ForEach(ParameterInfo.grouped(parameters), id: \.title) { group in
                     if group.title.isEmpty {
-                        ForEach(group.items, id: \.address) { parameterButton($0, to: cc) }
+                        ForEach(group.items, id: \.uniqueID) { parameterButton($0, to: cc) }
                     } else {
                         Menu(group.title) {
-                            ForEach(group.items, id: \.address) { parameterButton($0, to: cc) }
+                            ForEach(group.items, id: \.uniqueID) { parameterButton($0, to: cc) }
                         }
                     }
                 }
@@ -280,14 +288,28 @@ struct InstMatrix: View {
 
     /// パラメータ 1 個の項目。**いまどこに載っているか**を添える（選ぶと移動）
     private func parameterButton(_ info: ParameterInfo, to cc: Int) -> some View {
-        let current = slot.knobMappings.first { $0.address == info.address }
+        let current = slot.knobMappings.first {
+            FaceKnobAssignment.matchesParameter(
+                $0,
+                address: info.address,
+                nodeID: info.nodeID,
+                defaultNodeID: slot.defaultMacroNodeID
+            )
+        }
         let mark = current?.knob == cc ? "✓ " : ""
         let elsewhere = current.map {
             $0.knob != cc ? " · P\($0.knob / KnobPages.perPage + 1)-\($0.knob % KnobPages.perPage + 1)" : ""
         } ?? ""
         return Button(mark + info.name + elsewhere) {
             slot.knobMappings = FaceKnobAssignment.assigning(
-                slot.knobMappings, knob: cc, address: info.address, name: info.name)
+                slot.knobMappings,
+                knob: cc,
+                address: info.address,
+                name: info.name,
+                nodeID: info.nodeID,
+                pluginName: info.pluginName,
+                defaultNodeID: slot.defaultMacroNodeID
+            )
             onChanged()
         }
     }

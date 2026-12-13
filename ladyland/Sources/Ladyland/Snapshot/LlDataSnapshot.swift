@@ -126,15 +126,20 @@ struct LlDataSnapshot {
 
         func emitKnobs(_ list: [FaceKnobMapping]?) -> [KDLNode] {
             (list ?? []).map { knob in
-                KDLNode(
-                    name: "knob",
-                    props: [
-                        "cc": .int(knob.knob),
-                        "address": .int(Int(knob.address)),
-                        "name": .string(knob.name),
-                        "alias": knob.alias.map(KDLValue.string) ?? .string(""),
-                        "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
-                    ])
+                var props: [String: KDLValue] = [
+                    "cc": .int(knob.knob),
+                    "address": .int(Int(knob.address)),
+                    "name": .string(knob.name),
+                    "alias": knob.alias.map(KDLValue.string) ?? .string(""),
+                    "color": knob.color.map { .int(Int($0)) } ?? .int(-1),
+                ]
+                if let nodeID = knob.nodeID {
+                    props["nodeID"] = .string(nodeID.uuidString)
+                }
+                if let pluginName = knob.pluginName, !pluginName.isEmpty {
+                    props["plugin"] = .string(pluginName)
+                }
+                return KDLNode(name: "knob", props: props)
             }
         }
 
@@ -446,7 +451,9 @@ struct LlDataSnapshot {
             return FaceKnobMapping(
                 knob: cc, address: UInt64(address), name: child["name"]?.stringValue ?? "",
                 alias: child["alias"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
-                color: child["color"]?.intValue.flatMap { $0 >= 0 ? UInt8(exactly: $0) : nil })
+                color: child["color"]?.intValue.flatMap { $0 >= 0 ? UInt8(exactly: $0) : nil },
+                nodeID: child["nodeID"]?.stringValue.flatMap(UUID.init(uuidString:)),
+                pluginName: child["plugin"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 })
         }
         return mappings.isEmpty ? nil : mappings
     }

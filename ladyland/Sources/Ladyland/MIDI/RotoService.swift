@@ -209,7 +209,7 @@ final class RotoService {
                 // ⚠️ **`apply` が見ているのと同じ引き方**にする。ここがずれると
                 // 「割当ありと出ているのに動かない」を作る
                 isAssigned: { ctrl in
-                    self.rack?.selectedSlot.knobMappings.contains { $0.knob == ctrl } ?? false
+                    self.rack?.activeKnobStrip.knobMappings.contains { $0.knob == ctrl } ?? false
                 }))
     }
 
@@ -440,18 +440,18 @@ final class RotoService {
     /// 3 つの面すべてがこれを通るので、実機と画面で必ず同じ呼び名になる。
     /// 割当が無いセルは Ctrl 番号（P2-3 形式）— 空文字だと LCD が消えず、
     /// 前の表示が残ってしまう（実測）
-    private func knobLabel(_ ctrl: Int, in slot: InstrumentSlot) -> String {
-        let mapping = slot.knobMappings.first(where: { $0.knob == ctrl })
-        let live = mapping.flatMap { slot.parameter(at: $0.address)?.displayName }
+    private func knobLabel(_ ctrl: Int, in strip: any KnobControllableStrip) -> String {
+        let mapping = strip.knobMappings.first(where: { $0.knob == ctrl })
+        let live = mapping.flatMap { strip.parameter(for: $0)?.displayName }
         return KnobLabel.resolve(alias: mapping?.alias, live: live, remembered: mapping?.name)
             ?? FaceKnobAssignment.ctrlLabel(ctrl)
     }
 
     /// セルの現在値（0-1）。割当が無い / レンジが無いなら nil。
     /// learn の pos14 とモーター位置で共有する
-    private func normalizedValue(_ ctrl: Int, in slot: InstrumentSlot) -> Double? {
-        guard let mapping = slot.knobMappings.first(where: { $0.knob == ctrl }),
-            let param = slot.parameter(at: mapping.address)
+    private func normalizedValue(_ ctrl: Int, in strip: any KnobControllableStrip) -> Double? {
+        guard let mapping = strip.knobMappings.first(where: { $0.knob == ctrl }),
+            let param = strip.parameter(for: mapping)
         else { return nil }
         let minValue = Double(param.minValue)
         let range = Double(param.maxValue) - minValue
@@ -463,13 +463,13 @@ final class RotoService {
     /// ladyland の Ctrl 番号（割当一覧の P×-× と同じ）として扱う
     private func answerControlMapped(_ mapped: Roto.ControlMapped) {
         guard let rack else { return }
-        let slot = rack.selectedSlot
+        let strip = rack.activeKnobStrip
         // controlIndex は**ページ内の位置**なので、表示中のページと合わせて
         // 絶対セル番号にする（ページ 2 のノブ 1 = ctrl 8）
         let ctrl = mapped.isSwitch
             ? mapped.controlIndex
             : RotoPageLayout.pluginCell(page: pluginPage, knob: mapped.controlIndex)
-        let name = knobLabel(ctrl, in: slot)
+        let name = knobLabel(ctrl, in: strip)
 
         // このセルは「起きている」— 以後、割当や選択が変わったら 0B 0F で
         // 名前を追従させる（learn はもう送れないので、ここで控えるのが唯一の機会）
@@ -483,7 +483,7 @@ final class RotoService {
         // 毎回 0 へ巻き戻され、**ページ 2 から先へ進めなかった**。
         // ページの追跡は ← → の受信（0A 14/15）だけで行う
 
-        let value = normalizedValue(ctrl, in: slot) ?? 0
+        let value = normalizedValue(ctrl, in: strip) ?? 0
         send([
             Roto.learn(
                 paramIndex: mapped.paramIndex, name: name, value: value,
@@ -546,10 +546,10 @@ final class RotoService {
 
     private func syncMidiMotors() {
         guard connected, let destination, let rack else { return }
-        let slot = rack.selectedSlot
-        // 席レーン（ch1）= 選択スロットのパラメータ / ミキサーレーン（ch2）=
+        let strip = rack.activeKnobStrip
+        // 席レーン（ch1）= 選択ストリップのパラメータ / ミキサーレーン（ch2）=
         // スロット 1-32 の gain。ステータスバイトがレーンの名前空間
-        let seatSends = midiSync.pendingSends { self.normalizedValue($0, in: slot) }
+        let seatSends = midiSync.pendingSends { self.normalizedValue($0, in: strip) }
             .map { [0xB0, UInt8($0.cc), $0.byte] }
         let mixerSends = mixerSync.pendingSends { index in
             rack.slots.indices.contains(index) ? Double(rack.slots[index].gain) : nil
@@ -1220,15 +1220,18 @@ final class RotoService {
             logKnobMiss("rack が繋がっていない")
             return
         }
-        if onStoryKnob?(rack.selected, ctrl, Float(normalized)) == true { return }
-        guard let mapping = rack.selectedSlot.knobMappings.first(where: { $0.knob == ctrl })
-        else {
-            logKnobMiss(
-                "ctrl \(ctrl) に割当が無い（slot \(rack.selected + 1) "
-                    + "\(rack.selectedSlot.displayName ?? "empty")）")
+        let strip = rack.activeKnobStrip
+        if case .track(let trackIndex) = strip.stripTarget, trackIndex >= 0,
+           onStoryKnob?(trackIndex, ctrl, Float(normalized)) == true {
             return
         }
-        guard let param = rack.selectedSlot.parameter(at: mapping.address) else {
+        guard let mapping = strip.knobMappings.first(where: { $0.knob == ctrl })
+        else {
+            logKnobMiss(
+                "ctrl \(ctrl) に割当が無い（\(strip.stripDisplayName ?? "empty")）")
+            return
+        }
+        guard let param = strip.parameter(for: mapping) else {
             logKnobMiss("address \(mapping.address)（\(mapping.name)）が AU に無い")
             return
         }
@@ -1438,7 +1441,7 @@ final class RotoService {
     private func projectFaces() {
         guard !Self.quiet, Self.fullProjection else { return }
         guard connected, let rack else { return }
-        let slot = rack.selectedSlot
+        let strip = rack.activeKnobStrip
         var messages: [[UInt8]] = []
 
         // PLUGIN 面: **起きているセルの名前を追従させる**（mako 要望 2026-08-03
@@ -1497,7 +1500,7 @@ final class RotoService {
                 contentsOf: RotoProjection.trackMessages(
                     names: names, selected: selected, shadow: &shadow))
             send(messages)
-            observeParams(of: slot)
+            observeParams(of: strip)
             pushMotors(force: true)  // ch16 の物理 8 本へ（表示中のページ）
             return
         }
@@ -1542,10 +1545,10 @@ final class RotoService {
             let cells = (0..<RotoParam.smartCells).map { cell in
                 let ctrl = RotoPageLayout.smartCell(page: smartPage, deviceCell: cell)
                 let mapping = ctrl.flatMap { c in
-                    slot.knobMappings.first(where: { $0.knob == c })
+                    strip.knobMappings.first(where: { $0.knob == c })
                 }
                 let name = mapping.flatMap { m -> String? in
-                    let live = slot.parameter(at: m.address)?.displayName
+                    let live = strip.parameter(for: m)?.displayName
                     return KnobLabel.resolve(
                         alias: m.alias, live: live, remembered: m.name)
                 }
@@ -1575,7 +1578,7 @@ final class RotoService {
                 let face = RotoDisplay.smartCellFace(
                     name: name, pageTag: pageTag, emptyColor: colors.empty,
                     assignedColor: colors.lcdColor(
-                        track: slot.index, page: smartPage, cell: ctrl))
+                        track: strip.rotoTrackKey, page: smartPage, cell: ctrl))
                 return RotoProjection.SmartCell(
                     deviceCell: cell, isMapped: mapping != nil,
                     label: face.label, color: face.color)
@@ -1588,42 +1591,30 @@ final class RotoService {
                     cells: cells, fillsEmpty: Self.fillsEmptySmartCells,
                     shadow: &shadow))
 
-            // ✅ **MAIN LCD（左の大窓）の 2 行目に「今どこか」を出す**
-            // （実測開通 2026-08-06。8/4-05 の 2 度の失敗をここで回収した）。
-            //
-            // 1 行目は面の名前（`SMART`）でデバイスが握っているが、
-            // **2 行目はホストが書ける**。knob LCD は 12 文字が名前で埋まって
-            // ページ番号を添えられないことが多いので、**ページはここに出す**。
-            //
-            // 過去 2 回外した原因（`config.lua` L1508-1540, L2092-2101 で判明）:
-            //   ① `0A 16` に `<0> <0>` を 2 バイト余計に付けていた（正は名前 13 だけ）
-            //   ② 据える前に差分を送っていた（公式は `0C 0A` で名前と色を据えてから）
-            let mainText = RotoDisplay.mainLcdText(page: smartPage, track: slot.displayName)
-            // **地の色は席ごと**（mako 要望 2026-08-06「MAIN LCD の色ページカラー
-            // 同様に、プラグイン側に持たせて」）。決めていない席は設定の既定に落ちる
-            let mainColor = colors.mainLcdColor(track: slot.index)
+            let mainText = RotoDisplay.mainLcdText(page: smartPage, track: strip.stripDisplayName)
+            let mainColor = colors.mainLcdColor(track: strip.rotoTrackKey)
             messages.append(
                 contentsOf: RotoProjection.mainLcdMessages(
-                    track: slot.index, text: mainText, color: mainColor,
+                    track: max(0, min(15, strip.rotoTrackKey)), text: mainText, color: mainColor,
                     enabled: Self.projectsMainLcd, shadow: &shadow))
         }
         send(messages)
 
-        observeParams(of: slot)
+        observeParams(of: strip)
         pushMotors(force: true)
     }
 
-    /// 選択スロットの割当 8 本に値観測を張る（GUI / プラグイン画面 /
+    /// 選択ストリップの割当に値観測を張る（GUI / プラグイン画面 /
     /// Keystage からの変更もモーターに映すため）
-    private func observeParams(of slot: InstrumentSlot) {
+    private func observeParams(of strip: any KnobControllableStrip) {
         for (param, token) in observed {
             param.removeParameterObserver(token)
         }
         observed = []
         // 全割当を観測する（どのページが表示中かはデバイス任せなので、
         // どれが動いてもモーターへ返せるようにしておく）
-        for mapping in slot.knobMappings {
-            guard let param = slot.parameter(at: mapping.address) else { continue }
+        for mapping in strip.knobMappings {
+            guard let param = strip.parameter(for: mapping) else { continue }
             let token = param.token(byAddingParameterObserver: { [weak self] _, _ in
                 DispatchQueue.main.async {
                     self?.pushMotors()
@@ -1640,7 +1631,7 @@ final class RotoService {
             NSLog("roto: モーター送出を諦めた（connected=%@）", connected ? "yes" : "no")
             return
         }
-        let slot = rack.selectedSlot
+        let strip = rack.activeKnobStrip
         var pairs: [[UInt8]] = []
 
         /// 差分判定（14bit raw で比べる — 丸めた後で同じなら送らない。
@@ -1650,10 +1641,11 @@ final class RotoService {
         }
 
         func motorValue(_ ctrl: Int) -> Double? {
-            if let position = KnobPages.index(forCC: ctrl), storyKnobValues.indices.contains(position) {
+            if case .track(let trackIdx) = strip.stripTarget, trackIdx >= 0,
+               let position = KnobPages.index(forCC: ctrl), storyKnobValues.indices.contains(position) {
                 return storyKnobValues[position]
             }
-            return normalizedValue(ctrl, in: slot)
+            return normalizedValue(ctrl, in: strip)
         }
 
         if Self.dawType == 3 {

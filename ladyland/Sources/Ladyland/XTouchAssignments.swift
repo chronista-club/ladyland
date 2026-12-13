@@ -59,6 +59,15 @@ enum XTouchAssignments {
                 notes: 0x30...0x31, assigned: true
             ),
             .init(
+                id: "buses", control: "BUSES",
+                action: language.text(
+                    "Toggle the eight strips between Tracks (T1–T64) and Buses (B1–B8). Master stays pinned.",
+                    "左8列を Tracks (T1–T64) と Buses (B1–B8) で1タップ切替。Masterは常設固定",
+                    "Die acht Kanalzüge mit einem Tipp zwischen Tracks (T1–T64) und Buses (B1–B8) umschalten. Master bleibt fest."
+                ),
+                notes: 0x43...0x43, assigned: true
+            ),
+            .init(
                 id: "pan", control: language.text("Knob: Turn", "ノブ：回す", "Regler: Drehen"),
                 action: language.text(
                     "Adjust Pan for the assigned Track. The LED ring follows the value.",

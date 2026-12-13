@@ -338,9 +338,11 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         knobMappings = []
     }
 
-    /// アドレスで AU パラメータを引く（既定は先頭音源、無ければフォーカス中ノード）
+    /// アドレスで AU パラメータを引く。`nodeID` が明示指定されている場合は該当ノードのみから引き、
+    /// 削除済み `nodeID` が別プラグインの同アドレスへ誤フォールバックしないようにする。
     func parameter(at address: UInt64, nodeID: UUID? = nil) -> AUParameter? {
-        if let nodeID, let target = allNodes.first(where: { $0.id == nodeID }) {
+        if let nodeID {
+            guard let target = allNodes.first(where: { $0.id == nodeID }) else { return nil }
             return target.auAudioUnit.parameterTree?.parameter(withAddress: address)
         }
         let fallback = instrumentNode ?? focusedNode
@@ -546,13 +548,34 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         let desc = instrumentNode?.description ?? AudioComponentDescription(
             componentType: 0, componentSubType: 0, componentManufacturer: 0,
             componentFlags: 0, componentFlagsMask: 0)
-        // 稼働中ノードと Draft / Default で PluginNode.id が重複して VC 台帳や DB 参照が衝突しないよう新規採番する
-        let freshInstID: UUID? = instrumentNode != nil ? UUID() : nil
+        // 稼働中ノードと Draft / Default で PluginNode.id が重複して VC 台帳や DB 参照が衝突しないよう新規採番する。
+        // 同時に knobMappings 内の nodeID も同じ辞書で張り替え、スタック横断マクロ割当を保存先へ引き継ぐ。
+        var idMap: [UUID: UUID] = [:]
+        let freshInstID: UUID? = instrumentNode.map { inst in
+            let newID = UUID()
+            idMap[inst.id] = newID
+            return newID
+        }
         let freshMIDI: [PluginNodeSnapshot]? = midiFXNodes.isEmpty ? nil : midiFXNodes.map {
-            var s = $0.snapshot(); s.id = UUID(); return s
+            var s = $0.snapshot()
+            let newID = UUID()
+            idMap[$0.id] = newID
+            s.id = newID
+            return s
         }
         let freshAudio: [PluginNodeSnapshot]? = audioFXNodes.isEmpty ? nil : audioFXNodes.map {
-            var s = $0.snapshot(); s.id = UUID(); return s
+            var s = $0.snapshot()
+            let newID = UUID()
+            idMap[$0.id] = newID
+            s.id = newID
+            return s
+        }
+        let remappedKnobs: [FaceKnobMapping]? = knobMappings.isEmpty ? nil : knobMappings.map { mapping in
+            var copy = mapping
+            if let oldID = copy.nodeID, let newID = idMap[oldID] {
+                copy.nodeID = newID
+            }
+            return copy
         }
         return Draft(
             id: UUID(),
@@ -562,7 +585,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             name: instrumentNode?.name ?? audioFXNodes.first?.name ?? midiFXNodes.first?.name ?? "(stack)",
             gain: gain,
             state: instrumentNode?.cachedState,
-            knobs: knobMappings.isEmpty ? nil : knobMappings,
+            knobs: remappedKnobs,
             savedAt: Date(),
             instrumentNodeID: freshInstID,
             midiFX: freshMIDI,
@@ -607,6 +630,18 @@ final class InstrumentSlot: ObservableObject, Identifiable {
 
     fileprivate func exchangeDrafts(with other: InstrumentSlot) {
         swap(&drafts, &other.drafts)
+    }
+}
+
+extension InstrumentSlot: KnobControllableStrip {
+    var stripTarget: MixStripTarget { .track(index) }
+    var rotoTrackKey: Int { index }
+    var stripDisplayName: String? { trackName }
+    var stackPluginNodes: [PluginNode] { allNodes }
+    var defaultMacroNodeID: UUID? { instrumentNode?.id }
+
+    func parameter(for mapping: FaceKnobMapping) -> AUParameter? {
+        parameter(at: mapping.address, nodeID: mapping.nodeID)
     }
 }
 
@@ -674,6 +709,7 @@ final class InstrumentRack: ObservableObject {
     var onInstrumentStateChanged: (() -> Void)?
 
     @Published private(set) var selected = 0
+    @Published private(set) var activeStrip: MixStripTarget = .track(0)
     var bankStart: Int { (selected / Self.visibleCount) * Self.visibleCount }
     @Published private(set) var outputDeviceUID: String?
 
@@ -1458,9 +1494,16 @@ final class InstrumentRack: ObservableObject {
     }
 
     func select(_ index: Int) {
-        guard (0..<Self.trackCount).contains(index), index != selected else { return }
+        guard (0..<Self.trackCount).contains(index) else { return }
+        activeStrip = .track(index)
+        guard index != selected else { return }
         slots[selected].allNotesOff()
         selected = index
+    }
+
+    func selectBus(_ busIndex: Int) {
+        guard buses.indices.contains(busIndex) else { return }
+        activeStrip = .bus(busIndex)
     }
 
     func selectNext() { selectOffset(+1) }
@@ -1481,6 +1524,11 @@ final class InstrumentRack: ObservableObject {
         } else if selected == b {
             selected = a
         }
+        if activeStrip == .track(a) {
+            activeStrip = .track(b)
+        } else if activeStrip == .track(b) {
+            activeStrip = .track(a)
+        }
     }
 
     func setMusicalTempo(_ bpm: Double?) {
@@ -1488,6 +1536,16 @@ final class InstrumentRack: ObservableObject {
     }
 
     var selectedSlot: InstrumentSlot { slots[selected] }
+
+    /// 現在 Inspector / ROTO INST / Keystage 顔つまみがフォーカスしている編集対象ストリップ
+    var activeKnobStrip: any KnobControllableStrip {
+        switch activeStrip {
+        case .track(let index):
+            return slots.indices.contains(index) ? slots[index] : selectedSlot
+        case .bus(let busIndex):
+            return buses.indices.contains(busIndex) ? buses[busIndex] : selectedSlot
+        }
+    }
 
     // MARK: - 音源およびスタック（MIDI FX / Audio FX）のロード・挿入・並替・削除
 
@@ -1751,6 +1809,7 @@ final class InstrumentRack: ObservableObject {
     }
 
     func removePluginNode(_ nodeID: UUID, from slot: InstrumentSlot) {
+        slot.knobMappings.removeAll { $0.nodeID == nodeID }
         if let mIdx = slot.midiFXNodes.firstIndex(where: { $0.id == nodeID }) {
             var list = slot.midiFXNodes
             let removed = list.remove(at: mIdx)
@@ -1789,6 +1848,7 @@ final class InstrumentRack: ObservableObject {
 
     func removePluginNode(_ nodeID: UUID, from bus: BusStrip) {
         guard let idx = bus.audioFXNodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        bus.knobMappings.removeAll { $0.nodeID == nodeID }
         var list = bus.audioFXNodes
         let removed = list.remove(at: idx)
         withEngineGraphMutation { baseFormat in
@@ -1844,18 +1904,42 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
+    /// `sourceBusIndex` の主出力を `.bus(targetBusIndex)` へ変更しても DAG 閉路が生じないか判定する
+    func canRouteBusOutput(from sourceBusIndex: Int, to targetBusIndex: Int) -> Bool {
+        guard buses.indices.contains(sourceBusIndex),
+              buses.indices.contains(targetBusIndex)
+        else { return false }
+        let currentOutputs = buses.enumerated().map { idx, bus in
+            idx == sourceBusIndex ? AudioOutputTarget.master : bus.outputTarget
+        }
+        return BusRoutingGraph.canRoute(
+            fromBus: sourceBusIndex,
+            toBus: targetBusIndex,
+            outputs: currentOutputs,
+            sends: buses.map(\.sends)
+        )
+    }
+
+    /// `sourceBusIndex` から `targetBusIndex` へ有効 Send (> 0) を張っても DAG 閉路が生じないか判定する
+    func canRouteBusSend(from sourceBusIndex: Int, to targetBusIndex: Int) -> Bool {
+        guard buses.indices.contains(sourceBusIndex),
+              buses.indices.contains(targetBusIndex)
+        else { return false }
+        var currentSends = buses.map(\.sends)
+        currentSends[sourceBusIndex].removeValue(forKey: targetBusIndex)
+        return BusRoutingGraph.canRoute(
+            fromBus: sourceBusIndex,
+            toBus: targetBusIndex,
+            outputs: buses.map(\.outputTarget),
+            sends: currentSends
+        )
+    }
+
     @discardableResult
     func setBusOutput(_ busIndex: Int, to target: AudioOutputTarget) -> Bool {
         guard buses.indices.contains(busIndex) else { return false }
         if case .bus(let targetBus) = target {
-            let currentOutputs = buses.enumerated().map { idx, bus in
-                idx == busIndex ? AudioOutputTarget.master : bus.outputTarget
-            }
-            let currentSends = buses.map(\.sends)
-            guard BusRoutingGraph.canRoute(
-                fromBus: busIndex, toBus: targetBus,
-                outputs: currentOutputs, sends: currentSends)
-            else { return false }
+            guard canRouteBusOutput(from: busIndex, to: targetBus) else { return false }
         }
         let bus = buses[busIndex]
         guard bus.outputTarget != target else { return true }
@@ -1903,13 +1987,7 @@ final class InstrumentRack: ObservableObject {
         else { return false }
         let clamped = min(1, max(0, level))
         if clamped > 0 {
-            let currentOutputs = buses.map(\.outputTarget)
-            var currentSends = buses.map(\.sends)
-            currentSends[sourceBusIndex].removeValue(forKey: targetBusIndex)
-            guard BusRoutingGraph.canRoute(
-                fromBus: sourceBusIndex, toBus: targetBusIndex,
-                outputs: currentOutputs, sends: currentSends)
-            else { return false }
+            guard canRouteBusSend(from: sourceBusIndex, to: targetBusIndex) else { return false }
         }
         let bus = buses[sourceBusIndex]
         let hadActiveMixer = bus.sendMixers[targetBusIndex] != nil
@@ -2012,21 +2090,28 @@ final class InstrumentRack: ObservableObject {
         }
         tearDownSlotContentsWithoutStashing(slot)
 
-        // 稼働中の他席と UUID が衝突しないよう、復元ごとに必要なら新規 UUID を採番する
+        // 稼働中の他席と UUID が衝突しないよう、復元ごとに必要なら新規 UUID を採番し、knobs の nodeID も同期する
         let occupiedIDs = Set((slots + [drumSlot]).flatMap { $0.allNodes.map(\.id) })
             .union(buses.flatMap { $0.audioFXNodes.map(\.id) })
             .union(masterStrip.audioFXNodes.map(\.id))
+        var idMap: [UUID: UUID] = [:]
         func safeID(_ preferred: UUID?) -> UUID {
-            guard let preferred, !occupiedIDs.contains(preferred) else { return UUID() }
+            guard let preferred else { return UUID() }
+            if occupiedIDs.contains(preferred) {
+                let fresh = UUID()
+                idMap[preferred] = fresh
+                return fresh
+            }
             return preferred
         }
 
         // MIDI FX 復元
         var newMIDIFX: [PluginNode] = []
         for fxSnap in draft.midiFX ?? [] {
+            let resolvedID = safeID(fxSnap.id)
             if let node = try? await PluginNode.instantiate(
                 description: fxSnap.description, name: fxSnap.name,
-                expectedKind: .midiFX, id: safeID(fxSnap.id), hostTempo: hostTempo) {
+                expectedKind: .midiFX, id: resolvedID, hostTempo: hostTempo) {
                 node.setBypassed(fxSnap.bypassed == true)
                 node.applyState(fxSnap.state)
                 newMIDIFX.append(node)
@@ -2037,9 +2122,10 @@ final class InstrumentRack: ObservableObject {
         // Audio FX 復元
         var newAudioFX: [PluginNode] = []
         for fxSnap in draft.audioFX ?? [] {
+            let resolvedID = safeID(fxSnap.id)
             if let node = try? await PluginNode.instantiate(
                 description: fxSnap.description, name: fxSnap.name,
-                expectedKind: .audioFX, id: safeID(fxSnap.id), hostTempo: hostTempo) {
+                expectedKind: .audioFX, id: resolvedID, hostTempo: hostTempo) {
                 node.setBypassed(fxSnap.bypassed == true)
                 node.applyState(fxSnap.state)
                 newAudioFX.append(node)
@@ -2049,10 +2135,14 @@ final class InstrumentRack: ObservableObject {
 
         // 先頭音源復元
         if draft.componentType != 0 {
+            let instID = safeID(draft.instrumentNodeID)
+            if let oldInstID = draft.instrumentNodeID, oldInstID != instID {
+                idMap[oldInstID] = instID
+            }
             try await load(
                 description: draft.description,
                 name: draft.name,
-                id: safeID(draft.instrumentNodeID),
+                id: instID,
                 stashingPrevious: false,
                 into: slot)
         } else {
@@ -2060,7 +2150,17 @@ final class InstrumentRack: ObservableObject {
                 rewireTrackChain(slot, format: baseFormat)
             }
         }
-        slot.applyDraftScalars(draft)
+        var adjustedDraft = draft
+        if !idMap.isEmpty, let knobs = adjustedDraft.knobs {
+            adjustedDraft.knobs = knobs.map { mapping in
+                var copy = mapping
+                if let oldID = copy.nodeID, let newID = idMap[oldID] {
+                    copy.nodeID = newID
+                }
+                return copy
+            }
+        }
+        slot.applyDraftScalars(adjustedDraft)
     }
 
     func loadDefault(on slot: InstrumentSlot) async {
@@ -2103,6 +2203,7 @@ final class InstrumentRack: ObservableObject {
         let contents = source.releaseContents()
         slots[target].adoptContents(contents, installTap: installTap && contents.instrumentNode != nil)
         selected = target
+        activeStrip = .track(target)
 
         if let next = source.popLatestDraft() {
             do {
@@ -2302,6 +2403,7 @@ final class InstrumentRack: ObservableObject {
             if (0..<Self.trackCount).contains(snapshot.selected) {
                 selected = snapshot.selected
             }
+            activeStrip = .track(selected)
             if let uid = snapshot.outputDeviceUID {
                 _ = switchOutput(toUID: uid)
             }

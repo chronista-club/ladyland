@@ -5,6 +5,7 @@ enum XTouchMCU {
     enum Event: Equatable {
         case fader(Int, Float), pan(Int, Int), mute(Int), solo(Int), select(Int)
         case move(Int), touch(Int, Bool), centerPan(Int)
+        case toggleBuses
         case transport(TransportAction)
     }
     static func decode(_ status: UInt8, _ a: UInt8, _ b: UInt8) -> Event? {
@@ -30,6 +31,7 @@ enum XTouchMCU {
         case 0x2f: return .move(8)
         case 0x30: return .move(-1)
         case 0x31: return .move(1)
+        case 0x43: return .toggleBuses
         default: return nil
         }
     }

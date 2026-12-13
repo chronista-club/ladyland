@@ -44,8 +44,12 @@ final class AppState: ObservableObject {
     let thumbnails = PluginThumbnailStore()
     let midiUse = MIDIUseSession()
     lazy var rotoSetupSync = RotoSetupSync(session: midiUse)
-    lazy var xtouch = XTouchController(rack: rack, onSelect: { [weak self] in self?.select($0) },
-        onChange: { [weak self] in self?.scheduleAutosave() })
+    lazy var xtouch = XTouchController(
+        rack: rack,
+        onSelect: { [weak self] in self?.select($0) },
+        onSelectBus: { [weak self] in self?.selectBus($0) },
+        onChange: { [weak self] in self?.scheduleAutosave() }
+    )
     lazy var ledBus = LedBus(sender: LnxLedSender(session: midiUse))
     /// ROTO-CONTROL projector 常駐（push 型。docs/roto-control/protocol.md）
     let roto = RotoService()
@@ -173,13 +177,13 @@ final class AppState: ObservableObject {
         // 割当がある席は**パラメータ色**として書く（mako 要望 2026-08-15 —
         // 色は割当について回る。nil で未設定へ戻すと下位の 席色 > トラック
         // カラー > ページ色 に落ちる）。空きセルだけ従来の席色（trackCells）
-        let slot = rack.selectedSlot
-        if let index = slot.knobMappings.firstIndex(where: { $0.knob == cc }) {
-            slot.knobMappings[index].color = color
-            knobMappingsChanged()  // 常時保存（knobs は SlotSnapshot に乗る）
+        let strip = rack.activeKnobStrip
+        if let index = strip.knobMappings.firstIndex(where: { $0.knob == cc }) {
+            strip.knobMappings[index].color = color
+            knobMappingsChanged()  // 常時保存
         } else {
             // didSet で実機へ即時反映 + 保存
-            rotoColors.setCellColor(track: slot.index, cell: cc, to: color)
+            rotoColors.setCellColor(track: strip.rotoTrackKey, cell: cc, to: color)
         }
     }
 
@@ -187,7 +191,7 @@ final class AppState: ObservableObject {
     /// **セル指定 > 席のページ色 > 席ごとの既定** の順で決まる
     func cellColor(_ cc: Int) -> UInt8 {
         rotoColors.lcdColor(
-            track: rack.selectedSlot.index,
+            track: rack.activeKnobStrip.rotoTrackKey,
             page: FaceKnobAssignment.inferredPage(cc: cc) ?? 0,
             cell: cc)
     }
@@ -351,7 +355,7 @@ final class AppState: ObservableObject {
         }
         // VC が届いたら focus pane が借りに行く（現在フォーカス中のノードのみ）
         editors.onNodeViewReady = { [weak self] nodeID in
-            guard let self, self.rack.selectedSlot.focusedNode?.id == nodeID else { return }
+            guard let self, self.activeFocusedPluginNode()?.id == nodeID else { return }
             self.refreshFocusPane(afterDebounce: false)
         }
         thumbnails.objectWillChange
@@ -414,8 +418,9 @@ final class AppState: ObservableObject {
     /// ページ色** — パラメータ色は割当の属性なので配置換えについて回る
     /// （mako 要望 2026-08-15。nil なら下位に落ちる）
     func rotoSeatCellColors() -> [Int: UInt8] {
-        var colors = rotoColors.trackCells[rack.selected] ?? [:]
-        for mapping in rack.selectedSlot.knobMappings {
+        let strip = rack.activeKnobStrip
+        var colors = rotoColors.trackCells[strip.rotoTrackKey] ?? [:]
+        for mapping in strip.knobMappings {
             if let color = mapping.color { colors[mapping.knob] = color }
         }
         return colors
@@ -427,16 +432,16 @@ final class AppState: ObservableObject {
     func instSeatColor(_ cc: Int) -> UInt8 {
         RotoMidiSetupExport.seatColor(
             cc: cc, cellColors: rotoSeatCellColors(),
-            trackColor: rack.selectedSlot.rotoColor)
+            trackColor: rack.activeKnobStrip.rotoColor)
     }
 
-    /// INST 冊のライブラベル — 選択スロットの割当（CC → 表示名）。
+    /// INST 冊のライブラベル — 選択ストリップの割当（CC → 表示名）。
     /// 優先順は SMART 面と同じ: **別名 > AU の現在名 > 控えた名前**
     func rotoSeatLabels() -> [Int: String] {
-        let slot = rack.selectedSlot
+        let strip = rack.activeKnobStrip
         var labels: [Int: String] = [:]
-        for mapping in slot.knobMappings {
-            let live = slot.parameter(at: mapping.address)?.displayName
+        for mapping in strip.knobMappings {
+            let live = strip.parameter(for: mapping)?.displayName
             if let label = KnobLabel.resolve(
                 alias: mapping.alias, live: live, remembered: mapping.name) {
                 labels[mapping.knob] = label
@@ -446,9 +451,10 @@ final class AppState: ObservableObject {
     }
 
     private func rotoSetupPayloads() throws -> [RotoSetupPayload] {
-        try RotoMidiSetupExport.books(
+        let strip = rack.activeKnobStrip
+        return try RotoMidiSetupExport.books(
             slotNames: rotoMixerSlotNames(), slotColors: rotoMixerSlotColors(),
-            seatLabels: rotoSeatLabels(), seatColor: rack.selectedSlot.rotoColor,
+            seatLabels: rotoSeatLabels(), seatColor: strip.rotoColor,
             seatCellColors: rotoSeatCellColors(), assignedSeatsOnly: true,
             selectedTrack: rack.selected + 1, selectButtonColor: rotoColors.selectButton
         ).map(RotoMidiSetupExport.servicePayload)
@@ -1148,6 +1154,13 @@ final class AppState: ObservableObject {
         scheduleAutosave()  // [常時保存 1] 選択（クリック / 数字キー 1-8）
     }
 
+    func selectBus(_ busIndex: Int) {
+        studioSelection.cancel()
+        rack.selectBus(busIndex)
+        updateRouting()
+        objectWillChange.send()
+    }
+
     func selectNext() {
         studioSelection.cancel()
         rack.selectNext()
@@ -1189,30 +1202,44 @@ final class AppState: ObservableObject {
                     }
                     editors.close(for: oldInstID)
                 }
+                let preservedFXMappings: [FaceKnobMapping] = slot.knobMappings.filter { mapping in
+                    guard let nid = mapping.nodeID else { return false }
+                    return slot.midiFXNodes.contains(where: { $0.id == nid })
+                        || slot.audioFXNodes.contains(where: { $0.id == nid })
+                }
                 try await rack.load(component, into: slot)
                 // プラグイン変更時は全パラメータを既定配置する（mako 裁定
                 // 2026-08-01 — マトリクスは配置図。draft は自分の配置を持って
                 // 旅をするので、着替え・復元はそれぞれの保存済み配置が戻る）。
+                // 前後スタック FX に既に割り当てられている横断マクロノブは温存する。
                 // ドラムスロットは LPD8 の K1-K8（現在プログラムの CC）へ
                 let parameters = slot.parameterList.map { ($0.address, $0.displayName) }
-                // 配置の優先順: **自分の Page 既定 > spec/06 > AU の並び順**
-                // （mako 要望 2026-08-14「同楽器なら、すぐその設定で Paging
-                // 設定で始められる」— default があるプラグインはロードした
-                // 瞬間に自動適用。席色も一緒に戻る）
                 if slot === rack.drumSlot {
-                    slot.knobMappings = FaceKnobAssignment.fillingDefaults(
-                        onto: lpd8KnobCCs.map(Int.init), parameters: parameters)
+                    let freeLpd8 = lpd8KnobCCs.map(Int.init).filter { cc in
+                        !preservedFXMappings.contains(where: { $0.knob == cc })
+                    }
+                    slot.knobMappings = preservedFXMappings
+                        + FaceKnobAssignment.fillingDefaults(onto: freeLpd8, parameters: parameters)
                 } else if let entry = pluginPageDefaults.entry(for: component.name) {
-                    slot.knobMappings = entry.knobs
+                    let resolvedEntryKnobs = resolvePageDefaultKnobs(entry.knobs, on: slot)
+                    let usedByEntry = Set(resolvedEntryKnobs.map(\.knob))
+                    slot.knobMappings = resolvedEntryKnobs
+                        + preservedFXMappings.filter { !usedByEntry.contains($0.knob) }
                     rotoColors.trackCells[slot.index] =
                         entry.cellColors.isEmpty ? nil : entry.cellColors
                     NSLog("assign: %@ は自分の Page 既定を使う", component.name)
                 } else if let map = gadgetKnobMaps[component.name] {
-                    slot.knobMappings = FaceKnobAssignment.applying(map, to: parameters)
+                    let headKnobs = FaceKnobAssignment.applying(map, to: parameters)
+                    let usedByFX = Set(preservedFXMappings.map(\.knob))
+                    slot.knobMappings = preservedFXMappings
+                        + headKnobs.filter { !usedByFX.contains($0.knob) }
                     NSLog("assign: %@ は spec/06 の配置を使う", component.name)
                 } else {
                     slot.knobMappings = FaceKnobAssignment.fillingDefaults(
-                        [], parameters: parameters)
+                        preservedFXMappings,
+                        parameters: parameters,
+                        defaultNodeID: slot.defaultMacroNodeID
+                    )
                 }
                 updateRouting()
                 if let newInst = slot.instrumentNode {
@@ -1354,6 +1381,46 @@ final class AppState: ObservableObject {
         scheduleRotoLiveBurn()
     }
 
+    func toggleBusMute(_ bus: BusStrip) {
+        bus.mute.toggle()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func setBusGain(_ bus: BusStrip, to value: Float) {
+        bus.gain = min(1, max(0, value))
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func setBusColor(_ bus: BusStrip, to color: UInt8?) {
+        bus.rotoColor = color
+        objectWillChange.send()
+        scheduleAutosave()
+        scheduleRotoLiveBurn()
+    }
+
+    func setBusName(_ bus: BusStrip, to name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespaces)
+        bus.customName = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        objectWillChange.send()
+        scheduleAutosave()
+        scheduleRotoLiveBurn()
+    }
+
+    func clearMasterAudioFX() {
+        for node in rack.masterStrip.audioFXNodes {
+            if focusPaneNodeID == node.id {
+                focusPaneView = nil
+                focusPaneNodeID = nil
+            }
+            editors.close(for: node.id)
+        }
+        rack.clearMasterAudioFX()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
     /// 操作面の CC 1 つ — 机で載せた部品が意味を決める（`SurfaceMapping`）
     func handleSurface(cc: UInt8, value: UInt8) {
         // トランスポート列は机の部品ではない — 部品より先に見る（design/11）
@@ -1440,11 +1507,7 @@ final class AppState: ObservableObject {
         }
         storyController.setParameter = { [weak self] track, knob, value in
             guard let self, rack.slots.indices.contains(track) else { return }
-            if rack.selected == track {
-                faceKnobs.applyStoryValue(value, knob: knob)
-            } else {
-                FaceKnobController.applyStoryValue(value, knob: knob, in: rack.slots[track])
-            }
+            FaceKnobController.applyStoryValue(value, knob: knob, in: rack.slots[track])
         }
         storyController.updateAudio = { [weak self] clips, bpm in
             guard let self else { return }
@@ -1561,33 +1624,81 @@ final class AppState: ObservableObject {
     /// @Published なのはロードボタンの活性が保存直後に追従するため
     @Published private var pluginPageDefaults = PluginPageDefaults.load()
 
-    /// 選択スロットのプラグインに default があるか（Track 面のロードの活性）
+    /// 選択ストリップのプラグインに default があるか（Track / Bus 面のロードの活性）
     var selectedPluginHasPageDefault: Bool {
-        guard let plugin = rack.selectedSlot.displayName else { return false }
+        guard let plugin = activePageDefaultKey else { return false }
         return pluginPageDefaults.entry(for: plugin) != nil
     }
 
-    /// いまの Page 設計（割当 + 席色）を選択スロットのプラグイン既定として保存
+    private var activePageDefaultKey: String? {
+        switch rack.activeStrip {
+        case .track(let index):
+            guard rack.slots.indices.contains(index) else { return nil }
+            let slot = rack.slots[index]
+            return slot.displayName ?? slot.allNodes.first?.name
+        case .bus(let busIndex):
+            guard rack.buses.indices.contains(busIndex) else { return nil }
+            return rack.buses[busIndex].audioFXNodes.first?.name
+        }
+    }
+
+    private func normalizeKnobsForPageDefault(
+        _ knobs: [FaceKnobMapping],
+        on strip: any KnobControllableStrip
+    ) -> [FaceKnobMapping] {
+        let headID = strip.defaultMacroNodeID
+        return knobs.map { mapping in
+            var copy = mapping
+            let effectiveID = copy.nodeID ?? headID
+            if effectiveID == headID {
+                copy.nodeID = nil
+                copy.pluginName = nil
+            } else {
+                copy.pluginName = copy.pluginName
+                    ?? strip.stackPluginNodes.first(where: { $0.id == effectiveID })?.name
+                copy.nodeID = nil
+            }
+            return copy
+        }
+    }
+
+    private func resolvePageDefaultKnobs(
+        _ knobs: [FaceKnobMapping],
+        on strip: any KnobControllableStrip
+    ) -> [FaceKnobMapping] {
+        knobs.compactMap { mapping in
+            var copy = mapping
+            if let pName = copy.pluginName, !pName.isEmpty {
+                guard let matchedID = strip.stackPluginNodes.first(where: { $0.name == pName })?.id else {
+                    return nil
+                }
+                copy.nodeID = matchedID
+            } else {
+                copy.nodeID = nil
+            }
+            return copy
+        }
+    }
+
+    /// いまの Page 設計（割当 + 席色）を選択ストリップのプラグイン既定として保存
     func savePluginPageDefault() {
-        let slot = rack.selectedSlot
-        guard let plugin = slot.displayName else { return }
+        let strip = rack.activeKnobStrip
+        guard let plugin = activePageDefaultKey else { return }
         pluginPageDefaults.set(
             .init(
-                knobs: slot.knobMappings,
-                cellColors: rotoColors.trackCells[slot.index] ?? [:]),
+                knobs: normalizeKnobsForPageDefault(strip.knobMappings, on: strip),
+                cellColors: rotoColors.trackCells[strip.rotoTrackKey] ?? [:]),
             for: plugin)
         pluginPageDefaults.save()
     }
 
-    /// プラグイン既定を選択スロットへロード（**上書き**。ページ編集と同じく
-    /// 確認ダイアログなし — mako 裁定 2026-08-12 の流儀。事故ったら
-    /// もう一度 default を保存し直す側で回復する）
+    /// プラグイン既定を選択ストリップへロード（**上書き**）
     func loadPluginPageDefault() {
-        let slot = rack.selectedSlot
-        guard let plugin = slot.displayName,
+        let strip = rack.activeKnobStrip
+        guard let plugin = activePageDefaultKey,
             let entry = pluginPageDefaults.entry(for: plugin) else { return }
-        slot.knobMappings = entry.knobs
-        rotoColors.trackCells[slot.index] = entry.cellColors.isEmpty ? nil : entry.cellColors
+        strip.knobMappings = resolvePageDefaultKnobs(entry.knobs, on: strip)
+        rotoColors.trackCells[strip.rotoTrackKey] = entry.cellColors.isEmpty ? nil : entry.cellColors
         knobMappingsChanged()  // ルーティング + 常時保存
     }
 
@@ -1639,7 +1750,10 @@ final class AppState: ObservableObject {
             // spec の配置を適用し直したいときは `applySpecLayout` を使う —
             // ここは「足りないものを足す」だけに徹する
             let filled = FaceKnobAssignment.fillingDefaults(
-                slot.knobMappings, parameters: parameters)
+                slot.knobMappings,
+                parameters: parameters,
+                defaultNodeID: slot.defaultMacroNodeID
+            )
             guard filled.count > before else { continue }
             slot.knobMappings = filled
             filledSlots += 1
@@ -1764,7 +1878,11 @@ final class AppState: ObservableObject {
         Task {
             do {
                 let node = try await rack.insertAudioFX(component, into: bus, at: index)
+                updateRouting()
                 editors.refreshThumbnail(for: node)
+                if rack.activeStrip == .bus(bus.index) {
+                    refreshFocusPane(afterDebounce: false)
+                }
                 objectWillChange.send()
                 scheduleAutosave()
             } catch {
@@ -1776,6 +1894,7 @@ final class AppState: ObservableObject {
 
     func moveBusAudioFX(in bus: BusStrip, from source: Int, to destination: Int) {
         rack.moveAudioFX(in: bus, from: source, to: destination)
+        updateRouting()
         objectWillChange.send()
         scheduleAutosave()
     }
@@ -1841,6 +1960,10 @@ final class AppState: ObservableObject {
         }
         editors.close(for: node.id)
         rack.removePluginNode(node.id, from: bus)
+        updateRouting()
+        if rack.activeStrip == .bus(bus.index) {
+            refreshFocusPane(afterDebounce: false)
+        }
         objectWillChange.send()
         scheduleAutosave()
     }
@@ -1905,9 +2028,32 @@ final class AppState: ObservableObject {
         }
     }
 
+    func selectFocusedPlugin(_ nodeID: UUID, on bus: BusStrip) {
+        bus.focusedNodeID = nodeID
+        if rack.activeStrip != .bus(bus.index) {
+            rack.selectBus(bus.index)
+            updateRouting()
+        } else {
+            refreshFocusPane(afterDebounce: false)
+        }
+        objectWillChange.send()
+    }
+
+    private func activeFocusedPluginNode() -> PluginNode? {
+        switch rack.activeStrip {
+        case .track(let index):
+            return rack.slots.indices.contains(index) ? rack.slots[index].focusedNode : rack.selectedSlot.focusedNode
+        case .bus(let busIndex):
+            return rack.buses.indices.contains(busIndex) ? rack.buses[busIndex].focusedNode : nil
+        }
+    }
+
     private func applyFocusPane() {
-        let slot = rack.selectedSlot
-        let targetNode = slot.focusedNode
+        let targetNode = activeFocusedPluginNode()
+        let slotIndex: Int? = {
+            if case .track(let index) = rack.activeStrip { return index }
+            return nil
+        }()
         if let oldID = focusPaneNodeID, oldID != targetNode?.id {
             focusPaneView = nil
             editors.reclaimFocusPaneView(oldID)
@@ -1917,7 +2063,7 @@ final class AppState: ObservableObject {
             focusPaneView = nil
             return
         }
-        let view = editors.borrowFocusPaneView(for: targetNode, slotIndex: slot.index)
+        let view = editors.borrowFocusPaneView(for: targetNode, slotIndex: slotIndex)
         if view !== focusPaneView {
             focusPaneView = view
         }
@@ -2122,10 +2268,10 @@ final class AppState: ObservableObject {
     /// （書くたびに接続の往復が要るので、ページ・楽器・割当の変化だけで書く）
     private func refreshKeystageDisplay(force: Bool = false) {
         let page = activeKnobPage ?? rotoPage
-        let slot = rack.selectedSlot
+        let strip = rack.activeKnobStrip
         let faces = KnobPages.page(page).map { cc -> KeystageOled.KnobFace in
-            let mapping = slot.knobMappings.first { $0.knob == cc }
-            let param = mapping.flatMap { slot.parameter(at: $0.address) }
+            let mapping = strip.knobMappings.first { $0.knob == cc }
+            let param = mapping.flatMap { strip.parameter(for: $0) }
             let name =
                 KnobLabel.resolve(
                     alias: mapping?.alias, live: param?.displayName, remembered: mapping?.name)
@@ -2193,10 +2339,11 @@ final class AppState: ObservableObject {
             }
         }
 
-        // 顔つまみ: 割当のある CC だけを横取り対象にし、受け口を main へホップ。
+        // 顔つまみ: アクティブ編集ストリップ（Track または Bus）で割当のある CC だけを横取り対象にし、受け口を main へホップ。
         // focus はピックアップを仕切り直す（切替時のノブ段差吸収）
-        faceKnobs.focus(slot)
-        let ccs = Set(slot.knobMappings.compactMap { UInt8(exactly: $0.knob) })
+        let activeStrip = rack.activeKnobStrip
+        faceKnobs.focus(activeStrip)
+        let ccs = Set(activeStrip.knobMappings.compactMap { UInt8(exactly: $0.knob) })
         let controller = faceKnobs
         router.setKnobRouting(ccs: ccs) { [weak self] cc, value in
             DispatchQueue.main.async {

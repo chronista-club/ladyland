@@ -82,6 +82,9 @@ struct PluginPageDefaults: Codable, Equatable {
                     + " name=\(Self.quoted(knob.name))"
                 if let alias = knob.alias { line += " alias=\(Self.quoted(alias))" }
                 if let color = knob.color { line += " color=\(color)" }
+                if let pluginName = knob.pluginName, !pluginName.isEmpty {
+                    line += " plugin=\(Self.quoted(pluginName))"
+                }
                 lines.append(line)
             }
             for (cc, color) in entry.cellColors.sorted(by: { $0.key < $1.key }) {
@@ -138,7 +141,8 @@ struct PluginPageDefaults: Codable, Equatable {
                         knob: at, address: UInt64(address), name: name,
                         alias: quotedValue(of: "alias", in: line),
                         color: intValue(of: "color", in: line)
-                            .flatMap { UInt8(exactly: $0) }))
+                            .flatMap { UInt8(exactly: $0) },
+                        pluginName: quotedValue(of: "plugin", in: line)))
                 continue
             }
             if line.hasPrefix("cell "), plugin != nil,

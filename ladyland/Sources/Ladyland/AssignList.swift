@@ -63,27 +63,77 @@ enum ParameterFormat {
 
 /// 一覧に出すパラメータの素性（AUParameter から起こす値型 — ここが純関数の入口）
 struct ParameterInfo: Equatable {
+    struct Key: Hashable {
+        let nodeID: UUID?
+        let address: UInt64
+    }
+
     let address: UInt64
     let name: String
-    /// AUParameterTree 上の直近のグループ名（無ければ nil）
+    /// AUParameterTree 上の直近のグループ名（複数プラグイン積層時はプラグイン名プレフィクス付き）
     let group: String?
     /// 書き込める = 割り当てる意味がある。読み取り専用は一覧に出さない
     let writable: Bool
+    /// ストリップ内の対象プラグイン個体 ID（単体テスト等の未指定時は nil）
+    let nodeID: UUID?
+    /// 対象プラグイン名（複数プラグイン積層時の識別用）
+    let pluginName: String?
+
+    init(
+        address: UInt64,
+        name: String,
+        group: String? = nil,
+        writable: Bool = true,
+        nodeID: UUID? = nil,
+        pluginName: String? = nil
+    ) {
+        self.address = address
+        self.name = name
+        self.group = group
+        self.writable = writable
+        self.nodeID = nodeID
+        self.pluginName = pluginName
+    }
+
+    var uniqueID: String { "\(nodeID?.uuidString ?? "head"):\(address)" }
+
+    func key(defaultNodeID: UUID? = nil) -> Key {
+        Key(nodeID: nodeID ?? defaultNodeID, address: address)
+    }
 }
 
 extension ParameterInfo {
-    /// AU の全パラメータを（グループ文脈付きで）列挙する — 割当パネルと
-    /// INST マトリクスが同じ入口を使う（第 2 の定義を作らない）
+    /// ストリップ（Track / Drum / Bus）内の全プラグインのパラメータを直列順（グループ文脈付き）で列挙する —
+    /// 割当パネルと INST マトリクスが同じ入口を使う（第 2 の定義を作らない）
     @MainActor
-    static func list(of slot: InstrumentSlot) -> [ParameterInfo] {
-        let groups = groupNames(of: slot.audioUnit?.auAudioUnit.parameterTree)
-        return slot.parameterList.map { param in
-            ParameterInfo(
-                address: param.address,
-                name: param.displayName,
-                group: groups[param.address],
-                writable: param.flags.contains(.flag_IsWritable))
+    static func list(of strip: any KnobControllableStrip) -> [ParameterInfo] {
+        let nodes = strip.stackPluginNodes
+        let multiPlugin = nodes.count > 1
+        var result: [ParameterInfo] = []
+        for node in nodes {
+            let tree = node.auAudioUnit.parameterTree
+            let groups = groupNames(of: tree)
+            for param in tree?.allParameters ?? [] {
+                let rawGroup = groups[param.address]
+                let effectiveGroup: String?
+                if multiPlugin {
+                    effectiveGroup = rawGroup.map { "\(node.name) · \($0)" } ?? node.name
+                } else {
+                    effectiveGroup = rawGroup
+                }
+                result.append(
+                    ParameterInfo(
+                        address: param.address,
+                        name: param.displayName,
+                        group: effectiveGroup,
+                        writable: param.flags.contains(.flag_IsWritable),
+                        nodeID: node.id,
+                        pluginName: node.name
+                    )
+                )
+            }
         }
+        return result
     }
 
     /// AUParameterTree を辿って address → 直近のグループ名を作る。
@@ -137,6 +187,10 @@ enum AssignList {
         let position: Int?
         /// 割り当てられているパラメータ。nil = 空きセル
         let address: UInt64?
+        /// 対象プラグイン個体 ID（nil = 先頭音源または未割当）
+        let nodeID: UUID?
+        /// 対象プラグイン名ヒント
+        let pluginName: String?
         /// 表示に使う名前（別名があればそれ。KnobLabel.resolve の結果）
         let name: String?
         /// 手で付けた別名（nil = AU の実名をそのまま使っている）。
@@ -148,7 +202,31 @@ enum AssignList {
         /// 物理コントローラの目印（M / E / PB）
         let badge: String?
 
-        var id: String { cc.map { "cc\($0)" } ?? "free-\(address ?? 0)" }
+        init(
+            cc: Int?,
+            position: Int?,
+            address: UInt64?,
+            nodeID: UUID? = nil,
+            pluginName: String? = nil,
+            name: String?,
+            alias: String?,
+            group: String?,
+            reserved: Bool,
+            badge: String?
+        ) {
+            self.cc = cc
+            self.position = position
+            self.address = address
+            self.nodeID = nodeID
+            self.pluginName = pluginName
+            self.name = name
+            self.alias = alias
+            self.group = group
+            self.reserved = reserved
+            self.badge = badge
+        }
+
+        var id: String { cc.map { "cc\($0)" } ?? "free-\(nodeID?.uuidString ?? "head")-\(address ?? 0)" }
         var isEmptyCell: Bool { cc != nil && address == nil && !reserved }
     }
 
@@ -191,19 +269,35 @@ enum AssignList {
     /// - LPD8: K1-K8 の 1 セクション → 未割当
     static func sections(
         mappings: [FaceKnobMapping], parameters: [ParameterInfo], surface: Surface,
-        pedal: PedalMode = .keep, language: AppLanguage = .ja
+        pedal: PedalMode = .keep, language: AppLanguage = .ja,
+        defaultNodeID: UUID? = nil
     ) -> [Section] {
         let byCC = Dictionary(mappings.map { ($0.knob, $0) }, uniquingKeysWith: { first, _ in first })
-        let infoByAddress = Dictionary(
-            parameters.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        let infoByKey = Dictionary(
+            parameters.map { ($0.key(defaultNodeID: defaultNodeID), $0) },
+            uniquingKeysWith: { first, _ in first })
+        let fallbackInfoByAddress = Dictionary(
+            parameters.filter { $0.nodeID == nil }.map { ($0.address, $0) },
+            uniquingKeysWith: { first, _ in first })
+
+        func lookupInfo(for mapping: FaceKnobMapping) -> ParameterInfo? {
+            let key = ParameterInfo.Key(
+                nodeID: mapping.nodeID ?? defaultNodeID,
+                address: mapping.address)
+            if let matched = infoByKey[key] { return matched }
+            if mapping.nodeID == nil { return fallbackInfoByAddress[mapping.address] }
+            return nil
+        }
 
         func row(cc: Int, position: Int?) -> Row {
             let mapping = byCC[cc]
-            let info = mapping.flatMap { infoByAddress[$0.address] }
+            let info = mapping.flatMap(lookupInfo(for:))
             return Row(
                 cc: cc,
                 position: position,
                 address: mapping?.address,
+                nodeID: mapping?.nodeID ?? info?.nodeID,
+                pluginName: mapping?.pluginName ?? info?.pluginName,
                 // 別名 > AU の現在名 > 割当時に控えた名前
                 // （プラグインが差し替わっても手掛かりが残る）
                 name: KnobLabel.resolve(
@@ -212,34 +306,26 @@ enum AssignList {
                 group: info?.group,
                 reserved: surface == .keystage
                     && FaceKnobAssignment.reservedCCs(pedal: pedal).contains(cc),
-                // ⚠️ **「⚠︎ MIDI 予約」バッジは 2026-08-08 に消した。**
-                //
-                // 前提が死んだから — あれは「危険牌は回した瞬間に楽器へ届いて
-                // 音が切れる」という警告だった。⭐ **#75（`base = 0` / 64 席
-                // 全部横取り）で帯の CC は何番であれ楽器に届かなくなった**
-                // （`KeystageKnobs`「番号の意味は、届かなければ無関係になる」）。
-                //
-                // 残していると **P1 の CC0/CC7、P2 の CC10、P5 の CC32 に
-                // 「起きない事故」の警告**が出る。⚠️ **脅しが嘘になると、
-                // 本物の警告まで信じられなくなる**。
-                //
-                // ⚠️ **`isUnsafe` / `unsafeCCs` 自体は残す** — 自動割振の
-                // 順序（危険牌を後ろのページへ。`FaceKnobs` の `assignableCCs`）
-                // に効いていて、外すと**並びが変わる**。整理は 8/8 の後。
-                //
-                // ⭐ `controllerBadge`（ModWheel / Damper など役割名）は本物の
-                // 情報なので残す
                 badge: surface == .keystage ? FaceKnobAssignment.controllerBadge(cc) : nil)
         }
 
         var sections: [Section] = []
 
         // 未割当（書き込めるものだけ。読み取り専用は割り当てても動かない）。
-        // **P1 の上に置く**（mako 要望 2026-08-04「未割り当てを P1 の上に」）—
-        // 割り当てる作業は「まだ席が無いもの」が起点になるので、
-        // 一番下まで捲らせない
-        let assigned = Set(mappings.map(\.address))
-        let free = parameters.filter { $0.writable && !assigned.contains($0.address) }
+        let assignedKeys = Set(
+            mappings.map {
+                ParameterInfo.Key(nodeID: $0.nodeID ?? defaultNodeID, address: $0.address)
+            }
+        )
+        let free = parameters.filter { info in
+            guard info.writable else { return false }
+            let key = info.key(defaultNodeID: defaultNodeID)
+            if assignedKeys.contains(key) { return false }
+            if info.nodeID == nil, mappings.contains(where: { $0.nodeID == nil && $0.address == info.address }) {
+                return false
+            }
+            return true
+        }
         let unassigned: Section? =
             free.isEmpty
             ? nil
@@ -256,8 +342,10 @@ enum AssignList {
                 rows: free.map {
                     // 未割当は別名を持ちえない（別名は割当に付く）
                     Row(
-                        cc: nil, position: nil, address: $0.address, name: $0.name,
-                        alias: nil, group: $0.group, reserved: false, badge: nil)
+                        cc: nil, position: nil, address: $0.address,
+                        nodeID: $0.nodeID, pluginName: $0.pluginName,
+                        name: $0.name, alias: nil, group: $0.group,
+                        reserved: false, badge: nil)
                 })
 
         switch surface {
