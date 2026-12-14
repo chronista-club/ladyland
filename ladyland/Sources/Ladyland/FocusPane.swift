@@ -22,11 +22,19 @@ enum FocusPaneMode: Equatable {
     case waiting
     /// ユーザーが別ウィンドウで編集中（custody はウィンドウ側）
     case editingInWindow
+    /// `MetaFocus` 展開中 — AppKit `NSView` 貫通を防ぐため静止画スナップショットへ一時退避中
+    case recededForMetaFocus
     /// focus pane が view を保持して表示中
     case hosting
 
-    static func decide(hasUnit: Bool, hasView: Bool, editorOnScreen: Bool) -> FocusPaneMode {
+    static func decide(
+        hasUnit: Bool,
+        hasView: Bool,
+        editorOnScreen: Bool,
+        recededForMetaFocus: Bool = false
+    ) -> FocusPaneMode {
         guard hasUnit else { return .empty }
+        if recededForMetaFocus { return .recededForMetaFocus }
         if hasView { return .hosting }
         if editorOnScreen { return .editingInWindow }
         return .waiting
@@ -163,14 +171,11 @@ struct FocusPaneView: View {
     let hosted: NSView?
     let editorOnScreen: Bool
     let thumbnail: NSImage?
+    var recededForMetaFocus: Bool = false
+    var recededSnapshot: NSImage? = nil
     let onOpenWindow: () -> Void
 
     private var activeNode: PluginNode? { slot.focusedNode }
-
-    private var mode: FocusPaneMode {
-        .decide(hasUnit: activeNode != nil, hasView: hosted != nil,
-                editorOnScreen: editorOnScreen)
-    }
 
     var body: some View {
         FocusPaneNodeView(
@@ -179,6 +184,8 @@ struct FocusPaneView: View {
             hosted: hosted,
             editorOnScreen: editorOnScreen,
             thumbnail: thumbnail,
+            recededForMetaFocus: recededForMetaFocus,
+            recededSnapshot: recededSnapshot,
             onOpenWindow: onOpenWindow
         )
     }
@@ -193,11 +200,17 @@ struct FocusPaneNodeView: View {
     let hosted: NSView?
     let editorOnScreen: Bool
     let thumbnail: NSImage?
+    var recededForMetaFocus: Bool = false
+    var recededSnapshot: NSImage? = nil
     let onOpenWindow: () -> Void
 
     private var mode: FocusPaneMode {
-        .decide(hasUnit: activeNode != nil, hasView: hosted != nil,
-                editorOnScreen: editorOnScreen)
+        .decide(
+            hasUnit: activeNode != nil,
+            hasView: hosted != nil,
+            editorOnScreen: editorOnScreen,
+            recededForMetaFocus: recededForMetaFocus
+        )
     }
 
     var body: some View {
@@ -211,31 +224,58 @@ struct FocusPaneNodeView: View {
                         .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                         .allowsHitTesting(false)
                 )
-            switch mode {
-            case .hosting:
-                FocusPaneHost(hosted: hosted, audioUnit: activeNode?.auAudioUnit)
-                    .padding(4)
-            case .empty:
-                Label(language.text(
-                    "Empty Strip — load a plug-in from the chain bar or catalog",
-                    "プラグイン未搭載 — 上部チェーンバーまたは左カタログから追加",
-                    "Leerer Kanalzug — Plug-in über Kettenleiste oder Katalog laden"
-                ), systemImage: "square.dashed")
-                    .font(LadylandFont.body)
-                    .foregroundColor(theme.textTertiary)
-            case .editingInWindow:
-                placeholder(
-                    text: language.text("Editing in Separate Window", "別ウィンドウで編集中", "Bearbeitung in eigenem Fenster"),
-                    icon: "macwindow", action: (language.text("Bring to Front", "前面へ", "In den Vordergrund"), onOpenWindow))
-            case .waiting:
-                placeholder(text: language.text(
-                    "Preparing Plug-in Window…",
-                    "プラグイン画面を準備中…",
-                    "Plug-in-Fenster wird vorbereitet …"
-                ), icon: nil, action: nil)
+            Group {
+                switch mode {
+                case .hosting:
+                    FocusPaneHost(hosted: hosted, audioUnit: activeNode?.auAudioUnit)
+                        .padding(4)
+                case .recededForMetaFocus:
+                    recededSnapshotBody
+                case .empty:
+                    Label(language.text(
+                        "Empty Strip — load a plug-in from the chain bar or catalog",
+                        "プラグイン未搭載 — 上部チェーンバーまたは左カタログから追加",
+                        "Leerer Kanalzug — Plug-in über Kettenleiste oder Katalog laden"
+                    ), systemImage: "square.dashed")
+                        .font(LadylandFont.body)
+                        .foregroundColor(theme.textTertiary)
+                case .editingInWindow:
+                    placeholder(
+                        text: language.text("Editing in Separate Window", "別ウィンドウで編集中", "Bearbeitung in eigenem Fenster"),
+                        icon: "macwindow", action: (language.text("Bring to Front", "前面へ", "In den Vordergrund"), onOpenWindow))
+                case .waiting:
+                    placeholder(text: language.text(
+                        "Preparing Plug-in Window…",
+                        "プラグイン画面を準備中…",
+                        "Plug-in-Fenster wird vorbereitet …"
+                    ), icon: nil, action: nil)
+                }
             }
+            // ⚠️ 親のスプリングトランザクションで FocusPaneHost の dismantleNSView が遅延すると、
+            // アニメ中に AppKit NSView が前面レイヤを貫通し高速トグルで nativeSize も狂うため即時切替にする。
+            .transaction { $0.animation = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var recededSnapshotBody: some View {
+        if let preview = recededSnapshot ?? thumbnail {
+            Image(nsImage: preview)
+                .resizable()
+                .scaledToFit()
+                .padding(8)
+                .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+        } else {
+            VStack(spacing: CreoUITokens.spacingXs) {
+                Image(systemName: "waveform.circle")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundColor(theme.textTertiary)
+                Text(activeNode?.name ?? fallbackTitle)
+                    .font(LadylandFont.deskHeading)
+                    .foregroundColor(theme.textSecondary)
+            }
+        }
     }
 
     @ViewBuilder

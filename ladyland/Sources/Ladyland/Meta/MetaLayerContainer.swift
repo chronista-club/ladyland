@@ -1,0 +1,97 @@
+//! Meta Module — `MetaLayerContainer` (`design/18`)。
+//!
+//! `center` の現在の `Stage` を Z 軸の奥 (`Z = -1`) へ縮小・被写界深度ブラー・減光退避させ、
+//! 手前 (`Z = +1`) にメタ視点カード (`MetaLayer`) を浮かべる汎用 SwiftUI コンテナ。
+//! カード外周に見えている奥のステージ余白をクリックすると即座に元の `Stage` が手前へ復帰する。
+
+import CreoUI
+import SwiftUI
+
+struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let focus: MetaFocusState
+    let onDismiss: () -> Void
+    @ViewBuilder let stageContent: () -> StageContent
+    @ViewBuilder let metaContent: () -> MetaContent
+
+    private var motionAnimation: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.12)
+            : .spring(response: 0.34, dampingFraction: 0.86)
+    }
+
+    var body: some View {
+        ZStack {
+            // ── Z = -1 / 0: Stage Layer（MetaFocus 展開時は奥へ退く） ──
+            stageContent()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scaleEffect(reduceMotion ? 1.0 : focus.stageScale)
+                .blur(radius: reduceMotion ? 0 : focus.stageBlurRadius)
+                .saturation(focus.stageSaturation)
+                .opacity(focus.stageOpacity)
+                .clipShape(
+                    RoundedRectangle(
+                        cornerRadius: focus.isFocused ? CreoUITokens.radiusL : 0,
+                        style: .continuous
+                    )
+                )
+                .overlay {
+                    // ⚠️ 非展開時 (focus.isFocused == false) は一切の overlay を置かない
+                    // （AUv3 WebView のヒットテストを妨げない不変条件 — FocusPane.swift 参照）
+                    if focus.isFocused {
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                            .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .allowsHitTesting(!focus.isFocused)
+
+            // ── Z = 0.5: 奥へ退いたステージ外周のクリック復帰スクリム ──
+            if focus.isFocused {
+                Color.black.opacity(0.16)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onDismiss)
+                    .accessibilityLabel(language.text(
+                        "Return to Stage",
+                        "ステージへ戻る",
+                        "Zurück zur Bühne"
+                    ))
+                    .accessibilityAddTraits(.isButton)
+                    .transition(.opacity)
+
+                // ── Z = +1: 手前に浮かぶ Meta Layer コンソールカード ──
+                metaContent()
+                    .frame(maxWidth: 920, maxHeight: 680)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                            .fill(theme.surfaceSurface)
+                    )
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                            .stroke(theme.surfaceBorder, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.42), radius: 28, y: 14)
+                    .padding(.horizontal, 36)
+                    .padding(.vertical, 26)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .scale(scale: 0.965).combined(with: .opacity),
+                                removal: .scale(scale: 0.975).combined(with: .opacity)
+                            )
+                    )
+                    .zIndex(1)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(motionAnimation, value: focus.isFocused)
+    }
+}

@@ -21,8 +21,7 @@
 //!
 //! | ルート | 出どころ |
 //! |---|---|
-//! | 本体ウィンドウ | `LadylandApp` の `WindowGroup` |
-//! | 設定ウィンドウ | `SettingsWindow` の `NSHostingController` |
+//! | 本体ウィンドウ（`MetaLayer` 設定含む） | `LadylandApp` の `WindowGroup` |
 //! | Debug ウィンドウ | `DebugWindow` の `NSHostingController` |
 //! | **サンプラーの画面** | `LadySampler.requestViewController`（AU の中） |
 //!

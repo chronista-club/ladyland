@@ -1,8 +1,8 @@
 # 18. シン・Main Window（CreoUI Swift Principal Layout × 3 時間視点レンズ）
 
 > **Status**: Implemented
-> **Related**: [design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、[design 17](17-plugin-stack-and-bus.md)、[guide](../docs/guide/plugin-stack-and-bus.md)、4兄弟共有骨格裁定 `mem_1ChzaEt6HkJdF7Zik1JyNT`、Epic Thread `mem_1ChzaGGqJ6BHEJSkD9UjrM`、`mem_1ChzXhBNELcyw3j3pKRCM7`（S5）、`mem_1ChzXhMaeBDEY7Geg9ZjKD`（S6）
-> **対象**: `ladyland/Sources/Ladyland/ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `LeftStagePeeksView.swift`, `BottomStageDockView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
+> **Related**: [design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、[design 17](17-plugin-stack-and-bus.md)、[guide](../docs/guide/plugin-stack-and-bus.md)、4兄弟共有骨格裁定 `mem_1ChzaEt6HkJdF7Zik1JyNT`、Epic Thread `mem_1ChzaGGqJ6BHEJSkD9UjrM`、`mem_1ChzXhBNELcyw3j3pKRCM7`（S5）、`mem_1ChzXhMaeBDEY7Geg9ZjKD`（S6）、`mem_1Ci19PKAURdVA6WDue6DWB`（Meta Focus）
+> **対象**: `ladyland/Sources/Ladyland/Meta/` (`MetaFocusModel.swift`, `MetaLayerContainer.swift`, `SettingsMetaView.swift`), `ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `LeftStagePeeksView.swift`, `BottomStageDockView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
 
 `Ladyland` のメイン画面を SwiftUI + AppKit Native × `CreoUI`（`creo-ui/packages/swift`）の **Principal Layout (`CUEdgeShell` + 左右 `CURail`)** と、4兄弟（`Ladyland` / `DarkNight` / `FloorBurst` / `lnx`）共有の **3 時間視点レンズ (`CUStageLens`: `Compose → Perform → Produce`)** の上に再構築する。
 
@@ -47,15 +47,26 @@ flowchart TB
 - **右 Inspector (`/strip`)**:
   - `rack.activeStrip`（および Master フォーカス）に連動して `TrackEditPanel` / `BusEditPanel` / `MasterEditPanel` を自動切替する。`BusEditPanel` も `InstMatrix` を内蔵し、Bus 上の複数 Audio FX パラメータを ROTO / Keystage 64 席へ横断割り当てできる。
 
-## 4. やってはいけない
+## 4. `Meta` モジュール（`MetaLayer` × `MetaFocus` — Z 軸メタ視点レイヤ）
+
+- **構造とピント遷移**:
+  - 4辺の額縁（`upEdge` / `leftEdge` / `rightEdge` / `downEdge`）と音声・メーターを動かさず、`center` の現在の `Stage`（`Play` / `Mixer` / `Story` / `Studio`）を Z 軸奥（`Z = -1`: `scale 0.935` + 浅い被写界深度ブラー + 減光）へ退かせ、手前（`Z = +1`）の **`MetaLayer`** へピントを移す体験を **`MetaFocus`** と呼ぶ。
+  - 第 1 号サーフェスとして 2 カラム `CreoUI` 構成の **`SettingsMetaView`** を搭載し、旧別窓 `SettingsWindow` を廃止して 1 ウィンドウ内に一本化する（フルスクリーン中も Space 遷移が起きない）。
+  - **AU `NSView` 貫通防止**: `MetaFocus` 展開の瞬間に `focusPaneView` から静止画スナップショット（`PluginThumbnailStore.isBlank` による Metal 黒画面フォールバックつき）を採取して `FocusPaneMode.recededForMetaFocus` へ切り替え、閉じた瞬間に本物の `FocusPaneHost` を復帰させる。
+  - **復帰導線**: 右上 `⚙️` トグル / `⌘,` / カード `[✕]` / `Esc` / 奥のステージ外周余白クリック / 左 Rail ステージ選択・レンズ切替のいずれでも直前の `Stage` がそのまま手前へ復帰する。
+  - **文脈直行オープン**: 出力先警告ピル（`→ .audioOutput`）、ROTO 状態ピル（`→ .midiGear`）、`Produce` スナップショット部分読込（`→ .snapshots`）から該当カテゴリへ直接展開できる。
+
+## 5. やってはいけない
 
 - `CURail` の `pathname` とは別に「選択中アイコン index」を二重に持ち、`PL-4`（Route 唯一の SSOT）を破ること。
 - `Perform` レンズ中にメイン画面の `TextField` が firstResponder を握って数字キー `1–8`・矢印・`Tab`・`⌥←/→` のライブショートカットを飲み込むこと。
 - `Perform` ロックと `Tab` キーボード演奏モード (`playModeOn`) を強制連動させ、外部 MIDI 鍵盤（Keystage / Numa / MiniLab）だけで弾きたい時に Mac キーボードまで音符化してしまうこと。
 - Bus → Bus の Output / Send メニューで `BusRoutingGraph` の閉路検査を通さず循環接続を許すこと。
+- `MetaFocus` 展開中にライブ `FocusPaneHost` (`NSViewRepresentable`) をマウントしたまま上に SwiftUI カードを重ねて AppKit `NSView` 貫通を起こすこと、または非展開時 (`!isFocused`) に `FocusPane` 上へ透明 overlay を常設して AUv3 WebView 入力を妨げること。
 
 ## Status log
 
 - 2026-12-14: Conception 合意（Q1 ネイティブ `CreoUI`、Q2 `creo-ui/packages/swift` Shells、Q3 `downEdge` 3 モード、3 レンズ `Compose → Perform → Produce`・姿勢独立記憶・`Perform` ロック・`Produce` WAV Bounce 範囲 B）に基づき Draft 作成。
 - 2026-12-14: S5 (`PR #84`) で `CUEdgeShell` × 左右 `CURail` 骨格、`GlobalStageBarView`、`PlayStripHeaderBar` / `BusChainBarView` / `MasterChainBarView`、`BusEditPanel` / `MasterEditPanel`、`Perform` ロックを実装。
-- 2026-12-14: S6 で `BottomStageDockView`（`Tiles Deck` `Tracks ⇄ Buses` 切替・本格 8ch + Master `Mini Mixer & Sends Dock`・`Produce` Finalize Bar）、`LeftStagePeeksView`（AU カタログ検索/種別フィルタ & 直列構成サマリ付き Draft 棚）、`window.json` への全レンズ姿勢・左 Peek 幅の完全永続化、および [操作ガイド](../docs/guide/plugin-stack-and-bus.md) を実装。
+- 2026-12-14: S6 (`PR #85`) で `BottomStageDockView`（`Tiles Deck` `Tracks ⇄ Buses` 切替・本格 8ch + Master `Mini Mixer & Sends Dock`・`Produce` Finalize Bar）、`LeftStagePeeksView`（AU カタログ検索/種別フィルタ & 直列構成サマリ付き Draft 棚）、`window.json` への全レンズ姿勢・左 Peek 幅の完全永続化、および [操作ガイド](../docs/guide/plugin-stack-and-bus.md) を実装。
+- 2026-12-14: `Meta` モジュール（`MetaFocusModel` / `MetaLayerContainer` / `SettingsMetaView`、`mem_1Ci19PKAURdVA6WDue6DWB`）を実装し、Center Z 軸デプス展開の `Meta Focus` 設定コンソールへ一本化（旧 `SettingsWindow` 廃止）。

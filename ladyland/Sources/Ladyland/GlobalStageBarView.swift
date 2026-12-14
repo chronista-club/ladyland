@@ -339,7 +339,7 @@ struct GlobalStageBarView: View {
         if let output = appState.currentOutputInfo,
            appState.keystage.connected || appState.roto.connected,
            !OutputDevice.isExpectedLiveOutput(name: output.name) {
-            Button(action: { appState.openSettings() }) {
+            Button(action: { appState.openSettings(tab: .audioOutput) }) {
                 Label(
                     language.text("Out: \(output.name)", "出力: \(output.name)", "Ausg.: \(output.name)"),
                     systemImage: "speaker.badge.exclamationmark"
@@ -349,6 +349,7 @@ struct GlobalStageBarView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(theme.semanticWarningSubtle))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(language.text(
@@ -398,8 +399,14 @@ struct GlobalStageBarView: View {
         let rotoInfo = rotoStatusSummary
         return HStack(spacing: 4) {
             gearPill("XT", connected: appState.xtouch.connected)
-            gearPill("ROTO", connected: appState.roto.connected, warning: rotoInfo.warning)
-                .help(rotoInfo.help)
+            Button {
+                appState.openSettings(tab: .midiGear)
+            } label: {
+                gearPill("ROTO", connected: appState.roto.connected, warning: rotoInfo.warning)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(rotoInfo.help)
             gearPill("KS", connected: appState.keystage.connected)
             Button {
                 showingFloorBurst.toggle()
@@ -517,13 +524,24 @@ struct GlobalStageBarView: View {
             .fixedSize()
             .help(language.text("Language", "言語", "Sprache"))
 
-            Button(action: { appState.openSettings() }) {
-                Image(systemName: "gearshape")
-                    .foregroundColor(theme.textSecondary)
+            let settingsFocused = appState.metaFocus.activeSurface == .settings
+            Button(action: { appState.toggleSettings() }) {
+                Image(systemName: settingsFocused ? "gearshape.fill" : "gearshape")
+                    .font(.system(size: 12, weight: settingsFocused ? .semibold : .regular))
+                    .foregroundColor(settingsFocused ? theme.brandPrimary : theme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(settingsFocused ? theme.brandPrimarySubtle : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
             }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(",", modifiers: .command)
-            .help(language.text("Settings (⌘,)", "設定（⌘,）", "Einstellungen (⌘,)"))
+            .buttonStyle(.plain)
+            .help(language.text(
+                "Toggle Settings in Meta Focus (⌘,)",
+                "設定を Meta Focus で開閉（⌘,）",
+                "Einstellungen im Meta Focus ein-/ausblenden (⌘,)"
+            ))
         }
     }
 }

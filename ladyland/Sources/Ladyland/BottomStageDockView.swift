@@ -19,7 +19,6 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
     @ViewBuilder let trackTilesContent: () -> TrackTilesContent
 
     @State private var selectedBitDepth: MasterBounceBitDepth = .pcm24Bit
-    @State private var showingSnapshotImportSheet = false
     @State private var snapshotToast: String?
 
     var body: some View {
@@ -58,27 +57,6 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
             case .collapsed:
                 EmptyView()
             }
-        }
-        .onChange(of: isPerformanceLocked) { _, locked in
-            if locked {
-                showingSnapshotImportSheet = false
-            }
-        }
-        .sheet(isPresented: $showingSnapshotImportSheet) {
-            VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-                HStack {
-                    Text(language.text("Snapshot (.lldata)", "スナップショット (.lldata)", "Snapshot (.lldata)"))
-                        .font(LadylandFont.deskHeading)
-                    Spacer()
-                    Button(language.text("Done", "閉じる", "Fertig")) {
-                        showingSnapshotImportSheet = false
-                    }
-                    .keyboardShortcut(.cancelAction)
-                }
-                SnapshotSettingsView()
-            }
-            .padding(CreoUITokens.spacingL)
-            .frame(minWidth: 620, minHeight: 460)
         }
     }
 
@@ -303,7 +281,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                 ProduceFinalizeMenu(
                     slot: appState.rack.selectedSlot,
                     onExportSnapshot: quickExportSnapshot,
-                    onOpenSelectiveImport: { showingSnapshotImportSheet = true }
+                    onOpenSelectiveImport: { appState.openSettings(tab: .snapshots) }
                 )
             }
         }

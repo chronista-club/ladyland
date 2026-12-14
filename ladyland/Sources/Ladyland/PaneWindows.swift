@@ -2,7 +2,7 @@
 //! （mako 火花 2026-09-12「別ウィンドウに分けたい Pane あるんだよな。
 //! 一枚の広い画面で設定したいやつ。機材の繋げる Editor とか」）。
 //!
-//! 設定ウィンドウ（`SettingsWindowController`）と同じ NSWindow 直接管理
+//! `PluginEditorWindows` / `DebugWindow` と同じ NSWindow 直接管理
 //! （WindowGroup を増やすと @StateObject の AppState を再注入できない）。
 //! 中身は**サイドバーと同じ View を差す** — 二重実装しない。広い姿は View 自身が
 //! 幅で決める（`JackBoardView.layout(forWidth:)`）。
