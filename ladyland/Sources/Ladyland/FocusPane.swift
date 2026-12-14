@@ -173,6 +173,34 @@ struct FocusPaneView: View {
     }
 
     var body: some View {
+        FocusPaneNodeView(
+            activeNode: activeNode,
+            fallbackTitle: slot.displayName ?? "",
+            hosted: hosted,
+            editorOnScreen: editorOnScreen,
+            thumbnail: thumbnail,
+            onOpenWindow: onOpenWindow
+        )
+    }
+}
+
+/// Track / Bus 1–8 / Master いずれの `PluginNode` でも中央に AU GUI を表示できる汎用 FocusPane。
+struct FocusPaneNodeView: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    let activeNode: PluginNode?
+    var fallbackTitle: String = ""
+    let hosted: NSView?
+    let editorOnScreen: Bool
+    let thumbnail: NSImage?
+    let onOpenWindow: () -> Void
+
+    private var mode: FocusPaneMode {
+        .decide(hasUnit: activeNode != nil, hasView: hosted != nil,
+                editorOnScreen: editorOnScreen)
+    }
+
+    var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusM)
                 .fill(theme.surfaceSurface)
@@ -189,9 +217,9 @@ struct FocusPaneView: View {
                     .padding(4)
             case .empty:
                 Label(language.text(
-                    "Empty Track — load a plug-in from the chain bar or tile menu",
-                    "空トラック — 上部チェーンバーまたはタイルのメニューからロード",
-                    "Leerer Track — Plug-in über die Kettenleiste oder das Track-Menü laden"
+                    "Empty Strip — load a plug-in from the chain bar or catalog",
+                    "プラグイン未搭載 — 上部チェーンバーまたは左カタログから追加",
+                    "Leerer Kanalzug — Plug-in über Kettenleiste oder Katalog laden"
                 ), systemImage: "square.dashed")
                     .font(LadylandFont.body)
                     .foregroundColor(theme.textTertiary)
@@ -227,7 +255,7 @@ struct FocusPaneView: View {
                 if let icon {
                     Image(systemName: icon)
                 }
-                Text("\(activeNode?.name ?? slot.displayName ?? "") — \(text)")
+                Text("\(activeNode?.name ?? fallbackTitle) — \(text)")
             }
             .font(LadylandFont.body)
             .foregroundColor(theme.textSecondary)

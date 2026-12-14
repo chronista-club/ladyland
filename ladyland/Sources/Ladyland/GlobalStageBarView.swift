@@ -1,0 +1,529 @@
+//! シン・Main Window `upEdge` — 3時間視点レンズ (`Compose -> Perform -> Produce`)・
+//! トランスポート・BPM / Key·Scale / Sustain Keep・Produce WAV バウンス・機材状態を集約するグローバルバー (`design/18`)。
+
+import AppKit
+import CreoUI
+import SwiftUI
+
+struct GlobalStageBarView: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var appDelegate: AppDelegate
+
+    @Binding var lens: CUStageLens
+    @ObservedObject var recorder: MasterAudioRecorder
+    @State private var selectedBitDepth: MasterBounceBitDepth = .pcm24Bit
+    @State private var showingFloorBurst = false
+
+    private var hud: WorkspaceHUD {
+        WorkspaceHUD(
+            clockBPM: appState.clockBPM,
+            tempoSyncEnabled: appState.tempoSyncEnabled,
+            transport: appState.transportReadout,
+            latchEngaged: appState.latchEngaged,
+            latchSustaining: appState.latchSustaining
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: CreoUITokens.spacingS) {
+            // ── 左: 3時間視点レンズ (Compose | Perform | Produce) + Perform ロック表示 ──
+            CUStageLensPicker(selection: $lens)
+                .help(lens.localizedSubtitle(in: language))
+
+            if lens.isPerformanceLocked {
+                Label(
+                    language.text("Locked", "ロック中", "Gesperrt"),
+                    systemImage: "lock.fill"
+                )
+                .font(LadylandFont.caption.bold())
+                .foregroundColor(theme.semanticSuccessText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(theme.semanticSuccessSubtle))
+                .help(language.text(
+                    "Perform lens locks plug-in edits, rewiring, and text fields.",
+                    "Perform 中はプラグイン追加・削除・再配線とテキスト入力をロックしています",
+                    "Perform sperrt Plug-in-Änderungen, Routing und Textfelder."
+                ))
+            }
+
+            Divider().frame(height: 18)
+
+            // ── 中央: トランスポート & 音楽コンテキスト (BPM / Key·Scale / Keep) ──
+            transportCluster
+
+            musicalContextPills
+
+            if lens == .produce || recorder.isRecording {
+                Divider().frame(height: 18)
+                produceBounceCluster
+            }
+
+            Spacer(minLength: 4)
+
+            // ── 右: Tab 鍵盤演奏モード (独立トグル) / 出力警告 / 機材ピル / システム操作 ──
+            playModeTogglePill
+            liveOutputWarning
+            hardwarePills
+
+            Divider().frame(height: 18)
+
+            systemActions
+        }
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
+        .background(theme.surfaceSurface)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.surfaceBorder)
+                .frame(height: 1)
+        }
+    }
+
+    // MARK: - Transport
+
+    private var transportCluster: some View {
+        HStack(spacing: 4) {
+            transportButton("backward.end.fill", help: language.text("Previous Bar", "前の小節", "Vorheriger Takt")) {
+                appState.transport(.rewind)
+            }
+            transportButton("play.fill", emphasized: hud.transport != nil, help: language.text("Play / Downbeat", "再生・小節頭宣言", "Wiedergabe")) {
+                appState.transport(.play)
+            }
+            transportButton("stop.fill", help: language.text("Stop & Panic", "停止・全消音", "Stopp")) {
+                appState.transport(.stop)
+            }
+            Button {
+                appState.transport(.record)
+            } label: {
+                Image(systemName: "record.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(hud.transport?.recordArmed == true ? theme.semanticError : theme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(hud.transport?.recordArmed == true ? theme.semanticErrorSubtle : theme.surfaceBgSubtle)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+            .help(language.text("Story Take Record", "Story テイク録音", "Story-Aufnahme"))
+
+            transportButton("forward.end.fill", help: language.text("Next Bar", "次の小節", "Nächster Takt")) {
+                appState.transport(.fastForward)
+            }
+
+            if let transportText = hud.transportText {
+                Text(transportText)
+                    .font(LadylandFont.captionNumber)
+                    .foregroundColor(theme.textPrimary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(theme.surfaceBgEmphasis))
+            }
+        }
+    }
+
+    private func transportButton(_ icon: String, emphasized: Bool = false, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(emphasized ? theme.brandPrimary : theme.textSecondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .fill(emphasized ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // MARK: - Musical Context (BPM / Key·Scale / Sustain Keep)
+
+    @ViewBuilder
+    private var musicalContextPills: some View {
+        let bpmDisplay = hud.bpmText ?? String(format: "%.1f", appState.rack.hostTempo.bpm ?? 120.0)
+        Label(bpmDisplay, systemImage: "metronome")
+            .font(LadylandFont.captionNumber)
+            .foregroundColor(hud.tempoSyncEnabled ? theme.textSecondary : theme.textTertiary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(theme.surfaceBgSubtle))
+            .help(language.text("Host Tempo (BPM)", "ホストテンポ (BPM)", "Host-Tempo (BPM)"))
+
+        keyScaleMenu
+
+        if let latchText = hud.latchText(in: language) {
+            Label(latchText, systemImage: "hand.raised.fill")
+                .font(LadylandFont.caption.bold())
+                .foregroundColor(theme.semanticWarningText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(theme.semanticWarningSubtle))
+        }
+    }
+
+    private var keyScaleMenu: some View {
+        let rootName = KeyScale.noteNames[(appState.keyScale.root % 12 + 12) % 12]
+        let scaleTitle = appState.keyScale.scale.localizedName(in: language)
+        return Menu {
+            Section(language.text("Root Note", "ルート音", "Grundton")) {
+                ForEach(0..<12, id: \.self) { idx in
+                    Button {
+                        appState.keyScale.root = idx
+                    } label: {
+                        if appState.keyScale.root == idx {
+                            Label(KeyScale.noteNames[idx], systemImage: "checkmark")
+                        } else {
+                            Text(KeyScale.noteNames[idx])
+                        }
+                    }
+                }
+            }
+            Divider()
+            Section(language.text("Scale", "スケール", "Skala")) {
+                ForEach(ScaleKind.allCases, id: \.self) { kind in
+                    Button {
+                        appState.keyScale.scale = kind
+                    } label: {
+                        if appState.keyScale.scale == kind {
+                            Label(kind.localizedName(in: language), systemImage: "checkmark")
+                        } else {
+                            Text(kind.localizedName(in: language))
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 10))
+                Text("\(rootName) \(scaleTitle)")
+                    .font(LadylandFont.caption)
+                    .lineLimit(1)
+            }
+            .foregroundColor(theme.textSecondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(theme.surfaceBgSubtle))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(lens.isPerformanceLocked)
+        .help(language.text("Key & Scale", "キー・スケール", "Tonart & Skala"))
+    }
+
+    // MARK: - Produce Master WAV Bounce Cluster
+
+    private var produceBounceCluster: some View {
+        HStack(spacing: 5) {
+            if recorder.isRecording {
+                Button {
+                    appState.stopMasterBounce(revealInFinder: false)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(theme.semanticError)
+                            .frame(width: 7, height: 7)
+                        Text(String(format: "WAV %.1fs", recorder.elapsedSeconds))
+                            .font(LadylandFont.captionNumber.bold())
+                            .monospacedDigit()
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9))
+                    }
+                    .foregroundColor(theme.semanticErrorText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(theme.semanticErrorSubtle))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(language.text(
+                    "Stop Master WAV Bounce and save file",
+                    "Master WAV バウンス録音を停止して保存",
+                    "Master-WAV-Bounce stoppen und speichern"
+                ))
+            } else {
+                Button {
+                    _ = appState.startMasterBounce(bitDepth: selectedBitDepth)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform.badge.mic")
+                            .font(.system(size: 11))
+                        Text(language.text("Bounce WAV", "WAV 録音", "WAV-Bounce"))
+                            .font(LadylandFont.caption.bold())
+                    }
+                    .foregroundColor(theme.brandSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(theme.brandSecondarySubtle))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(language.text(
+                    "Record Master output directly to ~/Music/Ladyland/Bounces (.wav)",
+                    "Master 最終出力を ~/Music/Ladyland/Bounces に WAV 録音",
+                    "Master-Ausgang als WAV in ~/Music/Ladyland/Bounces aufnehmen"
+                ))
+
+                Menu {
+                    ForEach(MasterBounceBitDepth.allCases, id: \.self) { depth in
+                        Button {
+                            selectedBitDepth = depth
+                        } label: {
+                            if selectedBitDepth == depth {
+                                Label(depth.localizedTitle(in: language), systemImage: "checkmark")
+                            } else {
+                                Text(depth.localizedTitle(in: language))
+                            }
+                        }
+                    }
+                    if let saved = recorder.lastSavedURL {
+                        Divider()
+                        Button(language.text("Reveal Last Bounce in Finder", "直近の WAV を Finder で開く", "Letzten Bounce im Finder zeigen")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([saved])
+                        }
+                    }
+                } label: {
+                    Text(selectedBitDepth == .pcm24Bit ? "24bit" : "32f")
+                        .font(LadylandFont.captionNumber)
+                        .foregroundColor(theme.textTertiary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+        }
+    }
+
+    // MARK: - Right Side Pills & System Actions
+
+    private var playModeTogglePill: some View {
+        Button {
+            appState.togglePlayMode()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "pianokeys")
+                    .font(.system(size: 11))
+                Text(appState.playModeOn
+                    ? "C\(appState.keyPlay.octave)"
+                    : "Tab")
+                    .font(LadylandFont.captionNumber)
+            }
+            .foregroundColor(appState.playModeOn ? theme.brandPrimary : theme.textTertiary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule().fill(appState.playModeOn ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+            )
+            .overlay(
+                Capsule().stroke(appState.playModeOn ? theme.brandPrimary : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(language.text(
+            "Toggle Mac Keyboard Play Mode (Tab; Z/X octave). Independent of Perform lens.",
+            "Mac キーボード演奏モード切替（Tab / Z・X オクターブ。Perform レンズとは独立）",
+            "Mac-Tastatur-Spielmodus umschalten (Tab; Z/X Oktave, unabhängig von Perform)."
+        ))
+    }
+
+    @ViewBuilder
+    private var liveOutputWarning: some View {
+        if let output = appState.currentOutputInfo,
+           appState.keystage.connected || appState.roto.connected,
+           !OutputDevice.isExpectedLiveOutput(name: output.name) {
+            Button(action: { appState.openSettings() }) {
+                Label(
+                    language.text("Out: \(output.name)", "出力: \(output.name)", "Ausg.: \(output.name)"),
+                    systemImage: "speaker.badge.exclamationmark"
+                )
+                .font(LadylandFont.caption)
+                .foregroundColor(theme.semanticWarningText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(theme.semanticWarningSubtle))
+            }
+            .buttonStyle(.plain)
+            .help(language.text(
+                "Output is routed outside Zenith 2 / L6max. Click to open Settings.",
+                "Zenith 2 / L6max 以外に出力中 — クリックで設定を開く",
+                "Ausgang läuft außerhalb von Zenith 2 / L6max. Klicken für Einstellungen."
+            ))
+        }
+    }
+
+    private enum FloorBurstCue: String, CaseIterable {
+        case drop = "Drop"
+        case breakCue = "Break"
+        case blackout = "Blackout"
+        case downbeat = "Downbeat"
+
+        func localizedTitle(in language: AppLanguage) -> String {
+            switch self {
+            case .drop: return language.text("Drop", "ドロップ", "Drop")
+            case .breakCue: return language.text("Break", "ブレイク", "Break")
+            case .blackout: return language.text("Blackout", "暗転", "Blackout")
+            case .downbeat: return language.text("Downbeat", "小節頭", "Taktanfang")
+            }
+        }
+    }
+
+    private var rotoStatusSummary: (warning: Bool, help: String) {
+        let device = appState.midiUse.devices.first { $0.gearID == "roto" }
+        if device?.present != true {
+            return (false, language.text("ROTO: Disconnected", "ROTO: 未接続", "ROTO: Getrennt"))
+        }
+        if device?.configuring == true || appState.midiUse.rotoConfiguring {
+            return (false, language.text("ROTO: Configuring…", "ROTO: 設定中…", "ROTO: Wird eingerichtet …"))
+        }
+        if device?.configError != nil || appState.midiUse.rotoSetupError != nil {
+            return (true, language.text("ROTO: Setup Error (see Settings > MIDI Gear)", "ROTO: 設定エラー（設定 > MIDI 機材を確認）", "ROTO: Einrichtungsfehler (siehe Einstellungen)"))
+        }
+        if case .failed = appState.rotoSetupSync.status {
+            let detail = appState.rotoSetupSync.message(in: language) ?? ""
+            return (true, language.text("ROTO: Write Error \(detail)", "ROTO: 書き込みエラー \(detail)", "ROTO: Schreibfehler \(detail)"))
+        }
+        let ready = appState.rotoSetupSync.message(in: language) ?? language.text("Ready", "待機中", "Bereit")
+        return (false, "ROTO: \(ready)")
+    }
+
+    private var hardwarePills: some View {
+        let rotoInfo = rotoStatusSummary
+        return HStack(spacing: 4) {
+            gearPill("XT", connected: appState.xtouch.connected)
+            gearPill("ROTO", connected: appState.roto.connected, warning: rotoInfo.warning)
+                .help(rotoInfo.help)
+            gearPill("KS", connected: appState.keystage.connected)
+            Button {
+                showingFloorBurst.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(appState.floorBurst.connected ? theme.semanticSuccessText : theme.textTertiary.opacity(0.5))
+                        .frame(width: 5, height: 5)
+                    Text("FB")
+                        .font(LadylandFont.captionNumber)
+                        .foregroundColor(appState.floorBurst.connected ? theme.textPrimary : theme.textTertiary)
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(theme.surfaceBgSubtle))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(language.floorBurstStatus(enabled: appState.floorBurst.enabled, connected: appState.floorBurst.connected))
+            .popover(isPresented: $showingFloorBurst, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                    Toggle(
+                        language.text("Send FloorBurst", "FloorBurst 送出", "FloorBurst senden"),
+                        isOn: Binding(
+                            get: { appState.floorBurst.enabled },
+                            set: { appState.floorBurst.setEnabled($0) }
+                        )
+                    )
+                    .disabled(!appState.floorBurst.canEnable)
+                    Divider()
+                    ForEach(FloorBurstCue.allCases, id: \.self) { cue in
+                        Button("Cue: \(cue.localizedTitle(in: language))") {
+                            appState.sendFloorBurstCue(cue.rawValue.lowercased(), label: cue.rawValue)
+                            showingFloorBurst = false
+                        }
+                        .disabled(!appState.floorBurst.connected)
+                    }
+                }
+                .padding(CreoUITokens.spacingM)
+            }
+        }
+    }
+
+    private func gearPill(_ label: String, connected: Bool, warning: Bool = false) -> some View {
+        HStack(spacing: 3) {
+            Circle()
+                .fill(warning ? theme.semanticWarning : (connected ? theme.semanticSuccessText : theme.textTertiary.opacity(0.45)))
+                .frame(width: 5, height: 5)
+            Text(label)
+                .font(LadylandFont.captionNumber)
+                .foregroundColor(warning ? theme.semanticWarningText : (connected ? theme.textPrimary : theme.textTertiary))
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(warning ? theme.semanticWarningSubtle : theme.surfaceBgSubtle))
+    }
+
+    private var systemActions: some View {
+        HStack(spacing: 6) {
+            Button {
+                appState.editorModeOn.toggle()
+            } label: {
+                Image(systemName: "slider.horizontal.2.square")
+                    .foregroundColor(appState.editorModeOn ? theme.brandPrimary : theme.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("e", modifiers: .command)
+            .help(language.text(
+                "Editor Mode (⌘E)",
+                "Editor Mode（⌘E）",
+                "Editormodus (⌘E)"
+            ))
+
+            Button(action: { appState.openDebug() }) {
+                Image(systemName: "ladybug")
+                    .foregroundColor(theme.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("d", modifiers: .command)
+            .help(language.text("Debug Log (⌘D)", "Debug ログ（⌘D）", "Debug-Protokoll (⌘D)"))
+
+            #if !LADYLAND_APP_STORE
+            if let version = appDelegate.availableUpdateVersion {
+                Button(action: appDelegate.checkForUpdates) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundColor(theme.brandPrimary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!appDelegate.canCheckForUpdates)
+                .help(language.text(
+                    "Update Available (\(version))",
+                    "更新あり (\(version))",
+                    "Update verfügbar (\(version))"
+                ))
+            }
+            #endif
+
+            Menu {
+                ForEach(AppLanguage.allCases) { option in
+                    Button {
+                        appState.windowPlacement.language = option
+                    } label: {
+                        if option == language {
+                            Label(option.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(option.displayName)
+                        }
+                    }
+                }
+            } label: {
+                Text(language.rawValue.uppercased())
+                    .font(LadylandFont.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(language.text("Language", "言語", "Sprache"))
+
+            Button(action: { appState.openSettings() }) {
+                Image(systemName: "gearshape")
+                    .foregroundColor(theme.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut(",", modifiers: .command)
+            .help(language.text("Settings (⌘,)", "設定（⌘,）", "Einstellungen (⌘,)"))
+        }
+    }
+}

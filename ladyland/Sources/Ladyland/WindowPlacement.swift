@@ -16,6 +16,7 @@
 
 import AppKit
 import Combine
+import CreoUI
 
 enum WindowMode: String, Codable, CaseIterable {
     case fullscreen
@@ -403,6 +404,9 @@ final class WindowPlacementController: ObservableObject {
     /// 現在のモード（設定 UI の Picker が読む）
     @Published private(set) var mode: WindowMode
 
+    /// シン・Main Window の空間骨格・3時間視点レンズ状態（`workspaceTab` / `assignTab` / `assignSidebarExpanded` と同期）
+    @Published var stageShell: ShinStageShellState = ShinStageShellState()
+
     /// R Area が開いているか（ContentView が読み書き。変更即保存）
     var assignSidebarExpanded: Bool {
         get { prefs.assignSidebarExpanded ?? true }
@@ -410,6 +414,7 @@ final class WindowPlacementController: ObservableObject {
             guard newValue != prefs.assignSidebarExpanded else { return }
             objectWillChange.send()
             prefs.assignSidebarExpanded = newValue
+            stageShell.setRightPeekOpen(newValue)
             scheduleSave()
         }
     }
@@ -421,6 +426,9 @@ final class WindowPlacementController: ObservableObject {
             guard newValue != prefs.assignTab else { return }
             objectWillChange.send()
             prefs.assignTab = newValue
+            var posture = stageShell.currentPosture
+            posture.rightTab = RightRailTab(surfaceTab: newValue)
+            stageShell.currentPosture = posture
             scheduleSave()
         }
     }
@@ -428,10 +436,15 @@ final class WindowPlacementController: ObservableObject {
     var workspaceTab: WorkspaceTab {
         get { prefs.workspaceTab ?? .play }
         set {
-            guard newValue != prefs.workspaceTab else { return }
+            let needsPrefsUpdate = newValue != prefs.workspaceTab
+            let needsShellUpdate = stageShell.workspaceTab != newValue || stageShell.currentPosture.leftPeekOpen
+            guard needsPrefsUpdate || needsShellUpdate else { return }
             objectWillChange.send()
             prefs.workspaceTab = newValue
-            scheduleSave()
+            stageShell.navigateLeftRail(route: "/\(newValue.rawValue)")
+            if needsPrefsUpdate {
+                scheduleSave()
+            }
         }
     }
 
@@ -513,6 +526,23 @@ final class WindowPlacementController: ObservableObject {
         prefs = WindowStore.load(from: storeURL) ?? .default
         lastSaved = prefs  // 読んだ直後は書く必要がない
         mode = prefs.mode
+
+        var initialShell = ShinStageShellState(
+            lens: .compose,
+            workspaceTab: prefs.workspaceTab ?? .play
+        )
+        var initialPosture = initialShell.currentPosture
+        if let expanded = prefs.assignSidebarExpanded {
+            initialPosture.rightPeekOpen = expanded
+        }
+        if prefs.debugLogExpanded == true {
+            initialPosture.rightTab = .log
+        } else if let savedTab = prefs.assignTab {
+            initialPosture.rightTab = RightRailTab(surfaceTab: savedTab)
+        }
+        initialShell.currentPosture = initialPosture
+        self.stageShell = initialShell
+
         self.languageStore.language = language
         languageObservation = self.languageStore.$language.dropFirst().sink { [weak self] language in
             guard let self, self.prefs.language != language else { return }
