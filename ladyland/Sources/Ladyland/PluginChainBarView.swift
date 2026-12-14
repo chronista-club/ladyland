@@ -12,6 +12,7 @@ struct PluginChainBarView: View {
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     @ObservedObject var slot: InstrumentSlot
+    var isPerformanceLocked: Bool = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -37,20 +38,22 @@ struct PluginChainBarView: View {
                     flowArrow
                 }
 
-                addPluginMenu(
-                    title: language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX"),
-                    catalog: appState.rack.midiFXCatalog,
-                    emptyHint: language.text("No MIDI FX Installed", "MIDI FX なし", "Keine MIDI-FX installiert")
-                ) { comp in
-                    appState.insertMIDIFX(comp, into: slot)
-                }
+                if !isPerformanceLocked {
+                    addPluginMenu(
+                        title: language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX"),
+                        catalog: appState.rack.midiFXCatalog,
+                        emptyHint: language.text("No MIDI FX Installed", "MIDI FX なし", "Keine MIDI-FX installiert")
+                    ) { comp in
+                        appState.insertMIDIFX(comp, into: slot)
+                    }
 
-                flowArrow
+                    flowArrow
+                }
 
                 // ── 中核: Instrument（音源）──
                 if let inst = slot.instrumentNode {
                     instrumentChip(inst)
-                } else {
+                } else if !isPerformanceLocked {
                     addPluginMenu(
                         title: language.text("+ Instrument", "+ 音源", "+ Instrument"),
                         catalog: appState.rack.catalog,
@@ -59,6 +62,10 @@ struct PluginChainBarView: View {
                     ) { comp in
                         appState.load(comp, into: slot)
                     }
+                } else {
+                    Text(language.text("(Empty)", "（空）", "(Leer)"))
+                        .font(LadylandFont.chip)
+                        .foregroundColor(theme.textTertiary)
                 }
 
                 flowArrow
@@ -79,18 +86,36 @@ struct PluginChainBarView: View {
                     flowArrow
                 }
 
-                addPluginMenu(
-                    title: language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"),
-                    catalog: appState.rack.audioFXCatalog,
-                    emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert")
-                ) { comp in
-                    appState.insertAudioFX(comp, into: slot)
+                if !isPerformanceLocked {
+                    addPluginMenu(
+                        title: language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"),
+                        catalog: appState.rack.audioFXCatalog,
+                        emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert")
+                    ) { comp in
+                        appState.insertAudioFX(comp, into: slot)
+                    }
+
+                    flowArrow
                 }
 
-                flowArrow
-
                 // ── 終端: Output 先（Master / Bus 1〜8）──
-                outputMenu
+                if isPerformanceLocked {
+                    HStack(spacing: 3) {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 10))
+                        Text(outputTitle)
+                            .font(LadylandFont.chip)
+                    }
+                    .foregroundColor(theme.textTertiary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(theme.surfaceBgSubtle)
+                    )
+                } else {
+                    outputMenu
+                }
             }
             .padding(.horizontal, CreoUITokens.spacingS)
             .padding(.vertical, 6)
@@ -155,16 +180,18 @@ struct PluginChainBarView: View {
             Button(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
                 appState.openEditor(for: node, slotIndex: slot.index)
             }
-            Divider()
-            Menu(language.text("Replace Instrument…", "音源を差し替え…", "Instrument ersetzen …")) {
-                catalogMenuItems(appState.rack.catalog) { comp in
-                    appState.load(comp, into: slot)
+            if !isPerformanceLocked {
+                Divider()
+                Menu(language.text("Replace Instrument…", "音源を差し替え…", "Instrument ersetzen …")) {
+                    catalogMenuItems(appState.rack.catalog) { comp in
+                        appState.load(comp, into: slot)
+                    }
                 }
-            }
-            Button(role: .destructive) {
-                appState.removePlugin(node, from: slot)
-            } label: {
-                Text(language.text("Remove Instrument", "音源を外す", "Instrument entfernen"))
+                Button(role: .destructive) {
+                    appState.removePlugin(node, from: slot)
+                } label: {
+                    Text(language.text("Remove Instrument", "音源を外す", "Instrument entfernen"))
+                }
             }
         }
     }
@@ -242,24 +269,26 @@ struct PluginChainBarView: View {
                 : language.text("Bypass", "バイパス", "Bypass")) {
                 appState.togglePluginBypass(node, in: slot)
             }
-            Divider()
-            Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                catalogMenuItems(insertCatalog, onPick: onInsertBefore)
-            }
-            Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                catalogMenuItems(insertCatalog, onPick: onInsertAfter)
-            }
-            if canMoveEarlier {
-                Button(language.text("Move Earlier", "前へ移動", "Nach vorne")) { onMoveEarlier() }
-            }
-            if canMoveLater {
-                Button(language.text("Move Later", "後ろへ移動", "Nach hinten")) { onMoveLater() }
-            }
-            Divider()
-            Button(role: .destructive) {
-                appState.removePlugin(node, from: slot)
-            } label: {
-                Text(language.text("Remove", "削除", "Entfernen"))
+            if !isPerformanceLocked {
+                Divider()
+                Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
+                    catalogMenuItems(insertCatalog, onPick: onInsertBefore)
+                }
+                Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
+                    catalogMenuItems(insertCatalog, onPick: onInsertAfter)
+                }
+                if canMoveEarlier {
+                    Button(language.text("Move Earlier", "前へ移動", "Nach vorne")) { onMoveEarlier() }
+                }
+                if canMoveLater {
+                    Button(language.text("Move Later", "後ろへ移動", "Nach hinten")) { onMoveLater() }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    appState.removePlugin(node, from: slot)
+                } label: {
+                    Text(language.text("Remove", "削除", "Entfernen"))
+                }
             }
         }
     }

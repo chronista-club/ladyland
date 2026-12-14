@@ -316,6 +316,9 @@ final class AppState: ObservableObject {
     /// PluginEditorWindows（borrow/reclaim）— VC は 1 ユニット 1 回の制約
     @Published private(set) var focusPaneView: NSView?
 
+    /// Play / Right Inspector で Master ストリップをフォーカス中か（Track / Bus 選択で自動解除）
+    @Published var isMasterStripFocused: Bool = false
+
     /// focus pane が担当中のプラグイン個体 ID（切替時に前の借用を返す）
     private var focusPaneNodeID: UUID?
 
@@ -1147,6 +1150,7 @@ final class AppState: ObservableObject {
     // MARK: - UI からの操作（すべてここを通す）
 
     func select(_ index: Int) {
+        isMasterStripFocused = false
         if studioSelection.pending?.slot != index { studioSelection.cancel() }
         rack.select(index)
         updateRouting()
@@ -1155,13 +1159,29 @@ final class AppState: ObservableObject {
     }
 
     func selectBus(_ busIndex: Int) {
+        isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectBus(busIndex)
         updateRouting()
+        refreshFocusPane(afterDebounce: false)
+        objectWillChange.send()
+    }
+
+    func selectMasterStrip() {
+        isMasterStripFocused = true
+        refreshFocusPane(afterDebounce: false)
+        objectWillChange.send()
+    }
+
+    func selectFocusedMasterPlugin(_ nodeID: UUID) {
+        rack.masterStrip.focusedNodeID = nodeID
+        isMasterStripFocused = true
+        refreshFocusPane(afterDebounce: false)
         objectWillChange.send()
     }
 
     func selectNext() {
+        isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectNext()
         updateRouting()
@@ -1170,6 +1190,7 @@ final class AppState: ObservableObject {
     }
 
     func selectPrevious() {
+        isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectPrevious()
         updateRouting()
@@ -1179,6 +1200,7 @@ final class AppState: ObservableObject {
 
     /// 選択カーソルの相対移動（Cmd+矢印: ±1 = 左右、±8 = 行ジャンプ）
     func selectOffset(_ delta: Int) {
+        isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectOffset(delta)
         updateRouting()
@@ -1337,6 +1359,7 @@ final class AppState: ObservableObject {
     /// Cmd+Return: アクティブ draft を空きトラックへ昇格して focus 移動。
     /// 音は切れない（AU を席ごと移す）。工房は棚の最新を着せ直す
     func promoteDraft() {
+        isMasterStripFocused = false
         Task {
             let sourceIndex = rack.selected
             guard let target = await rack.promoteActiveDraft() else { return }
@@ -1817,10 +1840,14 @@ final class AppState: ObservableObject {
     // MARK: - 直列プラグインスタック & Bus / Send 操作（design/17）
 
     func selectFocusedPlugin(_ nodeID: UUID, on slot: InstrumentSlot) {
+        isMasterStripFocused = false
         slot.focusedNodeID = nodeID
         objectWillChange.send()
-        if slot.index == rack.selected {
+        if slot.index == rack.selected && rack.activeStrip == .track(slot.index) {
             refreshFocusPane(afterDebounce: false)
+        } else if slot.index == rack.selected {
+            rack.select(slot.index)
+            updateRouting()
         }
     }
 
@@ -1904,6 +1931,10 @@ final class AppState: ObservableObject {
             do {
                 let node = try await rack.insertMasterAudioFX(component, at: index)
                 editors.refreshThumbnail(for: node)
+                if isMasterStripFocused {
+                    rack.masterStrip.focusedNodeID = node.id
+                    refreshFocusPane(afterDebounce: false)
+                }
                 objectWillChange.send()
                 scheduleAutosave()
             } catch {
@@ -2014,6 +2045,9 @@ final class AppState: ObservableObject {
         }
         editors.close(for: node.id)
         rack.removeMasterPluginNode(node.id)
+        if isMasterStripFocused {
+            refreshFocusPane(afterDebounce: false)
+        }
         objectWillChange.send()
         scheduleAutosave()
     }
@@ -2068,17 +2102,20 @@ final class AppState: ObservableObject {
     }
 
     func selectFocusedPlugin(_ nodeID: UUID, on bus: BusStrip) {
+        isMasterStripFocused = false
         bus.focusedNodeID = nodeID
         if rack.activeStrip != .bus(bus.index) {
             rack.selectBus(bus.index)
             updateRouting()
-        } else {
-            refreshFocusPane(afterDebounce: false)
         }
+        refreshFocusPane(afterDebounce: false)
         objectWillChange.send()
     }
 
     private func activeFocusedPluginNode() -> PluginNode? {
+        if isMasterStripFocused {
+            return rack.masterStrip.focusedNode
+        }
         switch rack.activeStrip {
         case .track(let index):
             return rack.slots.indices.contains(index) ? rack.slots[index].focusedNode : rack.selectedSlot.focusedNode
@@ -2090,7 +2127,7 @@ final class AppState: ObservableObject {
     private func applyFocusPane() {
         let targetNode = activeFocusedPluginNode()
         let slotIndex: Int? = {
-            if case .track(let index) = rack.activeStrip { return index }
+            if !isMasterStripFocused, case .track(let index) = rack.activeStrip { return index }
             return nil
         }()
         if let oldID = focusPaneNodeID, oldID != targetNode?.id {

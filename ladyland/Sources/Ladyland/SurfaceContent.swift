@@ -59,7 +59,11 @@ struct SurfaceContent: View {
             // 演奏前チェック: いま誰がどこ？が一目）
             JackBoardView()
         case .mixer, .xtouch:
-            XTouchSurfaceView(controller: appState.xtouch, rack: appState.rack)
+            XTouchSurfaceView(
+                controller: appState.xtouch,
+                rack: appState.rack,
+                isPerformanceLocked: appState.windowPlacement.stageShell.isDestructiveEditLocked
+            )
         case .track:
             EmptyView()
         }

@@ -24,24 +24,14 @@ struct ContentView: View {
     /// ↑↓ 一回あたりの音量ステップ
     private let gainStep: Float = 0.05
 
-    /// R Area の状態（mako 裁定 2026-08-01）: sidebar モード時に選択中トラックの
-    /// 面（Keystage / LPD8 / ROTO）が常時見える。rail に畳むと細いストリップだけ残る。
-    /// 開閉とタブは window.json に永続化（「再起動後も同じ状態にしたい」）
-    private var assignSidebarExpanded: Bool {
-        get { appState.windowPlacement.assignSidebarExpanded }
-        nonmutating set { appState.windowPlacement.assignSidebarExpanded = newValue }
-    }
-
-    private var inspectorTab: SurfaceTab {
-        get { appState.windowPlacement.assignTab.inspectorTab }
-        nonmutating set { appState.windowPlacement.assignTab = newValue }
-    }
-
-    /// R Area 下段のログペイン（mako 要望 2026-08-04「デバッグログウィンドウを
-    /// R sidebar に常設＋開閉付き＋下付き」）。開閉は window.json に永続化
-    private var debugLogExpanded: Bool {
-        get { appState.windowPlacement.debugLogExpanded }
-        nonmutating set { appState.windowPlacement.debugLogExpanded = newValue }
+    private var shellState: ShinStageShellState {
+        get { appState.windowPlacement.stageShell }
+        nonmutating set {
+            appState.windowPlacement.stageShell = newValue
+            if appState.windowPlacement.workspaceTab != newValue.workspaceTab {
+                appState.windowPlacement.workspaceTab = newValue.workspaceTab
+            }
+        }
     }
 
     // タイル並び替え（design/06 §8 追補）: バッジを掴むと Lane 上に
@@ -55,94 +45,169 @@ struct ContentView: View {
     /// 各セル枠の Lane 座標（PreferenceKey で収集。ヒットテストとガイドの基準）
     @State private var tileFrames: [Int: CGRect] = [:]
 
+    /// ドラッグ中の右 Peek 幅（離すまで永続化しない）
+    @State private var draggingWidth: CGFloat?
+    @State private var splitterDragStartWidth: CGFloat?
+
     var body: some View {
         ZStack {
-            HStack(spacing: 0) {
-                mainColumn
-                assignArea
+            CUEdgeShell(upEdgeSpan: .full, downEdgeSpan: .center) {
+                centerStage
+            } upEdge: {
+                GlobalStageBarView(
+                    lens: Binding(
+                        get: { shellState.lens },
+                        set: { next in
+                            var updated = shellState
+                            updated.selectLens(next)
+                            shellState = updated
+                            if next.isPerformanceLocked {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                            }
+                        }
+                    ),
+                    recorder: appState.masterRecorder
+                )
+            } leftEdge: {
+                CURail(
+                    registry: leftRailRegistry,
+                    pathname: shellState.leftPathname,
+                    onNavigate: { route in
+                        var updated = shellState
+                        updated.navigateLeftRail(route: route)
+                        shellState = updated
+                    },
+                    region: .leftEdge,
+                    peekWidth: 264,
+                    peekOpen: shellState.currentPosture.leftPeekOpen
+                )
+            } rightEdge: {
+                HStack(spacing: 0) {
+                    if shellState.currentPosture.rightPeekOpen {
+                        splitter
+                    }
+                    CURail(
+                        registry: rightRailRegistry,
+                        pathname: shellState.rightPathname,
+                        onNavigate: { route in
+                            var updated = shellState
+                            updated.navigateRightRail(route: route)
+                            shellState = updated
+                        },
+                        region: .rightEdge,
+                        peekWidth: draggingWidth ?? appState.windowPlacement.assignSidebarWidth,
+                        resizing: draggingWidth != nil,
+                        peekOpen: shellState.currentPosture.rightPeekOpen
+                    )
+                }
+            } downEdge: {
+                bottomStageDock
             }
-            // Editor Mode の overlay（D-6 非侵襲 — Content の layout を変えず
-            // 最上段に浮かぶ。OFF で完全不可視 = D-8）
+
+            if let error = appState.startupError {
+                VStack {
+                    Spacer()
+                    CreoToast(
+                        title: language.text("Error", "エラー", "Fehler"),
+                        description: error.resolve(in: language),
+                        variant: .error
+                    ) {
+                        appState.startupError = nil
+                    }
+                    .padding(.bottom, CreoUITokens.spacingL)
+                }
+            }
+
             if appState.editorModeOn {
                 EditorOverlay()
             }
         }
         .frame(minWidth: WindowPlacement.minimumSize.width, minHeight: WindowPlacement.minimumSize.height)
-        // 背景はウィンドウサイズに常に追随させる（mako 裁定 2026-08-01 —
-        // フルスクリーン時に上下へ素のウィンドウ背景が見えていた）
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.surfaceBgBase)
         .onAppear {
             appState.start()
             installKeyMonitor()
-            // 起動直後は SwiftUI がフィルタ等の TextField へ firstResponder を
-            // 渡すことがあり、「編集中は奪わない」ガードが**全キーを飲む**
-            // （mako 2026-08-08「機材繋いでないと ⌥←→ が効かない」の正体 —
-            // 機材を触ればフォーカスが外れるので機材の有無に見えた）。
-            // **誰も打っていない起動時フォーカスだけ**外す。空でない＝
-            // 意図した内容が残っている場合とクリックした後は触らない
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 if let text = NSApp.keyWindow?.firstResponder as? NSTextView,
-                    text.isEditable, text.string.isEmpty {
+                   text.isEditable, text.string.isEmpty {
                     NSApp.keyWindow?.makeFirstResponder(nil)
                 }
             }
         }
     }
 
-    /// R Area（rail ⇄ sidebar）— sidebar モード時に選択中トラックの
-    /// 面が現れ、選択に常時追従する（`Surface` の doc — surface / assignment /
-    /// mapping の 3 層）
+    // MARK: - Left & Right CURail Registries (PL-3 / PL-4)
 
-    /// ドラッグ中の幅（**離すまで永続化しない** — 毎フレーム書くと
-    /// 1 回のドラッグで数百回のファイル書き込みになる）
-    @State private var draggingWidth: CGFloat?
+    private var leftRailRegistry: [CURailDef] {
+        var defs: [CURailDef] = WorkspaceTab.allCases.enumerated().map { idx, tab in
+            CURailDef(
+                id: tab.rawValue,
+                systemImage: tab.icon,
+                labelKey: tab.localizedTitle(in: language),
+                route: "/\(tab.rawValue)",
+                order: idx,
+                peek: nil
+            )
+        }
+        defs.append(
+            CURailDef(
+                id: LeftPeekKind.catalog.rawValue,
+                systemImage: LeftPeekKind.catalog.icon,
+                labelKey: LeftPeekKind.catalog.localizedTitle(in: language),
+                route: LeftPeekKind.catalog.route,
+                order: 10,
+                peek: { AnyView(leftCatalogPeek) }
+            )
+        )
+        defs.append(
+            CURailDef(
+                id: LeftPeekKind.drafts.rawValue,
+                systemImage: LeftPeekKind.drafts.icon,
+                labelKey: LeftPeekKind.drafts.localizedTitle(in: language),
+                route: LeftPeekKind.drafts.route,
+                order: 11,
+                badge: appState.rack.selectedSlot.drafts.isEmpty ? nil : "\(appState.rack.selectedSlot.drafts.count)",
+                peek: { AnyView(leftDraftsPeek) }
+            )
+        )
+        return defs
+    }
 
-    /// **分割線** — 掴んで R Area の幅を変える（mako 要望 2026-08-06）。
-    ///
-    /// ドラッグ中は **BPM に合わせて点滅**する。テンポが目に入る場所が
-    /// 増えるほど、演奏中に「今どのくらいか」を確かめる手間が減る
-    private var inspectorTabs: some View {
-        HStack(spacing: 2) {
-            tabButton(SurfaceTab.track.localizedTitle(in: language), icon: SurfaceTab.track.icon, selected: inspectorTab == .track) {
-                inspectorTab = .track
-            }
-            tabButton(language.text("Gear", "機材", "Geräte"), icon: "gearshape", selected: inspectorTab != .track) {
-                if inspectorTab == .track { inspectorTab = .roto }
-            }
+    private var rightRailRegistry: [CURailDef] {
+        RightRailTab.allCases.enumerated().map { idx, tab in
+            CURailDef(
+                id: tab.rawValue,
+                systemImage: tab.icon,
+                labelKey: tab.localizedTitle(in: language),
+                route: tab.route,
+                order: idx,
+                anchor: tab.anchor,
+                peek: { AnyView(rightInspectorPeek(for: tab)) }
+            )
         }
     }
 
-    private var gearTabs: some View {
-        HStack(spacing: 2) {
-            ForEach(SurfaceTab.gearTabs, id: \.self) { tab in
-                tabButton(tab.localizedTitle(in: language), icon: tab.icon, selected: inspectorTab == tab) {
-                    inspectorTab = tab
+    // MARK: - Center Stage (Play / Mixer / Story / Studio)
+
+    @ViewBuilder
+    private var centerStage: some View {
+        VStack(spacing: 0) {
+            if let pane = shellState.workspaceTab.paneID {
+                HStack {
+                    Text(shellState.workspaceTab.localizedTitle(in: language))
+                        .font(LadylandFont.deskHeading)
+                    Spacer()
+                    panePopOutButton(pane)
                 }
+                .padding(.horizontal, CreoUITokens.spacingM)
+                .padding(.vertical, 6)
+                Divider()
             }
-            Spacer(minLength: 0)
-            if let pane = PaneID(surface: inspectorTab) {
-                panePopOutButton(pane)
-            }
+            workspaceContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private func tabButton(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 11))
-                    .frame(width: 14)
-                Text(title).font(LadylandFont.deskCaption)
-            }
-            .foregroundStyle(selected ? theme.textPrimary : theme.textSecondary)
-            .padding(.vertical, 3)
-            .padding(.horizontal, CreoUITokens.spacingS)
-            .background(selected ? theme.surfaceBgEmphasis : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func panePopOutButton(_ pane: PaneID) -> some View {
@@ -152,30 +217,20 @@ struct ContentView: View {
         }
         .buttonStyle(.borderless)
         .help(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen"))
-        .accessibilityLabel(language.text(
-            "Open \(pane.localizedTitle(in: language)) in Separate Window",
-            "\(pane.localizedTitle(in: language)) を別ウィンドウで開く",
-            "\(pane.localizedTitle(in: language)) in eigenem Fenster öffnen"
-        ))
     }
 
     private var splitter: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: draggingWidth == nil)) {
-            context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: draggingWidth == nil)) { context in
             Rectangle()
                 .fill(splitterColor(at: context.date))
                 .frame(width: draggingWidth != nil ? 3 : 1)
-                .contentShape(Rectangle().inset(by: -4))  // 掴める幅は見た目より広く
+                .contentShape(Rectangle().inset(by: -4))
                 .onHover { _ in NSCursor.resizeLeftRight.set() }
                 .gesture(splitterDrag)
         }
     }
 
-    /// 分割線の色。**掴んでいる間だけ BPM で点滅**する。
-    /// BPM が未受信なら 120 とみなす — 点滅を止めるより、掴んでいることが
-    /// 分かる方が大事
     private func splitterColor(at date: Date) -> Color {
-        // 掴んでいないときは Divider と同じ控えめな線に見せる
         guard draggingWidth != nil else { return theme.textTertiary.opacity(0.3) }
         let bpm = max(appState.clockBPM ?? 120, 1)
         let beat = date.timeIntervalSince1970 / (60.0 / bpm)
@@ -186,244 +241,201 @@ struct ContentView: View {
     private var splitterDrag: some Gesture {
         DragGesture(coordinateSpace: .global)
             .onChanged { value in
-                // **右へ引くと狭くなる**（R Area は右端にあるので）
-                let base = draggingWidth ?? appState.windowPlacement.assignSidebarWidth
-                let width = base - value.translation.width
+                let start = splitterDragStartWidth ?? appState.windowPlacement.assignSidebarWidth
+                splitterDragStartWidth = start
+                let width = start - value.translation.width
                 draggingWidth = min(
                     max(width, WindowPlacementController.minSidebarWidth),
                     WindowPlacementController.maxSidebarWidth)
             }
             .onEnded { _ in
-                // **離した瞬間だけ書く**
                 if let width = draggingWidth {
                     appState.windowPlacement.assignSidebarWidth = width
                 }
                 draggingWidth = nil
+                splitterDragStartWidth = nil
             }
     }
-    @ViewBuilder
-    private var assignArea: some View {
-        HStack(spacing: 0) {
-            if assignSidebarExpanded {
-                splitter
+
+    // MARK: - Left & Right Peek Bodies
+
+    private var leftCatalogPeek: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            Text(LeftPeekKind.catalog.localizedTitle(in: language))
+                .font(LadylandFont.deskHeading)
+            if shellState.isDestructiveEditLocked {
+                Text(language.text(
+                    "Perform lens is active — switch to Compose or Produce to load plug-ins.",
+                    "Perform 中は誤操作防止のためロードをロックしています（Compose / Produce で追加）",
+                    "Perform ist aktiv — zum Laden auf Compose oder Produce wechseln."
+                ))
+                .font(LadylandFont.caption)
+                .foregroundColor(theme.textTertiary)
+                Spacer()
             } else {
-                Divider()
-            }
-            if assignSidebarExpanded {
-                // **上 = 割り当て（伸びる） / 下 = ログ（畳める）**。
-                // ログは常設だが既定は閉じ — 開くと割り当てが狭くなるので
-                VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                    HStack {
-                        inspectorTabs
-                        Spacer()
-                        // ROTO の SMART ページ（⌥←→ と同じ。ROTO 本体の
-                        // ボタンは MIDI を送らないので、繰れるのはここだけ）
-                        if appState.roto.connected {
-                            HStack(spacing: 2) {
-                                Button { appState.roto.stepSmartPage(-1) } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(appState.rotoPage == 0)
-                                Text("P\(appState.rotoPage + 1)")
-                                    .font(LadylandFont.caption)
-                                    .monospacedDigit()
-                                Button { appState.roto.stepSmartPage(+1) } label: {
-                                    Image(systemName: "chevron.right")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(appState.rotoPage >= RotoPageLayout.smartPageCount - 1)
+                List {
+                    Section(language.text("Instruments", "音源", "Instrumente")) {
+                        ForEach(appState.rack.catalog) { comp in
+                            Button(comp.name) {
+                                appState.load(comp, into: appState.rack.selectedSlot)
                             }
-                            .help(language.text(
-                                "Change ROTO page (⌥← / ⌥→, ⌥< / ⌥>)",
-                                "ROTO のページを繰る（⌥← / ⌥→、⌥< / ⌥>）",
-                                "ROTO-Seite wechseln (⌥← / ⌥→, ⌥< / ⌥>)"
-                            ))
+                            .buttonStyle(.plain)
                         }
-                        Button {
-                            assignSidebarExpanded = false
-                        } label: {
-                            Image(systemName: "sidebar.right")
-                                .foregroundColor(theme.textSecondary)
+                    }
+                    Section("MIDI FX") {
+                        ForEach(appState.rack.midiFXCatalog) { comp in
+                            Button(comp.name) {
+                                appState.insertMIDIFX(comp, into: appState.rack.selectedSlot)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Section("Audio FX") {
+                        ForEach(appState.rack.audioFXCatalog) { comp in
+                            Button(comp.name) {
+                                if appState.isMasterStripFocused {
+                                    appState.insertMasterAudioFX(comp)
+                                } else if case .bus(let idx) = appState.rack.activeStrip,
+                                          appState.rack.buses.indices.contains(idx) {
+                                    appState.insertBusAudioFX(comp, into: appState.rack.buses[idx])
+                                } else {
+                                    appState.insertAudioFX(comp, into: appState.rack.selectedSlot)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
+        }
+        .padding(CreoUITokens.spacingM)
+    }
+
+    private var leftDraftsPeek: some View {
+        let slot = appState.rack.selectedSlot
+        return VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text("T\(slot.index + 1) · \(LeftPeekKind.drafts.localizedTitle(in: language))")
+                    .font(LadylandFont.deskHeading)
+                Spacer()
+                if !slot.drafts.isEmpty && !shellState.isDestructiveEditLocked {
+                    Button(language.text("Promote (⌘⏎)", "昇格 (⌘⏎)", "Hochstufen (⌘⏎)")) {
+                        appState.promoteDraft()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            if slot.drafts.isEmpty {
+                Text(language.text("No drafts on this Track yet.", "このトラックのドラフトはまだありません", "Noch keine Entwürfe auf diesem Track."))
+                    .font(LadylandFont.caption)
+                    .foregroundColor(theme.textTertiary)
+                Spacer()
+            } else {
+                List(slot.drafts.reversed()) { draft in
+                    Button {
+                        appState.activateDraft(draft, on: slot)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(draft.name).font(LadylandFont.body)
+                            Text(draft.savedAt, style: .time)
+                                .font(LadylandFont.caption)
+                                .foregroundColor(theme.textTertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(shellState.isDestructiveEditLocked)
+                }
+                .listStyle(.sidebar)
+            }
+        }
+        .padding(CreoUITokens.spacingM)
+    }
+
+    @ViewBuilder
+    private func rightInspectorPeek(for tab: RightRailTab) -> some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text(tab.localizedTitle(in: language))
+                    .font(LadylandFont.deskHeading)
+                Spacer()
+                if appState.roto.connected && tab == .strip {
+                    HStack(spacing: 2) {
+                        Button { appState.roto.stepSmartPage(-1) } label: {
+                            Image(systemName: "chevron.left")
                         }
                         .buttonStyle(.borderless)
-                        .help(language.text("Collapse Inspector", "rail に畳む", "Inspektor einklappen"))
-                    }
-                    if let pane = PaneID(surface: inspectorTab) {
-                        gearTabs
-                        embeddedPane(pane)
-                    } else {
-                        // 席そのもの（名前・カラー・ミュート・gain）— 機材 3 面と
-                        // 違い、選択中のトラックのアイデンティティを編集する
-                        TrackEditPanel(
-                            slot: appState.rack.selectedSlot,
-                            onColorChanged: {
-                                appState.setTrackColor(appState.rack.selectedSlot, to: $0)
-                            },
-                            onNameChanged: {
-                                appState.setTrackName(appState.rack.selectedSlot, to: $0)
-                            },
-                            onMuteToggled: {
-                                appState.toggleMute(appState.rack.selectedSlot)
-                            },
-                            onGainChanged: {
-                                appState.setGain(appState.rack.selectedSlot, to: $0)
-                            },
-                            cellColor: { appState.instSeatColor($0) },
-                            explicitCellColor: { appState.rotoSeatCellColors()[$0] },
-                            setCellColor: { appState.setCellColor($0, to: $1) },
-                            onMappingsChanged: { appState.knobMappingsChanged() },
-                            hasPageDefault: appState.selectedPluginHasPageDefault,
-                            onSavePageDefault: { appState.savePluginPageDefault() },
-                            onLoadPageDefault: { appState.loadPluginPageDefault() },
-                            onExportDefaults: { appState.exportPluginPageDefaults() },
-                            onImportDefaults: { appState.importPluginPageDefaults() }
-                        )
-                        // トラックを移ったら下書き（名前）を仕切り直す
-                        .id(appState.rack.selected)
+                        .disabled(appState.rotoPage == 0)
+                        Text("P\(appState.rotoPage + 1)")
+                            .font(LadylandFont.caption)
+                            .monospacedDigit()
+                        Button { appState.roto.stepSmartPage(+1) } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(appState.rotoPage >= RotoPageLayout.smartPageCount - 1)
                     }
                 }
-                .padding(CreoUITokens.spacingM)
-                .frame(maxHeight: .infinity, alignment: .top)
-
-                debugLogPane
+                if let pane = tab.paneID {
+                    panePopOutButton(pane)
                 }
-                // ドラッグ中は仮の幅、離したら永続化された幅
-                .frame(width: draggingWidth ?? appState.windowPlacement.assignSidebarWidth)
-            } else {
-                VStack {
-                    Button {
-                        assignSidebarExpanded = true
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .foregroundColor(theme.textSecondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(language.text("Show Inspector", "Inspector を開く", "Inspektor öffnen"))
-                    Spacer()
-                }
-                .padding(.vertical, CreoUITokens.spacingM)
-                .frame(width: 28)
             }
-        }
-    }
 
-    /// R Area 下段のログ — ヘッダをクリックで開閉。
-    /// 閉じているときは 1 行の帯だけが残り、**ログが在ることは常に見えている**
-    private var debugLogPane: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: CreoUITokens.spacingS) {
-                Image(systemName: debugLogExpanded ? "chevron.down" : "chevron.right")
-                    .font(LadylandFont.caption)
-                    .foregroundColor(theme.textSecondary)
-                Text(language.text("Log", "ログ", "Protokoll"))
-                    .font(LadylandFont.caption)
-                Spacer()
-            }
-            .padding(.horizontal, CreoUITokens.spacingM)
-            .padding(.vertical, CreoUITokens.spacingS)
-            .contentShape(Rectangle())
-            .onTapGesture { debugLogExpanded.toggle() }
-            .help(debugLogExpanded ? language.text(
-                "Collapse Log",
-                "ログを畳む",
-                "Protokoll einklappen"
-            ) : language.text(
-                "Expand Log",
-                "ログを開く",
-                "Protokoll ausklappen"
-            ))
-
-            if debugLogExpanded {
-                Divider()
+            switch tab {
+            case .strip:
+                if appState.isMasterStripFocused {
+                    MasterEditPanel(
+                        rack: appState.rack,
+                        master: appState.rack.masterStrip,
+                        recorder: appState.masterRecorder,
+                        isPerformanceLocked: shellState.isDestructiveEditLocked
+                    )
+                } else if case .bus(let busIdx) = appState.rack.activeStrip,
+                          appState.rack.buses.indices.contains(busIdx) {
+                    let bus = appState.rack.buses[busIdx]
+                    BusEditPanel(
+                        bus: bus,
+                        cellColor: { appState.instSeatColor($0) },
+                        explicitCellColor: { appState.rotoSeatCellColors()[$0] },
+                        setCellColor: { appState.setCellColor($0, to: $1) },
+                        onMappingsChanged: { appState.knobMappingsChanged() },
+                        isPerformanceLocked: shellState.isDestructiveEditLocked
+                    )
+                    .id("bus-\(busIdx)")
+                } else {
+                    TrackEditPanel(
+                        slot: appState.rack.selectedSlot,
+                        onColorChanged: { appState.setTrackColor(appState.rack.selectedSlot, to: $0) },
+                        onNameChanged: { appState.setTrackName(appState.rack.selectedSlot, to: $0) },
+                        onMuteToggled: { appState.toggleMute(appState.rack.selectedSlot) },
+                        onGainChanged: { appState.setGain(appState.rack.selectedSlot, to: $0) },
+                        cellColor: { appState.instSeatColor($0) },
+                        explicitCellColor: { appState.rotoSeatCellColors()[$0] },
+                        setCellColor: { appState.setCellColor($0, to: $1) },
+                        onMappingsChanged: { appState.knobMappingsChanged() },
+                        hasPageDefault: appState.selectedPluginHasPageDefault,
+                        onSavePageDefault: { appState.savePluginPageDefault() },
+                        onLoadPageDefault: { appState.loadPluginPageDefault() },
+                        onExportDefaults: { appState.exportPluginPageDefaults() },
+                        onImportDefaults: { appState.importPluginPageDefaults() },
+                        isPerformanceLocked: shellState.isDestructiveEditLocked
+                    )
+                    .id("track-\(appState.rack.selected)")
+                }
+            case .roto:
+                embeddedPane(.roto)
+            case .keystage:
+                embeddedPane(.keystage)
+            case .lpd8:
+                embeddedPane(.lpd8)
+            case .log:
                 DebugLogView(log: appState.debugLog, compact: true)
-                    .frame(height: 240)
+                    .disabled(!shellState.allowsTextFieldEditing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-    }
-
-    private var workspaceTabs: some View {
-        let selected = appState.windowPlacement.workspaceTab
-        let hud = WorkspaceHUD(
-            clockBPM: appState.clockBPM,
-            tempoSyncEnabled: appState.tempoSyncEnabled,
-            transport: appState.transportReadout,
-            latchEngaged: appState.latchEngaged,
-            latchSustaining: appState.latchSustaining
-        )
-        return HStack(spacing: CreoUITokens.spacingS) {
-            HStack(spacing: 2) {
-                ForEach(WorkspaceTab.allCases, id: \.self) { tab in
-                    tabButton(tab.localizedTitle(in: language), icon: tab.icon, selected: selected == tab) {
-                        appState.windowPlacement.workspaceTab = tab
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            workspaceStatusPills(hud)
-            if let pane = selected.paneID {
-                panePopOutButton(pane)
-            }
-        }
-        .padding(.horizontal, CreoUITokens.spacingM)
-        .padding(.vertical, CreoUITokens.spacingXs)
-    }
-
-    @ViewBuilder
-    private func workspaceStatusPills(_ hud: WorkspaceHUD) -> some View {
-        if let bpmText = hud.bpmText {
-            Label(bpmText, systemImage: "metronome")
-                .font(LadylandFont.captionNumber)
-                .foregroundColor(hud.tempoSyncEnabled ? theme.textSecondary : theme.textTertiary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(theme.surfaceBgEmphasis))
-                .help(
-                    hud.tempoSyncEnabled
-                        ? language.text(
-                            "Keystage tempo, synced to plug-ins",
-                            "Keystage のテンポ。プラグインへ渡している",
-                            "Keystage-Tempo, mit Plug-ins synchronisiert"
-                        )
-                        : language.text(
-                            "Keystage tempo. Sync is off, plug-ins use their own tempo.",
-                            "Keystage のテンポ。同期は切ってある（プラグインは自前の既定で動く）",
-                            "Keystage-Tempo. Sync ist aus, Plug-ins verwenden ihr eigenes Tempo."
-                        )
-                )
-        }
-        if let transportText = hud.transportText, let transport = hud.transport {
-            HStack(spacing: 4) {
-                Image(systemName: "play.fill")
-                Text(transportText)
-                if transport.recordArmed {
-                    Circle().fill(theme.semanticError).frame(width: 7, height: 7)
-                }
-            }
-            .font(LadylandFont.captionNumber)
-            .foregroundColor(theme.textSecondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(theme.surfaceBgEmphasis))
-            .help(
-                language.text(
-                    "Play position (bar.beat). Elapsed \(transport.elapsedText)",
-                    "PLAY からの位置（小節.拍）。経過 \(transport.elapsedText)",
-                    "Wiedergabeposition (Takt.Schlag). Vergangen \(transport.elapsedText)"
-                )
-                    + (transport.recordArmed ? language.text(". Record armed", "。REC 待機中", ". Aufnahmebereit") : "")
-            )
-        }
-        if let latchText = hud.latchText(in: language) {
-            Label(latchText, systemImage: "hand.raised.fill")
-                .font(LadylandFont.caption.bold())
-                .foregroundColor(theme.semanticWarningText)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(theme.semanticWarningSubtle))
-        }
+        .padding(CreoUITokens.spacingM)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -437,19 +449,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var workspaceContent: some View {
-        switch appState.windowPlacement.workspaceTab {
+        switch shellState.workspaceTab {
         case .play:
-            VStack(spacing: CreoUITokens.spacingXs) {
-                PluginChainBarView(slot: appState.rack.selectedSlot)
-                FocusPaneView(
-                    slot: appState.rack.selectedSlot,
-                    hosted: appState.focusPaneView,
-                    editorOnScreen: appState.editors.isOpenOnScreen(for: appState.rack.selectedSlot),
-                    thumbnail: appState.thumbnails.image(for: appState.rack.selectedSlot),
-                    onOpenWindow: { appState.openEditor(for: appState.rack.selectedSlot) }
-                )
-            }
-            .padding(.top, CreoUITokens.spacingXs)
+            playStageContent
         case .story:
             embeddedPane(.story)
         case .mixer:
@@ -471,180 +473,240 @@ struct ContentView: View {
         }
     }
 
-    /// ワークスペース（タブ + 主役面）と 64 Track レーンを上下に並べる。
     @ViewBuilder
-    private var mainColumn: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: CreoUITokens.spacingM) {
-                VStack(spacing: 0) {
-                    workspaceTabs
-                    Divider()
-                    workspaceContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+    private var playStageContent: some View {
+        let locked = shellState.isDestructiveEditLocked
+        VStack(spacing: CreoUITokens.spacingXs) {
+            PlayStripHeaderBar(rack: appState.rack, lens: shellState.lens)
 
-                trackLane
-
-                if let error = appState.startupError {
-                    CreoToast(title: language.text("Error", "エラー", "Fehler"), description: error.resolve(in: language), variant: .error) {
-                        appState.startupError = nil
+            if appState.isMasterStripFocused {
+                MasterChainBarView(
+                    master: appState.rack.masterStrip,
+                    isPerformanceLocked: locked
+                )
+                let activeNode = appState.rack.masterStrip.focusedNode
+                FocusPaneNodeView(
+                    activeNode: activeNode,
+                    fallbackTitle: "Master",
+                    hosted: appState.focusPaneView,
+                    editorOnScreen: activeNode.map { appState.editors.isOpenOnScreen($0.id) } ?? false,
+                    thumbnail: nil,
+                    onOpenWindow: {
+                        if let activeNode { appState.openEditor(for: activeNode, slotIndex: nil) }
                     }
-                }
-            }
-            .padding(.bottom, 22)  // footer 常駐分の逃げ
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // footer — ウィンドウ下端に常駐。キーバインドの説明テキストは
-            // 2026-08-13 にオフ（mako「一覧上の説明テキスト、オミット」。
-            // 操作の知識: クリック=ロード/選択 1-8=選択 ⌘矢印=カーソル
-            // ⌘⏎=draft 昇格 ←→=順送り ↑↓=音量 番号ドラッグ=並び替え Esc=全消音）
-            HStack {
-                rotoStatusFooter
-                FloorBurstFooter(link: appState.floorBurst) { kind, label in
-                    appState.sendFloorBurstCue(kind, label: label)
-                }
-                Spacer()
-
-                // PC キーボード演奏モード中の常駐表示（Tab で切替。
-                // ⚠️ モードが見えないと「キーが効かない」に見える）
-                if appState.playModeOn {
-                    Label(
-                        language.text(
-                            "Play Mode C\(appState.keyPlay.octave) (Tab to exit, Z/X for octave)",
-                            "演奏モード C\(appState.keyPlay.octave)（Tab 解除 / Z・X オクターブ）",
-                            "Spielmodus C\(appState.keyPlay.octave) (Tab beendet, Z/X wechselt Oktave)"
-                        ),
-                        systemImage: "pianokeys")
-                        .font(LadylandFont.caption)
-                        .foregroundColor(theme.brandPrimary)
-                }
-
-                // 出力の誤ルート警告 — Zenith 2 / L6max 以外に出ている時だけ現れる
-                // （mako 裁定 2026-08-01。正常時は何も出ない = 静かなのが健康。
-                // 「内蔵スピーカーに向いたまま気づかない」事故の再発防止）。
-                // ⚠️ **リグ（Keystage / ROTO）が居ないときは黙る**（監査 2026-08-09
-                // C-2）— 機材ゼロのデモでは内蔵スピーカーが正常で、常時オレンジは
-                // 「正常が警告状態」という嘘になる。ライブ = リグが居る、で判定
-                if let output = appState.currentOutputInfo,
-                   appState.keystage.connected || appState.roto.connected,
-                   !OutputDevice.isExpectedLiveOutput(name: output.name) {
-                    Button(action: { appState.openSettings() }) {
-                        Label(language.text(
-                            "Output: \(output.name)",
-                            "出力: \(output.name)",
-                            "Ausgang: \(output.name)"
-                        ), systemImage: "speaker.badge.exclamationmark")
-                            .font(LadylandFont.caption)
-                            .foregroundColor(theme.semanticWarningText)
+                )
+            } else if case .bus(let idx) = appState.rack.activeStrip,
+                      appState.rack.buses.indices.contains(idx) {
+                let bus = appState.rack.buses[idx]
+                BusChainBarView(bus: bus, isPerformanceLocked: locked)
+                let activeNode = bus.focusedNode
+                FocusPaneNodeView(
+                    activeNode: activeNode,
+                    fallbackTitle: bus.busName,
+                    hosted: appState.focusPaneView,
+                    editorOnScreen: activeNode.map { appState.editors.isOpenOnScreen($0.id) } ?? false,
+                    thumbnail: nil,
+                    onOpenWindow: {
+                        if let activeNode { appState.openEditor(for: activeNode, slotIndex: nil) }
                     }
-                    .buttonStyle(.borderless)
-                    .help(language.text(
-                        "Output is routed outside Zenith 2 / L6max. Click to open Settings.",
-                        "Zenith 2 / L6max 以外に出力中 — クリックで設定を開く",
-                        "Ausgang läuft über ein anderes Gerät als Zenith 2 / L6max. Klicken, um Einstellungen zu öffnen."
-                    ))
-                }
-
-                // Editor Mode の toggle（D-7: 手動のみ — floating button + ⌘E）
-                Button {
-                    appState.editorModeOn.toggle()
-                } label: {
-                    Image(systemName: "slider.horizontal.2.square")
-                        .foregroundColor(
-                            appState.editorModeOn ? theme.brandPrimary : theme.textSecondary)
-                }
-                .buttonStyle(.borderless)
-                .keyboardShortcut("e", modifiers: .command)
-                .help(language.text(
-                    "Editor Mode (⌘E) — adjust values live",
-                    "Editor Mode（⌘E）— 定数を live で触る",
-                    "Editormodus (⌘E) — Werte live ändern"
-                ))
-
-                Button(action: { appState.openDebug() }) {
-                    Image(systemName: "ladybug")
-                        .foregroundColor(theme.textSecondary)
-                }
-                .buttonStyle(.borderless)
-                .keyboardShortcut("d", modifiers: .command)
-                .help(language.text("Debug Log (⌘D)", "Debug ログ（Cmd+D）", "Debug-Protokoll (⌘D)"))
-
-                #if !LADYLAND_APP_STORE
-                if let version = appDelegate.availableUpdateVersion {
-                    Button(action: appDelegate.checkForUpdates) {
-                        Label(language.text("Update Available", "更新あり", "Update verfügbar"), systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundColor(theme.textSecondary)
-                    .disabled(!appDelegate.canCheckForUpdates)
-                    .help(language.text(
-                        "Review version \(version) before choosing to install and relaunch.",
-                        "バージョン \(version) を確認。適用・再起動は確認後に選べます",
-                        "Version \(version) prüfen. Danach Installation und Neustart auswählen."
-                    ))
-                }
-
-                #endif
-
-                Menu {
-                    ForEach(AppLanguage.allCases) { option in
-                        Button {
-                            appState.windowPlacement.language = option
-                        } label: {
-                            if option == language {
-                                Label(option.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(option.displayName)
-                            }
-                        }
-                    }
-                } label: {
-                    Text(language.rawValue.uppercased())
-                        .font(LadylandFont.caption)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help(language.text("Language", "言語", "Sprache"))
-
-                Button(action: { appState.openSettings() }) {
-                    Image(systemName: "gearshape")
-                        .foregroundColor(theme.textSecondary)
-                }
-                .buttonStyle(.borderless)
-                .keyboardShortcut(",", modifiers: .command)
-                .help(language.text("Settings (⌘,)", "設定（Cmd+,）", "Einstellungen (⌘,)"))
+                )
+            } else {
+                PluginChainBarView(
+                    slot: appState.rack.selectedSlot,
+                    isPerformanceLocked: locked
+                )
+                FocusPaneView(
+                    slot: appState.rack.selectedSlot,
+                    hosted: appState.focusPaneView,
+                    editorOnScreen: appState.editors.isOpenOnScreen(for: appState.rack.selectedSlot),
+                    thumbnail: appState.thumbnails.image(for: appState.rack.selectedSlot),
+                    onOpenWindow: { appState.openEditor(for: appState.rack.selectedSlot) }
+                )
             }
         }
-        .padding(CreoUITokens.spacingL)
-        // トラック列は中央のまま R Area の幅変化に追随する
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, CreoUITokens.spacingXs)
     }
 
-    /// サービスの設定状態。旧いローカルの影を「同期済み」として表示しない。
+    // MARK: - downEdge (Tiles Deck / Mini Mixer / Collapsed)
+
     @ViewBuilder
-    private var rotoStatusFooter: some View {
-        let device = appState.midiUse.devices.first { $0.gearID == "roto" }
-        Group {
-            if device?.present != true {
-                Text(language.text("ROTO: Disconnected", "ROTO: 未接続", "ROTO: Getrennt")).foregroundColor(theme.textTertiary)
-            } else if device?.configuring == true || appState.midiUse.rotoConfiguring {
-                Text(language.text("ROTO: Configuring…", "ROTO: 設定中…", "ROTO: Wird eingerichtet …")).foregroundColor(theme.textSecondary)
-            } else if device?.configError != nil || appState.midiUse.rotoSetupError != nil {
-                Text(language.text("ROTO: Setup Error", "ROTO: 設定エラー", "ROTO: Einrichtungsfehler")).foregroundColor(theme.semanticWarningText)
-                    .help(language.text(
-                        "See MIDI Gear in Settings for details.",
-                        "設定の MIDI 機材で詳細を確認できます",
-                        "Details unter MIDI-Geräte in den Einstellungen."
-                    ))
-            } else if case .failed = appState.rotoSetupSync.status {
-                Text(language.text("ROTO: Write Error", "ROTO: 書き込みエラー", "ROTO: Schreibfehler")).foregroundColor(theme.semanticWarningText)
-                    .help(appState.rotoSetupSync.message(in: language) ?? "")
-            } else {
-                let status = appState.rotoSetupSync.message(in: language) ?? language.text("Ready", "待機中", "Bereit")
-                Text("ROTO: \(status)").foregroundColor(theme.textTertiary)
+    private var bottomStageDock: some View {
+        let mode = shellState.currentPosture.downEdgeMode
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(theme.surfaceBorder)
+                .frame(height: 1)
+
+            HStack(spacing: CreoUITokens.spacingXs) {
+                ForEach(DownEdgeMode.allCases, id: \.self) { candidate in
+                    let isSelected = mode == candidate
+                    Button {
+                        var updated = shellState
+                        updated.setDownEdgeMode(candidate)
+                        shellState = updated
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: candidate.icon)
+                                .font(.system(size: 10))
+                            Text(candidate.localizedTitle(in: language))
+                                .font(LadylandFont.caption)
+                        }
+                        .foregroundColor(isSelected ? theme.brandPrimary : theme.textTertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                .fill(isSelected ? theme.brandPrimarySubtle : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, CreoUITokens.spacingM)
+            .padding(.vertical, 3)
+            .background(theme.surfaceBgSubtle)
+
+            switch mode {
+            case .tiles:
+                trackLane
+                    .padding(.horizontal, CreoUITokens.spacingM)
+                    .padding(.vertical, CreoUITokens.spacingXs)
+                    .background(theme.surfaceBgBase)
+            case .miniMixer:
+                compactMiniMixerStrip
+                    .padding(.horizontal, CreoUITokens.spacingM)
+                    .padding(.vertical, CreoUITokens.spacingXs)
+                    .background(theme.surfaceSurface)
+            case .collapsed:
+                EmptyView()
             }
         }
-        .font(LadylandFont.caption)
+    }
+
+    private var compactMiniMixerStrip: some View {
+        HStack(spacing: CreoUITokens.spacingS) {
+            let isBuses = appState.xtouch.layer == .buses
+            Button {
+                appState.xtouch.toggleLayer()
+            } label: {
+                Text(isBuses ? "B1–B8" : "T\(appState.xtouch.bank.start + 1)–T\(min(appState.xtouch.bank.start + 8, appState.rack.slots.count))")
+                    .font(LadylandFont.badgeNumber)
+                    .foregroundColor(theme.brandPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.brandPrimarySubtle))
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+            .help(language.text("Toggle Tracks ⇄ Buses", "Tracks ⇄ Buses 切替", "Tracks ⇄ Busse wechseln"))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if isBuses {
+                        ForEach(appState.rack.buses) { bus in
+                            miniStripCard(
+                                title: "B\(bus.index + 1)",
+                                subtitle: bus.busName,
+                                gain: Binding(get: { bus.gain }, set: { appState.setBusGain(bus, to: $0) }),
+                                mute: bus.mute,
+                                solo: bus.solo,
+                                selected: !appState.isMasterStripFocused && appState.rack.activeStrip == .bus(bus.index),
+                                onSelect: { appState.selectBus(bus.index) },
+                                onMute: { appState.toggleBusMute(bus) },
+                                onSolo: { bus.solo.toggle(); appState.xtouch.onChange() }
+                            )
+                        }
+                    } else {
+                        ForEach(appState.xtouch.bank.indices(trackCount: appState.rack.slots.count), id: \.self) { idx in
+                            let slot = appState.rack.slots[idx]
+                            miniStripCard(
+                                title: "T\(idx + 1)",
+                                subtitle: slot.trackName ?? "—",
+                                gain: Binding(get: { slot.gain }, set: { appState.setGain(slot, to: $0) }),
+                                mute: slot.mute,
+                                solo: slot.solo,
+                                selected: !appState.isMasterStripFocused && appState.rack.activeStrip == .track(idx),
+                                onSelect: { appState.select(idx) },
+                                onMute: { appState.toggleMute(slot) },
+                                onSolo: { slot.solo.toggle(); appState.xtouch.onChange() }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Divider().frame(height: 62)
+
+            miniStripCard(
+                title: "MST",
+                subtitle: "Master",
+                gain: Binding(get: { appState.rack.masterGain }, set: { appState.xtouch.setMaster($0) }),
+                mute: false,
+                solo: false,
+                selected: appState.isMasterStripFocused,
+                onSelect: { appState.selectMasterStrip() },
+                onMute: nil,
+                onSolo: nil
+            )
+        }
+        .frame(height: 76)
+    }
+
+    private func miniStripCard(
+        title: String,
+        subtitle: String,
+        gain: Binding<Float>,
+        mute: Bool,
+        solo: Bool,
+        selected: Bool,
+        onSelect: @escaping () -> Void,
+        onMute: (() -> Void)?,
+        onSolo: (() -> Void)?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button(action: onSelect) {
+                    Text("\(title) \(subtitle)")
+                        .font(LadylandFont.caption.weight(selected ? .semibold : .regular))
+                        .foregroundColor(selected ? theme.brandPrimary : theme.textPrimary)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 2)
+                if let onMute {
+                    Button(action: onMute) {
+                        Text("M")
+                            .font(LadylandFont.captionNumber)
+                            .foregroundColor(mute ? theme.semanticErrorText : theme.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let onSolo {
+                    Button(action: onSolo) {
+                        Text("S")
+                            .font(LadylandFont.captionNumber)
+                            .foregroundColor(solo ? theme.semanticWarningText : theme.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Slider(value: gain, in: 0...1)
+                .controlSize(.mini)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(width: 118)
+        .background(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .fill(selected ? theme.surfaceBgEmphasis : theme.surfaceBgSubtle)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .stroke(selected ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+        )
     }
 
     // MARK: - トラックレーン（横一列。mako 裁定 2026-08-02）
@@ -683,12 +745,22 @@ struct ContentView: View {
                             onOpenEditor: { appState.openEditor(for: slot) },
                             onOpenAssign: {
                                 appState.select(slot.index)
-                                assignSidebarExpanded = true
+                                var updated = shellState
+                                updated.navigateRightRail(route: "/strip")
+                                updated.setRightPeekOpen(true)
+                                shellState = updated
                             },
                             onToggleMute: { appState.toggleMute(slot) },
-                            onDragChanged: { dragChanged(slot.index, $0) },
-                            onDragEnded: { dragEnded($0) },
-                            compact: true
+                            onDragChanged: { value in
+                                guard !shellState.isDestructiveEditLocked else { return }
+                                dragChanged(slot.index, value)
+                            },
+                            onDragEnded: { value in
+                                guard !shellState.isDestructiveEditLocked else { return }
+                                dragEnded(value)
+                            },
+                            compact: true,
+                            isPerformanceLocked: shellState.isDestructiveEditLocked
                         )
                         .scaleEffect(drag?.sourceIndex == slot.index ? 1.04 : 1)
                         .shadow(
@@ -769,7 +841,7 @@ struct ContentView: View {
                         }
                         // 席を空にする（今の姿は draft として棚に残る —
                         // タイルメニューから着せ直せる）
-                        if slot.audioUnit != nil {
+                        if slot.audioUnit != nil && !shellState.isDestructiveEditLocked {
                             Divider()
                             Button(language.text("Remove Instrument", "音源を外す（空にする）", "Instrument entfernen"), role: .destructive) {
                                 appState.unload(slot)
@@ -845,15 +917,6 @@ struct ContentView: View {
         (drag?.sourceIndex == index || settle?.source == index) ? 10 : 0
     }
 
-    /// ドラッグ / 着地中のタイルがいる行（バンク）を他の行より上に
-    private func rowZIndex(for bank: Int) -> Double {
-        let range = (bank * InstrumentRack.visibleCount)..<((bank + 1) * InstrumentRack.visibleCount)
-        if let source = drag?.sourceIndex ?? settle?.source, range.contains(source) {
-            return 10
-        }
-        return 0
-    }
-
     private func dragChanged(_ index: Int, _ value: DragGesture.Value) {
         guard settle == nil else { return }  // 着地アニメ中は新規ドラッグを受けない
         drag = TileDragState(
@@ -923,7 +986,11 @@ struct ContentView: View {
         // `.textSelection(.enabled)` を付けた Text も NSTextView になるので、
         // ログの行を一度クリックしただけで ⌥←→ が死んでいた
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable {
-            return false
+            if shellState.allowsTextFieldEditing {
+                return false
+            }
+            // Perform レンズ中はメイン画面内 TextField にフォーカスを奪わせず、Esc Panic 等のライブキーを確実に通す
+            NSApp.keyWindow?.makeFirstResponder(nil)
         }
         // Esc = パニック（全消音）。**ライブの最後の砦** — 音が残ったら
         // 何をおいてもまず止められる手段が要る。修飾キー無しで即座に効かせる
@@ -967,7 +1034,8 @@ struct ContentView: View {
             case 124: appState.selectOffset(+1); return true
             case 126: appState.selectOffset(-InstrumentRack.visibleCount); return true
             case 125: appState.selectOffset(+InstrumentRack.visibleCount); return true
-            case 36:  // Cmd+Return = アクティブ draft を空きトラックへ昇格
+            case 36:  // Cmd+Return = アクティブ draft を空きトラックへ昇格（Perform ロック中は抑止）
+                guard !shellState.isDestructiveEditLocked else { return true }
                 appState.promoteDraft()
                 return true
             default: break
@@ -1060,6 +1128,7 @@ struct SlotView: View {
     /// 圧縮時はエディタ/割当ボタンを畳む（エディタは focus pane、割当は
     /// R Area から届く — タイル上の複製を削る）
     var compact = false
+    var isPerformanceLocked = false
 
     /// billboard（規則的に並ぶタイルの面 — mako 命名 2026-08-01）の 1 枚。
     /// 幅はフルスクリーン 13" に 8 列 + ドラム列 + R Area が収まる上限から逆算
@@ -1101,6 +1170,7 @@ struct SlotView: View {
                 }
                 .contentShape(Rectangle())
                 .onHover { hovering in
+                    guard !isPerformanceLocked else { return }
                     if hovering { NSCursor.openHand.push() } else { NSCursor.pop() }
                 }
                 .gesture(
@@ -1131,9 +1201,18 @@ struct SlotView: View {
                 }
             }
 
-            CatalogMenu(
-                current: slot.displayName, drafts: slot.drafts, catalog: catalog,
-                onLoad: onLoad, onActivateDraft: onActivateDraft)
+            if isPerformanceLocked {
+                Text(slot.trackName ?? language.text("(empty)", "（空き）", "(leer)"))
+                    .font(LadylandFont.body)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundColor(slot.trackName == nil ? theme.textTertiary : theme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                CatalogMenu(
+                    current: slot.displayName, drafts: slot.drafts, catalog: catalog,
+                    onLoad: onLoad, onActivateDraft: onActivateDraft)
+            }
 
             // 顔（サムネ）とメーターを横に並べる（mako 裁定 2026-08-01
             // 「メータをアイコンの右に持ってこよう」— 縦長のカードを詰める）
@@ -1367,56 +1446,5 @@ struct LevelBar: View {
         }
         .frame(width: 4, height: height)
         .animation(.linear(duration: 0.05), value: level)
-    }
-}
-
-private struct FloorBurstFooter: View {
-    @Environment(\.appLanguage) private var language
-    @Environment(\.creoTheme) private var theme
-    @ObservedObject var link: FloorBurstLink
-    let sendCue: (String, String) -> Void
-    @State private var showing = false
-
-    private enum Cue: String, CaseIterable {
-        case drop = "Drop"
-        case breakCue = "Break"
-        case blackout = "Blackout"
-        case downbeat = "Downbeat"
-
-        func title(in language: AppLanguage) -> String {
-            switch self {
-            case .drop: language.text(rawValue, "ドロップ", "Drop")
-            case .breakCue: language.text(rawValue, "ブレイク", "Break")
-            case .blackout: language.text(rawValue, "暗転", "Blackout")
-            case .downbeat: language.text(rawValue, "小節頭", "Taktanfang")
-            }
-        }
-    }
-
-    var body: some View {
-        Button(language.floorBurstStatus(enabled: link.enabled, connected: link.connected)) {
-            showing.toggle()
-        }
-            .buttonStyle(.plain)
-            .font(LadylandFont.caption)
-            .foregroundColor(link.connected ? theme.semanticSuccessText : theme.textTertiary)
-            .popover(isPresented: $showing, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                    Toggle(language.text("Send FloorBurst", "FloorBurst 送出", "FloorBurst senden"), isOn: Binding(
-                        get: { link.enabled }, set: { link.setEnabled($0) }))
-                        .disabled(!link.canEnable)
-                    Divider()
-                    VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                        ForEach(Cue.allCases, id: \.self) { cue in
-                            Button("Cue: \(cue.title(in: language))") {
-                                sendCue(cue.rawValue.lowercased(), cue.rawValue)
-                                showing = false
-                            }
-                        }
-                    }
-                    .disabled(!link.connected)
-                }
-                .padding(CreoUITokens.spacingM)
-            }
     }
 }

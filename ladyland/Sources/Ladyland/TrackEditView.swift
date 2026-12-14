@@ -34,6 +34,7 @@ struct TrackEditPanel: View {
     /// default 一式の持ち運び（環境のコピー — 書き出し / 読み込み）
     let onExportDefaults: () -> Void
     let onImportDefaults: () -> Void
+    var isPerformanceLocked: Bool = false
 
     /// 入力中の下書き（確定は submit / フォーカス外れ — 1 文字ごとに
     /// 保存 + MIXER 席名が揺れるのを避ける）
@@ -48,16 +49,27 @@ struct TrackEditPanel: View {
                     .foregroundColor(theme.textSecondary)
                 RotoColorChip(
                     current: slot.rotoColor, onPick: { onColorChanged($0) }, size: 16)
-                TextField(
-                    slot.displayName ?? language.text("Track Name", "トラック名", "Track-Name"), text: $nameDraft,
-                    onCommit: { onNameChanged(nameDraft) }
-                )
-                .textFieldStyle(.roundedBorder)
-                .help(language.text(
-                    "Track name. Leave blank to use the plug-in name. Also shown on the ROTO MIXER setup.",
-                    "トラック名（空 = プラグイン名。MIXER 冊の席名にも出る）",
-                    "Track-Name. Leer lassen, um den Plug-in-Namen zu verwenden. Erscheint auch im ROTO-MIXER-Setup."
-                ))
+                if isPerformanceLocked {
+                    Text(slot.trackName ?? language.text("(Empty)", "（空き）", "(Leer)"))
+                        .font(LadylandFont.body)
+                        .foregroundColor(theme.textPrimary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField(
+                        slot.displayName ?? language.text("Track Name", "トラック名", "Track-Name"), text: $nameDraft,
+                        onCommit: { onNameChanged(nameDraft) }
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .help(language.text(
+                        "Track name. Leave blank to use the plug-in name. Also shown on the ROTO MIXER setup.",
+                        "トラック名（空 = プラグイン名。MIXER 冊の席名にも出る）",
+                        "Track-Name. Leer lassen, um den Plug-in-Namen zu verwenden. Erscheint auch im ROTO-MIXER-Setup."
+                    ))
+                }
+                StripPeakHoldBadge(peakHold: slot.peakHold, clipped: slot.clipped) {
+                    slot.resetPeakHold()
+                }
             }
 
             // ── 出音（gain + ミュート）──────────────────────
