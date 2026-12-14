@@ -1228,7 +1228,7 @@ final class AppState: ObservableObject {
                     parameters: parameters,
                     defaultNodeID: instNode.id)
             }
-            windowPlacement.workspaceTab = .play
+            windowPlacement.workspaceTab = .compose
             select(StarterSet.selectedTrack)
             updateRouting()
             autosaveReady = true
@@ -2414,10 +2414,33 @@ final class AppState: ObservableObject {
         NSLog("panic: all notes off")
     }
 
-    /// `MetaFocus`（Center Z軸デプス設定レイヤ）をトグル開閉する
+    private func engageMetaFocusRecession() {
+        focusRestoreGeneration &+= 1
+        if !isFocusPaneReceded {
+            recededFocusSnapshot = captureFocusPaneSnapshot()
+        }
+        isFocusPaneReceded = true
+    }
+
+    /// `MetaFocus` の `Studio`（結線・3D 機材机）レイヤをトグル開閉する（`Settings` 展開中なら閉じずに `Studio` へ切り替える）
+    func toggleStudio(animated: Bool = true) {
+        if metaFocus.activeSurface == .studio {
+            closeMetaFocus(animated: animated)
+        } else {
+            openStudio()
+        }
+    }
+
+    /// `MetaFocus` で `Studio`（結線・3D 機材机）レイヤを前面展開する
+    func openStudio() {
+        engageMetaFocusRecession()
+        metaFocus.openStudio()
+    }
+
+    /// `MetaFocus` の設定レイヤをトグル開閉する（`Studio` 展開中なら閉じずに `Settings` へ切り替える）
     func toggleSettings(animated: Bool = true) {
-        if metaFocus.isFocused {
-            closeSettings(animated: animated)
+        if metaFocus.activeSurface == .settings {
+            closeMetaFocus(animated: animated)
         } else {
             openSettings(tab: nil)
         }
@@ -2425,17 +2448,13 @@ final class AppState: ObservableObject {
 
     /// `MetaFocus` で設定レイヤを前面展開する（タブ指定で文脈直行オープン可）
     func openSettings(tab: SettingsTab? = nil) {
-        focusRestoreGeneration &+= 1
-        if !isFocusPaneReceded {
-            recededFocusSnapshot = captureFocusPaneSnapshot()
-        }
-        isFocusPaneReceded = true
+        engageMetaFocusRecession()
         metaFocus.openSettings(tab: tab)
     }
 
-    /// `MetaFocus` を閉じて奥で待機していた直前の Stage を手前へ復帰させる。
-    /// カード退場アニメーション完了まで `isFocusPaneReceded` を保持し、AppKit `NSView` が退場中の設定カードを貫通しないようにする。
-    func closeSettings(animated: Bool = true) {
+    /// `MetaFocus`（`Studio` / `Settings`）を閉じて奥で待機していた直前の Stage を手前へ復帰させる。
+    /// カード退場アニメーション完了まで `isFocusPaneReceded` を保持し、AppKit `NSView` が退場中のメタカードを貫通しないようにする。
+    func closeMetaFocus(animated: Bool = true) {
         guard metaFocus.isFocused else { return }
         if let window = NSApp?.keyWindow, window.firstResponder is NSTextView {
             window.makeFirstResponder(nil)
@@ -2459,6 +2478,10 @@ final class AppState: ObservableObject {
             self.isFocusPaneReceded = false
             self.recededFocusSnapshot = nil
         }
+    }
+
+    func closeSettings(animated: Bool = true) {
+        closeMetaFocus(animated: animated)
     }
 
     /// 現在表示対象の `PluginNode` に一致する場合のみ退避スナップショットを返す（別ストリップへ切り替えた場合は新ノードの thumbnail へ自動フォールバック）。

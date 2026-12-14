@@ -23,43 +23,141 @@ enum WindowMode: String, Codable, CaseIterable {
     case windowed
 }
 
-enum WorkspaceTab: String, Codable, CaseIterable {
-    case play, story, mixer, studio
+/// 左レール 1 軸の 5 動詞ステージ (`Compose / Play / Mix / Edit / Produce`、`1 = B` 裁定)。
+/// 旧 `window.json` / `window.kdl` の `"mixer"`, `"story"`, `"studio"` や旧 `stageLens` 付き設定も後方互換で読み替える。
+enum WorkspaceTab: String, CaseIterable, Sendable {
+    case compose, play, mix, edit, produce
 
     var title: String {
         switch self {
+        case .compose: "Compose"
         case .play: "Play"
-        case .story: SurfaceTab.story.title
-        case .mixer: "Mixer"
-        case .studio: "Studio"
+        case .mix: "Mix"
+        case .edit: "Edit"
+        case .produce: "Produce"
         }
     }
 
     var icon: String {
         switch self {
+        case .compose: "square.stack.3d.up"
         case .play: "pianokeys.inverse"
-        case .story: SurfaceTab.story.icon
-        case .mixer: "slider.horizontal.3"
-        case .studio: "cable.connector"
+        case .mix: "slider.horizontal.3"
+        case .edit: "waveform.path.ecg"
+        case .produce: "waveform.badge.mic"
         }
     }
 
     func localizedTitle(in language: AppLanguage) -> String {
         switch self {
-        case .play: language.text("Play", "演奏", "Play")
-        case .story: SurfaceTab.story.localizedTitle(in: language)
-        case .mixer: SurfaceTab.mixer.localizedTitle(in: language)
-        case .studio: language.text("Studio", "スタジオ", "Studio")
+        case .compose: language.text("Compose", "Compose（仕込み）", "Compose")
+        case .play: language.text("Play", "Play（演奏）", "Play")
+        case .mix: language.text("Mix", "Mix（ミキサー）", "Mix")
+        case .edit: language.text("Edit", "Edit（ストーリー）", "Edit")
+        case .produce: language.text("Produce", "Produce（仕上げ）", "Produce")
+        }
+    }
+
+    func localizedTooltip(in language: AppLanguage) -> String {
+        switch self {
+        case .compose:
+            return language.text(
+                "Compose — Build chains, load plug-ins & map macros",
+                "Compose（仕込み）— 直列チェーン構築・音源ロード・マクロ割当",
+                "Compose — Ketten aufbauen, Plug-ins laden & Makros zuweisen"
+            )
+        case .play:
+            return language.text(
+                "Play — Maximized live stage (destructive edits & text fields locked)",
+                "Play（本番演奏）— 最大化ステージ（破壊的編集・テキスト入力をロック）",
+                "Play — Maximierte Live-Bühne (destruktive Änderungen & Textfelder gesperrt)"
+            )
+        case .mix:
+            return language.text(
+                "Mix — 64-Track ⇄ Bus 1–8 + Master mixer",
+                "Mix（ミキサー）— 64 Track ⇄ Bus 1–8 + Master フルミキサー",
+                "Mix — 64-Track ⇄ Bus 1–8 + Master-Mixer"
+            )
+        case .edit:
+            return language.text(
+                "Edit — Story pattern & timeline editor",
+                "Edit（ストーリー）— パターン・タイムライン編集",
+                "Edit — Story-Pattern- & Timeline-Editor"
+            )
+        case .produce:
+            return language.text(
+                "Produce — Master WAV Bounce, Mini Mixer & Snapshot finalize",
+                "Produce（仕上げ）— Master WAV バウンス・Mini Mixer・スナップショット確定",
+                "Produce — Master-WAV-Bounce, Mini-Mixer & Snapshot-Finalisierung"
+            )
         }
     }
 
     var paneID: PaneID? {
         switch self {
-        case .play: nil
-        case .story: .story
-        case .mixer: .xtouch
-        case .studio: .jack
+        case .compose, .play, .produce: nil
+        case .mix: .xtouch
+        case .edit: .story
         }
+    }
+
+    var isPerformanceLocked: Bool {
+        self == .play
+    }
+
+    var isProduceStage: Bool {
+        self == .produce
+    }
+}
+
+extension WorkspaceTab: Codable {
+    static func fromSavedRawValue(_ raw: String) -> WorkspaceTab? {
+        if let direct = WorkspaceTab(rawValue: raw) {
+            return direct
+        }
+        switch raw {
+        case "mixer": return .mix
+        case "story": return .edit
+        case "studio": return .compose
+        case "perform": return .play
+        default: return nil
+        }
+    }
+
+    /// 旧 3×4 構成 (`stageLens` + `workspaceTab`) からの起動復元マイグレーションを含む解決。
+    static func resolveFromPreferences(
+        workspaceTab: WorkspaceTab?,
+        legacyStageLens: CUStageLens?
+    ) -> WorkspaceTab {
+        if let lens = legacyStageLens {
+            // 旧設定で workspaceTab が未設定、または旧既定 "play"（チェーン画面）で保存されていた場合は、
+            // 実際の作業モードを表していた stageLens (compose / perform / produce) を対応する動詞へ引き継ぐ
+            if workspaceTab == nil || workspaceTab == .play {
+                switch lens {
+                case .compose: return .compose
+                case .perform: return .play
+                case .produce: return .produce
+                }
+            }
+        }
+        return workspaceTab ?? .compose
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let value = Self.fromSavedRawValue(raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown WorkspaceTab: \(raw)"
+            )
+        }
+        self = value
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -543,7 +641,7 @@ extension WindowPreferences {
             prefs.assignTab = SurfaceTab(rawValue: raw)
         }
         if let raw = root["workspace-tab"]?.stringValue {
-            prefs.workspaceTab = WorkspaceTab(rawValue: raw)
+            prefs.workspaceTab = WorkspaceTab.fromSavedRawValue(raw)
         }
         if let raw = root["language"]?.stringValue {
             prefs.language = AppLanguage(rawValue: raw)
@@ -677,15 +775,19 @@ final class WindowPlacementController: ObservableObject {
     }
 
     var workspaceTab: WorkspaceTab {
-        get { prefs.workspaceTab ?? .play }
+        get { stageShell.workspaceTab }
         set {
-            let needsPrefsUpdate = newValue != prefs.workspaceTab
             let needsShellUpdate = stageShell.workspaceTab != newValue || stageShell.currentPosture.leftPeekOpen
-            guard needsPrefsUpdate || needsShellUpdate else { return }
+            let needsPrefsUpdate = prefs.workspaceTab != newValue
+            guard needsShellUpdate || needsPrefsUpdate else { return }
             objectWillChange.send()
-            prefs.workspaceTab = newValue
-            stageShell.navigateLeftRail(route: "/\(newValue.rawValue)")
-            if needsPrefsUpdate {
+            var updated = stageShell
+            updated.selectStage(newValue)
+            updated.setLeftPeekOpen(false)
+            if updated != stageShell {
+                stageShell = updated
+            } else {
+                prefs.workspaceTab = newValue
                 scheduleSave()
             }
         }
@@ -821,16 +923,18 @@ final class WindowPlacementController: ObservableObject {
         lastSaved = existsAtTarget ? loaded : nil
         mode = prefs.mode
 
-        if prefs.stageLens != nil || prefs.stagePostures != nil {
+        let resolvedStage = WorkspaceTab.resolveFromPreferences(
+            workspaceTab: prefs.workspaceTab,
+            legacyStageLens: prefs.stageLens
+        )
+        if let savedPostures = prefs.stagePostures {
             self.stageShell = ShinStageShellState(
-                lens: prefs.stageLens ?? .compose,
-                workspaceTab: prefs.workspaceTab ?? .play,
-                postures: prefs.stagePostures ?? [:]
+                workspaceTab: resolvedStage,
+                postures: savedPostures
             )
         } else {
             var initialShell = ShinStageShellState(
-                lens: .compose,
-                workspaceTab: prefs.workspaceTab ?? .play
+                workspaceTab: resolvedStage
             )
             var initialPosture = initialShell.currentPosture
             if let expanded = prefs.assignSidebarExpanded {
@@ -899,7 +1003,7 @@ final class WindowPlacementController: ObservableObject {
 
     private func syncStageShellToPrefs() {
         var next = prefs
-        next.stageLens = stageShell.lens
+        next.stageLens = nil
         next.stagePostures = stageShell.postures
         next.workspaceTab = stageShell.workspaceTab
         let posture = stageShell.currentPosture

@@ -23,16 +23,16 @@ struct ShinMainWindowDockTests {
             shell.navigateLeftRail(route: "/catalog")
             shell.setDownEdgeMode(.collapsed)
             // Produce へ切り替え、右を ROTO、下部を Mini Mixer のまま維持
-            shell.selectLens(.produce)
+            shell.selectStage(.produce)
             shell.navigateRightRail(route: "/roto")
             controller.stageShell = shell
             controller.leftPeekWidth = 332
             controller.flush()
         }
 
-        // 再起動相当: 新しい WindowPlacementController で全レンズ姿勢と左 Peek 幅が復元される
+        // 再起動相当: 新しい WindowPlacementController で全ステージ姿勢と左 Peek 幅が復元される
         let reloaded = WindowPlacementController(storeURL: url)
-        #expect(reloaded.stageShell.lens == .produce)
+        #expect(reloaded.stageShell.workspaceTab == .produce)
         #expect(reloaded.stageShell.currentPosture.rightTab == .roto)
         #expect(reloaded.stageShell.currentPosture.rightPeekOpen)
         #expect(reloaded.stageShell.currentPosture.downEdgeMode == .miniMixer)
@@ -40,7 +40,7 @@ struct ShinMainWindowDockTests {
 
         // Compose に戻すと、再起動前に Compose で開いていた左 Catalog Peek と Collapsed が復元される
         var switched = reloaded.stageShell
-        switched.selectLens(.compose)
+        switched.selectStage(.compose)
         #expect(switched.currentPosture.leftPeekOpen)
         #expect(switched.currentPosture.leftPeekKind == .catalog)
         #expect(switched.currentPosture.downEdgeMode == .collapsed)
@@ -59,11 +59,11 @@ struct ShinMainWindowDockTests {
         let controller = WindowPlacementController(storeURL: url)
         #expect(controller.assignTab == .jack)
         // workspaceTab だけを変えても旧 assignTab == .jack が勝手に .track に上書きされない
-        controller.workspaceTab = .studio
+        controller.workspaceTab = .edit
         controller.flush()
 
         let afterWorkspaceChange = WindowPlacementController(storeURL: url)
-        #expect(afterWorkspaceChange.workspaceTab == .studio)
+        #expect(afterWorkspaceChange.workspaceTab == .edit)
         #expect(afterWorkspaceChange.assignTab == .jack)
 
         // debugLogExpanded = true で右 Rail が /log に開き、assignTab = .roto で /roto へ戻る

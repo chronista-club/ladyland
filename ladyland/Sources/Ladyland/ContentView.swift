@@ -57,17 +57,7 @@ struct ContentView: View {
                 centerStage
             } upEdge: {
                 GlobalStageBarView(
-                    lens: Binding(
-                        get: { shellState.lens },
-                        set: { next in
-                            var updated = shellState
-                            updated.selectLens(next)
-                            shellState = updated
-                            if next.isPerformanceLocked {
-                                NSApp?.keyWindow?.makeFirstResponder(nil)
-                            }
-                        }
-                    ),
+                    stage: shellState.workspaceTab,
                     recorder: appState.masterRecorder
                 )
             } leftEdge: {
@@ -80,7 +70,7 @@ struct ContentView: View {
                             var meta = appState.metaFocus
                             updated.navigateLeftRail(route: route, dismissingMetaFocus: &meta)
                             if meta != appState.metaFocus {
-                                appState.closeSettings()
+                                appState.closeMetaFocus()
                             }
                             shellState = updated
                         },
@@ -137,14 +127,12 @@ struct ContentView: View {
         .frame(minWidth: WindowPlacement.minimumSize.width, minHeight: WindowPlacement.minimumSize.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.surfaceBgBase)
-        .onChange(of: shellState.workspaceTab) { _, _ in
+        .onChange(of: shellState.workspaceTab) { _, next in
             if appState.metaFocus.isFocused {
-                appState.closeSettings()
+                appState.closeMetaFocus()
             }
-        }
-        .onChange(of: shellState.lens) { _, _ in
-            if appState.metaFocus.isFocused {
-                appState.closeSettings()
+            if next.isPerformanceLocked {
+                NSApp?.keyWindow?.makeFirstResponder(nil)
             }
         }
         .onAppear {
@@ -166,9 +154,10 @@ struct ContentView: View {
             CURailDef(
                 id: tab.rawValue,
                 systemImage: tab.icon,
-                labelKey: tab.localizedTitle(in: language),
+                labelKey: tab.localizedTooltip(in: language),
                 route: "/\(tab.rawValue)",
                 order: idx,
+                anchor: .top,
                 peek: nil
             )
         }
@@ -179,6 +168,7 @@ struct ContentView: View {
                 labelKey: LeftPeekKind.catalog.localizedTitle(in: language),
                 route: LeftPeekKind.catalog.route,
                 order: 10,
+                anchor: .bottom,
                 peek: { AnyView(leftCatalogPeek) }
             )
         )
@@ -189,6 +179,7 @@ struct ContentView: View {
                 labelKey: LeftPeekKind.drafts.localizedTitle(in: language),
                 route: LeftPeekKind.drafts.route,
                 order: 11,
+                anchor: .bottom,
                 badge: appState.rack.selectedSlot.drafts.isEmpty ? nil : "\(appState.rack.selectedSlot.drafts.count)",
                 peek: { AnyView(leftDraftsPeek) }
             )
@@ -210,17 +201,22 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Center Stage & Meta Layer (Play / Mixer / Story / Studio ⇄ Meta Focus)
+    // MARK: - Center Stage & Meta Layer (Compose / Play / Mix / Edit / Produce ⇄ Meta Focus: Studio + Settings)
 
     private var centerStage: some View {
         MetaLayerContainer(
             focus: appState.metaFocus,
             margin: appState.windowPlacement.metaFocusMargin,
-            onDismiss: { appState.closeSettings() }
+            onDismiss: { appState.closeMetaFocus() }
         ) {
             stageSurfaceBody
         } metaContent: {
             switch appState.metaFocus.activeSurface {
+            case .studio:
+                StudioMetaView(
+                    isPerformanceLocked: shellState.isDestructiveEditLocked,
+                    onClose: { appState.closeMetaFocus() }
+                )
             case .settings:
                 SettingsMetaView(
                     selectedTab: Binding(
@@ -228,7 +224,7 @@ struct ContentView: View {
                         set: { appState.metaFocus.selectedSettingsTab = $0 }
                     ),
                     isPerformanceLocked: shellState.isDestructiveEditLocked,
-                    onClose: { appState.closeSettings() }
+                    onClose: { appState.closeMetaFocus() }
                 )
             case nil:
                 EmptyView()
@@ -446,26 +442,12 @@ struct ContentView: View {
     @ViewBuilder
     private var workspaceContent: some View {
         switch shellState.workspaceTab {
-        case .play:
+        case .compose, .play, .produce:
             playStageContent
-        case .story:
+        case .edit:
             embeddedPane(.story)
-        case .mixer:
+        case .mix:
             embeddedPane(.xtouch)
-        case .studio:
-            if appState.panes.isOpen(.jack) {
-                DetachedPaneStub(pane: .jack)
-            } else {
-                GeometryReader { geometry in
-                    if geometry.size.width < JackBoardView.wideThreshold {
-                        ScrollView(.horizontal) {
-                            JackBoardView().frame(width: JackBoardView.wideThreshold)
-                        }
-                    } else {
-                        JackBoardView()
-                    }
-                }
-            }
         }
     }
 
@@ -473,7 +455,7 @@ struct ContentView: View {
     private var playStageContent: some View {
         let locked = shellState.isDestructiveEditLocked
         VStack(spacing: CreoUITokens.spacingXs) {
-            PlayStripHeaderBar(rack: appState.rack, lens: shellState.lens)
+            PlayStripHeaderBar(rack: appState.rack, stage: shellState.workspaceTab)
 
             if appState.isMasterStripFocused {
                 MasterChainBarView(
@@ -539,7 +521,7 @@ struct ContentView: View {
     private var bottomStageDock: some View {
         BottomStageDockView(
             mode: shellState.currentPosture.downEdgeMode,
-            lens: shellState.lens,
+            stage: shellState.workspaceTab,
             isPerformanceLocked: shellState.isDestructiveEditLocked,
             xtouch: appState.xtouch,
             recorder: appState.masterRecorder,
@@ -834,14 +816,14 @@ struct ContentView: View {
                     NSApp?.keyWindow?.makeFirstResponder(nil)
                 } else if event.keyCode == 53, !text.hasMarkedText() {
                     NSApp?.keyWindow?.makeFirstResponder(nil)
-                    appState.closeSettings()
+                    appState.closeMetaFocus()
                     return true
                 } else {
                     return false
                 }
             }
             if event.keyCode == 53 {
-                appState.closeSettings()
+                appState.closeMetaFocus()
                 return true
             }
             if !isPageStepKey {

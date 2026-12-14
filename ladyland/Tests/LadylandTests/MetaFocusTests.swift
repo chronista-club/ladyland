@@ -54,26 +54,34 @@ struct MetaFocusTests {
         #expect(!meta.isFocused)
     }
 
-    @Test("直前の Lane (Play / Mixer / Story / Studio) を保持したまま奥から復帰し、左 Rail 操作時は自動で Meta Focus を解除する")
-    func preservesPreviousStageLaneAndDismissesOnRailNavigation() {
-        var shell = ShinStageShellState(lens: .compose, workspaceTab: .story)
+    @Test("直前の 5動詞 Stage を保持したまま Studio / Settings 両サーフェスを往復・復帰でき、左 Rail 操作時は自動で Meta Focus を解除する")
+    func preservesPreviousStageLaneAndSwitchesBetweenStudioAndSettings() {
+        var shell = ShinStageShellState(workspaceTab: .edit)
         var meta = MetaFocusState()
 
+        meta.toggleStudio()
+        #expect(meta.isFocused)
+        #expect(meta.activeSurface == .studio)
+        #expect(shell.workspaceTab == .edit)
+
+        // Studio 展開中に toggleSettings を呼ぶと閉じずにそのまま Settings 面へ切り替わる
         meta.toggleSettings()
         #expect(meta.isFocused)
-        #expect(shell.workspaceTab == .story)
+        #expect(meta.activeSurface == .settings)
 
-        // Settings を閉じれば直前の Story ステージがそのまま手前に復帰する
-        meta.dismiss()
+        // Settings 展開中に toggleStudio を呼ぶと Studio 面へ切り替わり、もう一度 toggleStudio で奥の Edit ステージへ復帰する
+        meta.toggleStudio()
+        #expect(meta.activeSurface == .studio)
+        meta.toggleStudio()
         #expect(!meta.isFocused)
-        #expect(shell.workspaceTab == .story)
+        #expect(shell.workspaceTab == .edit)
 
-        // Meta Focus 展開中に左 Rail の別ステージ (/mixer) を押した場合は自動で Meta Focus を解除してそのステージへ移る
-        meta.toggleSettings()
+        // Meta Focus 展開中に左 Rail の別ステージ (/mix) を押した場合は自動で Meta Focus を解除してそのステージへ移る
+        meta.openStudio()
         #expect(meta.isFocused)
-        shell.navigateLeftRail(route: "/mixer", dismissingMetaFocus: &meta)
+        shell.navigateLeftRail(route: "/mix", dismissingMetaFocus: &meta)
         #expect(!meta.isFocused)
-        #expect(shell.workspaceTab == .mixer)
+        #expect(shell.workspaceTab == .mix)
     }
 
     @MainActor
@@ -110,11 +118,20 @@ struct MetaFocusTests {
     }
 
     @MainActor
-    @Test("AppState.openSettings / closeSettings: FocusPane 退避フラグのライフサイクルと世代ガード")
+    @Test("AppState: Studio / Settings の Meta Focus 相互切替と FocusPane 退避フラグのライフサイクル・世代ガード")
     func appStateFocusPaneRecessionLifecycle() {
         let state = AppState()
         #expect(!state.metaFocus.isFocused)
         #expect(!state.isFocusPaneReceded)
+
+        state.toggleStudio()
+        #expect(state.metaFocus.activeSurface == .studio)
+        #expect(state.isFocusPaneReceded)
+
+        // Studio 展開中に toggleSettings を呼ぶと退避フラグを落とさず Settings へ直接切り替わる
+        state.toggleSettings()
+        #expect(state.metaFocus.activeSurface == .settings)
+        #expect(state.isFocusPaneReceded)
 
         state.openSettings(tab: .snapshots)
         #expect(state.metaFocus.isFocused)
@@ -122,13 +139,13 @@ struct MetaFocusTests {
         #expect(state.isFocusPaneReceded)
 
         // アニメ付きクローズ中は退場カード貫通防止のため isFocusPaneReceded が一時維持される
-        state.closeSettings(animated: true)
+        state.closeMetaFocus(animated: true)
         #expect(!state.metaFocus.isFocused)
         #expect(state.isFocusPaneReceded)
 
         // 即時クローズ完了後は確実に退避フラグとスナップショットが解放される
-        state.openSettings(tab: .audioOutput)
-        state.closeSettings(animated: false)
+        state.openStudio()
+        state.closeMetaFocus(animated: false)
         #expect(!state.metaFocus.isFocused)
         #expect(!state.isFocusPaneReceded)
         #expect(state.recededFocusSnapshot == nil)
@@ -214,7 +231,7 @@ struct MetaFocusTests {
         )
         prefs.assignSidebarExpanded = true
         prefs.assignTab = .roto
-        prefs.workspaceTab = .mixer
+        prefs.workspaceTab = .mix
         prefs.language = .ja
         prefs.debugLogExpanded = false
         prefs.drumPaneExpanded = true

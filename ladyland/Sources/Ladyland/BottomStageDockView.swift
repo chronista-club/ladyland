@@ -11,7 +11,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
     @EnvironmentObject private var appState: AppState
 
     let mode: DownEdgeMode
-    let lens: CUStageLens
+    let stage: WorkspaceTab
     let isPerformanceLocked: Bool
     @ObservedObject var xtouch: XTouchController
     @ObservedObject var recorder: MasterAudioRecorder
@@ -108,7 +108,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
             }
 
             // 3. Produce Finalize Bar (WAV Bounce / Peak Reset / Track Default / .lldata Snapshot)
-            if lens == .produce || recorder.isRecording {
+            if stage.isProduceStage || recorder.isRecording {
                 produceFinalizeBar
             }
         }

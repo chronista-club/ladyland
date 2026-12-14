@@ -351,9 +351,9 @@ struct Lpd8SettingsView: View {
                 if isPerformanceLocked {
                     Label(
                         language.text(
-                            "LPD8 program editing and flash writes are locked in Perform lens.",
-                            "Perform 中は誤操作防止のため LPD8 プログラム編集・本体書込をロックしています",
-                            "LPD8-Programmbearbeitung ist im Perform-Modus gesperrt."
+                            "LPD8 program editing and flash writes are locked in Play stage.",
+                            "Play 中は誤操作防止のため LPD8 プログラム編集・本体書込をロックしています",
+                            "LPD8-Programmbearbeitung ist auf der Play-Bühne gesperrt."
                         ),
                         systemImage: "lock.fill"
                     )

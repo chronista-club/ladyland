@@ -169,6 +169,16 @@ struct LadylandApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(after: .sidebar) {
+                Button(languageStore.language.text(
+                    "Studio (Wiring & Desk)",
+                    "Studio（結線・機材机）",
+                    "Studio (Verkabelung & Tisch)"
+                )) {
+                    appState.toggleStudio()
+                }
+                .keyboardShortcut("j", modifiers: .command)
+            }
             #if !LADYLAND_APP_STORE
             CommandGroup(after: .appInfo) {
                 Button(languageStore.language.text("Check for Updates…", "アップデートを確認…", "Nach Updates suchen …"),

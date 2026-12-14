@@ -42,6 +42,8 @@ struct StarterSetTests {
             #expect(try database.load() == nil)
             await (try app.restoreSession(from: database))?.value
             #expect(app.startupError == nil)
+            #expect(app.windowPlacement.workspaceTab == .compose)
+            #expect(!app.windowPlacement.stageShell.isDestructiveEditLocked)
             #expect(app.rack.selected == 0)
             #expect(app.rack.slots.prefix(4).map(\.customName) == ["E.Piano", "Warm Pad", "Sub Bass", "Drums"])
             #expect(app.rack.slots.prefix(4).map(\.gain) == [0.78, 0.68, 0.75, 0.82])
@@ -95,7 +97,10 @@ struct StarterSetTests {
             try await app.rack.load(LadySampler.catalogEntry, into: app.rack.slots[4])
             let fifth = try #require(app.rack.slots[4].audioUnit)
             let firstEffect = app.rack.engine.outputConnectionPoints(for: fifth, outputBus: 0).first?.node
+            app.windowPlacement.workspaceTab = .edit
             await app.loadStarterSet()
+            #expect(app.windowPlacement.workspaceTab == .compose)
+            #expect(!app.windowPlacement.stageShell.isDestructiveEditLocked)
             #expect(app.rack.slots[0].drafts.last?.componentSubType == LadySynth.componentSubType)
             #expect(app.rack.slots[4].audioUnit === fifth)
             #expect(app.storyController.document == StarterSet.story)
@@ -110,7 +115,7 @@ struct StarterSetTests {
     @Test func manualLoadBlockedDuringPerformanceLock() async throws {
         try await withSession(autoLoad: false) { app, database, _ in
             await (try app.restoreSession(from: database))?.value
-            app.windowPlacement.stageShell.selectLens(.perform)
+            app.windowPlacement.stageShell.selectStage(.play)
             #expect(app.windowPlacement.stageShell.isDestructiveEditLocked)
             await app.loadStarterSet()
             #expect(app.rack.slots.allSatisfy { $0.audioUnit == nil })
