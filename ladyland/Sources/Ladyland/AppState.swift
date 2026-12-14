@@ -1919,6 +1919,45 @@ final class AppState: ObservableObject {
         scheduleAutosave()
     }
 
+    // MARK: - Produce: Master WAV Bounce & Peak Hold Reset
+
+    var masterRecorder: MasterAudioRecorder { rack.masterRecorder }
+
+    func resetAllPeakHolds() {
+        rack.resetAllPeakHolds()
+        objectWillChange.send()
+    }
+
+    @discardableResult
+    func startMasterBounce(
+        to url: URL? = nil,
+        bitDepth: MasterBounceBitDepth = .pcm24Bit
+    ) -> URL? {
+        do {
+            let destination = try rack.startMasterBounce(to: url, bitDepth: bitDepth)
+            objectWillChange.send()
+            return destination
+        } catch {
+            let detail = error.localizedDescription
+            startupError = AppCopy(
+                "Could not start WAV bounce: \(detail)",
+                "WAV バウンスを開始できません: \(detail)",
+                "WAV-Bounce konnte nicht gestartet werden: \(detail)"
+            )
+            return nil
+        }
+    }
+
+    func stopMasterBounce(revealInFinder: Bool = false) {
+        Task {
+            let saved = await rack.stopMasterBounce()
+            objectWillChange.send()
+            if revealInFinder, let saved {
+                NSWorkspace.shared.activateFileViewerSelecting([saved])
+            }
+        }
+    }
+
     func togglePluginBypass(_ node: PluginNode, in slot: InstrumentSlot) {
         rack.setPluginBypassed(node.id, !node.bypassed, in: slot)
         updateRouting()

@@ -52,9 +52,10 @@ flowchart LR
   - Track と Bus は `outputTarget`（`.master` [既定] または `.bus(0..<8)`）と Post-Fader `sends`（`[Int: Float]`、各 Bus への送出量 `0...1`）を持つ。
   - Bus → 別 Bus の Output / Send 変更は純粋計算 `BusRoutingGraph.canRoute` で有向閉路を検査し、自己ループおよび多段サイクルを拒否する。
   - Solo 解決（純粋計算 `SoloResolution`）は、Solo 中のストリップから Output または有効 Send（`> 0`）で到達する下流 Bus を開いたまま保ち、Solo 中の Track が Bus 経由でも無音にならないことを保証する。
-- **Master スタック**:
+- **Master スタックと WAV バウンス (`MasterAudioRecorder`)**:
   - `mainMixerNode` 後段を固定 `masterLimiter` 1 台から汎用 Audio FX スタックへ一般化し、未設定の初期状態では Apple `PeakLimiter` 1 台を積む。
-  - `FloorBurstLink.Tap` は Master スタック終端の常設出力ミキサーに張ることで、Master FX の挿抜・全削除に左右されず継続送出する。
+  - Master スタック終端の常設 `masterStrip.outputMixer` (bus 0) には単一の出力 Tap を張り、① `OSAllocatedUnfairLock` 越しに動的差し替え可能な `FloorBurstLink.Tap` 送出（`fieldd` 再接続時も稼働中 tap を剥がさず無瞬断維持）、② `MasterAudioRecorder`（`Synchronization.Atomic` ロックフリー SPSC リングバッファ + `DispatchSourceUserDataAdd` ゼロ確保起床 + 専用 `writerQueue` による 24-bit PCM / 32-bit Float WAV 書き出し・サンプルレート変化時の破損防止停止）、③ `MasterStrip` のレベル / `peakHold` / `clipped` 計測の 3 消費者を多重化する（二重 `installTap` 例外を構造的に防ぐ）。手動オフライン描画 (`renderOffline`) 時は `masterStrip` 計測と `MasterAudioRecorder` へ確定的にバッファを供給する。
+  - Track / Drum / Bus 1〜8 / Master 全ストリップが共通の純粋計算 `AudioMeterMath` に基づく `peakHold` と `clipped`（`>= 0.999` ラッチ）および一括リセット `resetAllPeakHolds()` を持つ。
 
 ### 3. 画面管理と操作面（Step 1 → Step 2）
 
@@ -100,10 +101,12 @@ flowchart LR
 - RT `PreRender` Observer 内でブロッキングロック（`os_unfair_lock_lock`）を取ること（全段 `trylock` で非ブロッキング駆動する）。
 - Bus → Bus の Output または Aux Send で有向サイクルを許すこと。特に Send 量を `0` に下げて無瞬断維持している休眠 `sendMixer` を残したまま逆方向の Bus 接続を張り、`AVAudioEngine` 内部グラフで閉路例外を起こすこと（Bus 間トポロジ変更時に休眠 `sendMixer` を先に刈り取る）。
 - Track を Solo にしたとき、その Track の出力先・Send 先 Bus まで `soloSuppressed` で閉じて無音にしてしまうこと。
-- 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。
+- 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。また Audio FX 挿抜で上流終端ノードが切り替わった際、旧終端（`inputMixer` や `instrumentNode`）に `0.8` 等の旧 `volume` / `pan` を残して二重減衰を起こすこと（非終端ノードは必ず `volume = 1.0, pan = 0` に戻す）。
+- `masterStrip.outputMixer` bus 0 に対して `FloorBurst` と録音・メーター用で別々に `installTap(onBus: 0)` を呼び、`AVAudioNode` の単一 tap 制約違反（ObjC `NSException`）を起こすこと。
 
 ## Status log
 
 - 2026-12-14: Conception 合意（2 Step で GO）に基づき Draft 作成。
 - 2026-12-14: Step 1 実装（`PluginCatalog` 3 種別列挙、`PluginNode` / `MIDIFXStageBox` / `MIDIDeliveryTarget` / `BusStrip` / `MasterStrip`、DAG 閉路検査・Solo 解決、SQLite `v15-plugin-stack-and-bus` & `LlDataSnapshot` KDL、`PluginEditorWindows` UUID 管理と `PluginChainBarView`）。
 - 2026-12-14: Step 2 制御核実装（`XTouchMCU` `BUSES` 0x43 デコード・LED 投影、`XTouchController` `Tracks ⇄ Buses` 1-tap 切替・タッチ保護、`InstrumentRack.activeStrip`、`KnobControllableStrip` と `FaceKnobMapping.nodeID` による Track/Bus スタック横断マクロノブ、Draft/Default UUID 再マッピング、`RotoService` / Keystage OLED / KDL / `PluginPageDefaults` 対応）。Main Window 画面側の Mixer / Inspector UI は `creo-ui` Principal Layout ベースの「シン・Main Window」エピック（`mem_1ChzXhBNELcyw3j3pKRCM7` / `mem_1ChzXhMaeBDEY7Geg9ZjKD`）へ統合。
+- 2026-12-14: S4 Produce 録音・計測核実装（`MasterAudioRecorder` による RT 非ブロッキング WAV バウンス 24-bit PCM / 32-bit Float、`masterStrip.outputMixer` 単一 tap 多重化、全ストリップ `peakHold` / `clipped` ラッチと一括リセット、Audio FX 挿抜時の非終端ノード二重減衰修正）。

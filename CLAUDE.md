@@ -3,7 +3,7 @@
 LPD8 MIDIコントローラーを活用したワークスペース管理ツール + オーディオ・ビジュアル・デバイス統合コントロールシステム。
 
 > **Ladyland** = バンド Bikeboy Experience と、その楽器たち（electric ladies）が住むスタジオ。
-> 命名は『Electric Ladyland』へのオマージュ（旧 repo 名: bikeboy → bikeboy-ladyland、2026-07-23 リネーム）。
+> 命名は『Electric Ladyland』へのオマージュ（旧称: `bikeboy` → `bikeboy-ladyland` → 現名称 **`Ladyland`**）。
 > 2026-09-11 に公開リポジトリ `chronista-club/ladyland` として OSS 化（Apache-2.0、履歴なしで移設。旧私有リポは残置）。
 
 ## ⚡ 現在の主戦場: `ladyland/`（Swift アプリ、2026-07-30 裁定）
@@ -17,9 +17,9 @@ mako 裁定「cortex とかもろもろ既存のものは一度忘れよう。�
 
 ## メモリ運用方針
 
-**メインメモリ = Creo Memories の `bikeboy-ladyland` atlas（path `/bikeboy-ladyland`）**。他マシン・バンドメンバーと共有される正典（SSOT）。
+**メインメモリ = Creo Memories の `Ladyland` atlas（path `/chronista-club/ladyland`）**。他マシン・バンドメンバーと共有される正典（SSOT）。
 
-- **Creo bikeboy-ladyland atlas が第一保存先**: 設計判断・命名/由来・到達点・仕様など「バンドで共有すべき事実」は必ず Creo に `remember`（`atlasId: "bokeboy"` ※ id は歴史的タイポのまま不変。handle は `bikeboy-ladyland`、2026-07-30 に repo 名へ追従リネーム）。
+- **Creo `Ladyland` atlas が第一保存先**: 設計判断・命名/由来・到達点・仕様など「バンドで共有すべき事実」は必ず Creo に `remember`（`atlasId: "bokeboy"` ※ id は歴史的タイポのまま不変。表示名は `Ladyland`、path は `/chronista-club/ladyland`）。
 - **ローカルファイルメモリ**（`~/.claude/projects/<パス>/memory/`）は手元専用に限定: このマシン/パス依存の tips（例: リネーム時のセッション履歴引き継ぎ `cp -n` 手順）など。バンド共有すべき内容は Creo に置き、ローカルには Creo memory ID を書いてリンクする。
 - 迷ったら Creo（越境共有される Layer 2）を優先。
 
