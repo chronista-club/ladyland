@@ -58,9 +58,9 @@ struct SnapshotSettingsView: View {
             if isPerformanceLocked {
                 Label(
                     language.text(
-                        "Snapshot import is locked in Perform lens — switch to Compose or Produce to replace Tracks.",
-                        "Perform 中は本番音源保護のため読み込み（差し替え）をロックしています（Compose / Produce で実行）",
-                        "Snapshot-Import ist im Perform-Modus gesperrt — auf Compose oder Produce wechseln."
+                        "Snapshot import is locked in Play stage — switch to Compose or Produce to replace Tracks.",
+                        "Play 中は本番音源保護のため読み込み（差し替え）をロックしています（Compose / Produce で実行）",
+                        "Snapshot-Import ist auf der Play-Bühne gesperrt — auf Compose oder Produce wechseln."
                     ),
                     systemImage: "lock.fill"
                 )

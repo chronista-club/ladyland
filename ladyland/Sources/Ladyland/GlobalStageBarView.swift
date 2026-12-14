@@ -1,5 +1,5 @@
-//! シン・Main Window `upEdge` — 3時間視点レンズ (`Compose -> Perform -> Produce`)・
-//! トランスポート・BPM / Key·Scale / Sustain Keep・Produce WAV バウンス・機材状態を集約するグローバルバー (`design/18`)。
+//! シン・Main Window `upEdge` — トランスポート・BPM / Key·Scale / Sustain Keep・
+//! `Play` 演奏ロック表示・`Produce` WAV バウンス・機材ピル・`Meta Focus` (`🔌 Studio` / `⚙️ Settings`) を集約するグローバルバー (`design/18`)。
 
 import AppKit
 import CreoUI
@@ -11,7 +11,7 @@ struct GlobalStageBarView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var appDelegate: AppDelegate
 
-    @Binding var lens: CUStageLens
+    let stage: WorkspaceTab
     @ObservedObject var recorder: MasterAudioRecorder
     @State private var selectedBitDepth: MasterBounceBitDepth = .pcm24Bit
     @State private var showingFloorBurst = false
@@ -29,11 +29,7 @@ struct GlobalStageBarView: View {
 
     var body: some View {
         HStack(spacing: CreoUITokens.spacingS) {
-            // ── 左: 3時間視点レンズ (Compose | Perform | Produce) + Perform ロック表示 ──
-            CUStageLensPicker(selection: $lens)
-                .help(lens.localizedSubtitle(in: language))
-
-            if lens.isPerformanceLocked {
+            if stage.isPerformanceLocked {
                 Label(
                     language.text("Locked", "ロック中", "Gesperrt"),
                     systemImage: "lock.fill"
@@ -44,20 +40,20 @@ struct GlobalStageBarView: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(theme.semanticSuccessSubtle))
                 .help(language.text(
-                    "Perform lens locks plug-in edits, rewiring, and text fields.",
-                    "Perform 中はプラグイン追加・削除・再配線とテキスト入力をロックしています",
-                    "Perform sperrt Plug-in-Änderungen, Routing und Textfelder."
+                    "Play stage locks plug-in edits, rewiring, and text fields.",
+                    "Play ステージ中はプラグイン追加・削除・再配線とテキスト入力をロックしています",
+                    "Play sperrt Plug-in-Änderungen, Routing und Textfelder."
                 ))
+
+                Divider().frame(height: 18)
             }
 
-            Divider().frame(height: 18)
-
-            // ── 中央: トランスポート & 音楽コンテキスト (BPM / Key·Scale / Keep) ──
+            // ── トランスポート & 音楽コンテキスト (BPM / Key·Scale / Keep) ──
             transportCluster
 
             musicalContextPills
 
-            if lens == .produce || recorder.isRecording {
+            if stage.isProduceStage || recorder.isRecording {
                 Divider().frame(height: 18)
                 produceBounceCluster
             }
@@ -252,7 +248,7 @@ struct GlobalStageBarView: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .disabled(lens.isPerformanceLocked)
+        .disabled(stage.isPerformanceLocked)
         .help(language.text("Key & Scale", "キー・スケール", "Tonart & Skala"))
     }
 
@@ -365,9 +361,9 @@ struct GlobalStageBarView: View {
         }
         .buttonStyle(.plain)
         .help(language.text(
-            "Toggle Mac Keyboard Play Mode (Tab; Z/X octave). Independent of Perform lens.",
-            "Mac キーボード演奏モード切替（Tab / Z・X オクターブ。Perform レンズとは独立）",
-            "Mac-Tastatur-Spielmodus umschalten (Tab; Z/X Oktave, unabhängig von Perform)."
+            "Toggle Mac Keyboard Play Mode (Tab; Z/X octave). Independent of Play stage.",
+            "Mac キーボード演奏モード切替（Tab / Z・X オクターブ。Play ステージとは独立）",
+            "Mac-Tastatur-Spielmodus umschalten (Tab; Z/X Oktave, unabhängig von Play)."
         ))
     }
 
@@ -560,6 +556,25 @@ struct GlobalStageBarView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help(language.text("Language", "言語", "Sprache"))
+
+            let studioFocused = appState.metaFocus.activeSurface == .studio
+            Button(action: { appState.toggleStudio() }) {
+                Image(systemName: "cable.connector")
+                    .font(.system(size: 12, weight: studioFocused ? .semibold : .regular))
+                    .foregroundColor(studioFocused ? theme.brandPrimary : theme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(studioFocused ? theme.brandPrimarySubtle : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+            .help(language.text(
+                "Toggle Studio (Wiring & Desk) in Meta Focus (⌘J)",
+                "Studio（結線・機材机）を Meta Focus で開閉（⌘J）",
+                "Studio (Verkabelung & Tisch) im Meta Focus ein-/ausblenden (⌘J)"
+            ))
 
             let settingsFocused = appState.metaFocus.activeSurface == .settings
             Button(action: { appState.toggleSettings() }) {

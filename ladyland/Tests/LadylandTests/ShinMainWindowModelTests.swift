@@ -1,41 +1,62 @@
-// mem_1ChzXhBNELcyw3j3pKRCM7 — S5: シン・Main Window 空間骨格 (CUEdgeShell / CURail) & 3時間視点レンズ (Compose -> Perform -> Produce) 純粋状態テスト
+// mem_1ChzXhBNELcyw3j3pKRCM7 / mem_1Ci285K7dtwxvvjPUQrbcq — シン・Main Window 空間骨格 & 左レール 1 軸 5 動詞ステージ (Compose / Play / Mix / Edit / Produce) 純粋状態テスト
 import CreoUI
 import Foundation
 import Testing
 @testable import Ladyland
 
-@Suite("シン・Main Window 空間骨格 & 3時間視点レンズ")
+@Suite("シン・Main Window 空間骨格 & 5動詞左レール")
 struct ShinMainWindowModelTests {
-    @Test("各レンズ (Compose / Perform / Produce) の初期姿勢が設計合意と一致する")
-    func defaultLensPostures() {
+    @Test("5動詞ステージ (Compose / Play / Mix / Edit / Produce) の初期姿勢とロック規則が設計合意 (1=B) と一致する")
+    func defaultStagePosturesAndLocks() {
         var state = ShinStageShellState()
-        #expect(state.lens == .compose)
+        #expect(state.workspaceTab == .compose)
         #expect(!state.currentPosture.leftPeekOpen)
         #expect(state.currentPosture.rightPeekOpen)
         #expect(state.currentPosture.rightTab == .strip)
         #expect(state.currentPosture.downEdgeMode == .tiles)
         #expect(!state.isDestructiveEditLocked)
         #expect(state.allowsTextFieldEditing)
+        #expect(!state.isProduceStage)
 
-        state.selectLens(.perform)
-        #expect(state.lens == .perform)
+        state.selectStage(.play)
+        #expect(state.workspaceTab == .play)
         #expect(!state.currentPosture.leftPeekOpen)
         #expect(!state.currentPosture.rightPeekOpen)
         #expect(state.currentPosture.downEdgeMode == .tiles)
         #expect(state.isDestructiveEditLocked)
         #expect(!state.allowsTextFieldEditing)
+        #expect(!state.isProduceStage)
 
-        state.selectLens(.produce)
-        #expect(state.lens == .produce)
+        state.selectStage(.mix)
+        #expect(state.workspaceTab == .mix)
+        #expect(!state.currentPosture.leftPeekOpen)
+        #expect(!state.currentPosture.rightPeekOpen)
+        #expect(state.currentPosture.downEdgeMode == .tiles)
+        #expect(!state.isDestructiveEditLocked)
+        #expect(state.allowsTextFieldEditing)
+        #expect(!state.isProduceStage)
+
+        state.selectStage(.edit)
+        #expect(state.workspaceTab == .edit)
+        #expect(!state.currentPosture.leftPeekOpen)
+        #expect(!state.currentPosture.rightPeekOpen)
+        #expect(state.currentPosture.downEdgeMode == .tiles)
+        #expect(!state.isDestructiveEditLocked)
+        #expect(state.allowsTextFieldEditing)
+        #expect(!state.isProduceStage)
+
+        state.selectStage(.produce)
+        #expect(state.workspaceTab == .produce)
         #expect(!state.currentPosture.leftPeekOpen)
         #expect(state.currentPosture.rightPeekOpen)
         #expect(state.currentPosture.downEdgeMode == .miniMixer)
         #expect(!state.isDestructiveEditLocked)
         #expect(state.allowsTextFieldEditing)
+        #expect(state.isProduceStage)
     }
 
-    @Test("レンズごとに開閉した Peek と downEdge モードが独立して記憶・復元される")
-    func perLensPosturePersistenceAcrossSwitches() {
+    @Test("5動詞ステージごとに開閉した Peek と downEdge モードが独立して記憶・復元される")
+    func perStagePosturePersistenceAcrossSwitches() {
         var state = ShinStageShellState()
 
         // Compose で左 Catalog Peek を開き、右を ROTO に切り替え、下部を Collapsed にする
@@ -47,36 +68,50 @@ struct ShinMainWindowModelTests {
         #expect(state.currentPosture.rightTab == .roto)
         #expect(state.currentPosture.downEdgeMode == .collapsed)
 
-        // Perform へ移るとステージ最大化姿勢（左右 Peek 閉じ・Tiles）になる
-        state.selectLens(.perform)
+        // Play へ移るとステージ最大化姿勢（左右 Peek 閉じ・Tiles・ロック有効）になる
+        state.navigateLeftRail(route: "/play")
+        #expect(state.workspaceTab == .play)
         #expect(!state.currentPosture.leftPeekOpen)
         #expect(!state.currentPosture.rightPeekOpen)
         #expect(state.currentPosture.downEdgeMode == .tiles)
+        #expect(state.isDestructiveEditLocked)
+
+        // Mix でも独自に右 /keystage を開ける
+        state.navigateLeftRail(route: "/mix")
+        state.navigateRightRail(route: "/keystage")
+        #expect(state.currentPosture.rightPeekOpen)
+        #expect(state.currentPosture.rightTab == .keystage)
 
         // Produce へ移ると Mini Mixer Dock が開く
-        state.selectLens(.produce)
+        state.navigateLeftRail(route: "/produce")
         #expect(state.currentPosture.downEdgeMode == .miniMixer)
 
         // Compose に戻ると先ほど開いた Catalog Peek・ROTO・Collapsed がそのまま復元される
-        state.selectLens(.compose)
+        state.navigateLeftRail(route: "/compose")
+        #expect(state.workspaceTab == .compose)
         #expect(state.currentPosture.leftPeekOpen)
         #expect(state.currentPosture.leftPeekKind == .catalog)
         #expect(state.currentPosture.rightPeekOpen)
         #expect(state.currentPosture.rightTab == .roto)
         #expect(state.currentPosture.downEdgeMode == .collapsed)
+
+        // 既に Compose 上にいる状態で /compose をもう一度押すと左 Peek が畳まれてステージへ戻る
+        state.navigateLeftRail(route: "/compose")
+        #expect(!state.currentPosture.leftPeekOpen)
+        #expect(state.leftPathname == "/compose")
     }
 
-    @Test("PL-4 Pseudo-route: 左 Rail のステージ直行と Peek トグル、右 Rail の開閉トグルが一意に導出される")
+    @Test("PL-4 Pseudo-route: 左 Rail の 5 動詞ステージ直行と Peek トグル、右 Rail の開閉トグルが一意に導出される")
     func leftAndRightRailPseudoRouteNavigation() {
         var state = ShinStageShellState()
-        #expect(state.leftPathname == "/play")
+        #expect(state.leftPathname == "/compose")
         #expect(state.rightPathname == "/strip")
 
-        // ステージ直行 Rail (/mixer) は workspaceTab を切り替え、左 Peek は開かない
-        state.navigateLeftRail(route: "/mixer")
-        #expect(state.workspaceTab == .mixer)
+        // ステージ直行 Rail (/mix) は workspaceTab を切り替え、左 Peek は開かない
+        state.navigateLeftRail(route: "/mix")
+        #expect(state.workspaceTab == .mix)
         #expect(!state.currentPosture.leftPeekOpen)
-        #expect(state.leftPathname == "/mixer")
+        #expect(state.leftPathname == "/mix")
 
         // Peek Rail (/drafts) を押すと左 Peek が開き、同じ /drafts をもう一度押すと畳まれる
         state.navigateLeftRail(route: "/drafts")
@@ -86,9 +121,10 @@ struct ShinMainWindowModelTests {
 
         state.navigateLeftRail(route: "/drafts")
         #expect(!state.currentPosture.leftPeekOpen)
-        #expect(state.leftPathname == "/mixer")
+        #expect(state.leftPathname == "/mix")
 
-        // 右 Rail: 既に開いている /strip をもう一度押すと閉じ、閉じた間は rightPathname も空になりアイコンが消灯する
+        // Compose に戻って右 Rail の開閉トグルを確認
+        state.navigateLeftRail(route: "/compose")
         #expect(state.currentPosture.rightPeekOpen)
         state.navigateRightRail(route: "/strip")
         #expect(!state.currentPosture.rightPeekOpen)
@@ -101,8 +137,8 @@ struct ShinMainWindowModelTests {
     }
 
     @MainActor
-    @Test("WindowPlacementController は起動時に window.json の workspaceTab と右面を stageShell に復元し、showWorkspace で左 Peek も畳む")
-    func windowPlacementSeedsAndSyncsStageShell() throws {
+    @Test("WindowPlacementController は旧 window.json / window.kdl の mixer / story / studio / stageLens を 5 動詞へ後方互換復元し、showWorkspace で左 Peek も畳む")
+    func windowPlacementSeedsAndMigratesLegacyPreferences() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ladyland-shin-shell-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -112,18 +148,37 @@ struct ShinMainWindowModelTests {
             .write(to: url)
 
         let placement = WindowPlacementController(storeURL: url)
-        #expect(placement.stageShell.workspaceTab == .mixer)
+        #expect(placement.stageShell.workspaceTab == .mix)
         #expect(placement.stageShell.currentPosture.rightTab == .roto)
         #expect(!placement.stageShell.currentPosture.rightPeekOpen)
         #expect(placement.stageShell.rightPathname.isEmpty)
 
-        // 左 Peek (/catalog) を開いた状態から showWorkspace(.mixer) を呼ぶと左 Peek が閉じてステージへ戻る
+        // 左 Peek (/catalog) を開いた状態から showWorkspace(.mix) を呼ぶと左 Peek が閉じてステージへ戻る
         placement.stageShell.navigateLeftRail(route: "/catalog")
         #expect(placement.stageShell.currentPosture.leftPeekOpen)
-        placement.showWorkspace(.mixer)
-        #expect(placement.stageShell.workspaceTab == .mixer)
+        placement.showWorkspace(.mix)
+        #expect(placement.stageShell.workspaceTab == .mix)
         #expect(!placement.stageShell.currentPosture.leftPeekOpen)
-        #expect(placement.stageShell.leftPathname == "/mixer")
+        #expect(placement.stageShell.leftPathname == "/mix")
+
+        // 旧 3×4 設定 (workspace-tab="play" stage-lens="compose") はロック無しの .compose へ移行され、
+        // 旧 "perform" キーの姿勢は "play" へ引き継がれる
+        let kdlURL = directory.appendingPathComponent("window.kdl")
+        let legacyKDL = """
+        window mode="fullscreen" workspace-tab="play" stage-lens="compose" {
+            postures {
+                posture "perform" down-edge="collapsed" left-kind="drafts" left-open=#false right-open=#true right-tab="lpd8"
+            }
+        }
+        """
+        try legacyKDL.write(to: kdlURL, atomically: true, encoding: .utf8)
+        let migrated = WindowPlacementController(storeURL: kdlURL)
+        #expect(migrated.stageShell.workspaceTab == .compose)
+        #expect(!migrated.stageShell.isDestructiveEditLocked)
+        var migratedShell = migrated.stageShell
+        migratedShell.selectStage(.play)
+        #expect(migratedShell.currentPosture.downEdgeMode == .collapsed)
+        #expect(migratedShell.currentPosture.rightOpenAndTab == (true, .lpd8))
     }
 
     @Test("RightRailTab と既存 SurfaceTab の相互変換が後方互換を保つ")
@@ -137,4 +192,8 @@ struct ShinMainWindowModelTests {
         #expect(RightRailTab.strip.surfaceTab == .track)
         #expect(RightRailTab.roto.surfaceTab == .roto)
     }
+}
+
+private extension StageLensPosture {
+    var rightOpenAndTab: (Bool, RightRailTab) { (rightPeekOpen, rightTab) }
 }

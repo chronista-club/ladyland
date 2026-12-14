@@ -1,28 +1,41 @@
-// mem_1ChUnGHxJNU9XAJdmdySnR
+// mem_1ChUnGHxJNU9XAJdmdySnR / mem_1Ci285K7dtwxvvjPUQrbcq
 import AppKit
 import Foundation
 import Testing
 
 @testable import Ladyland
 
-@Suite("中央ワークスペースと Inspector")
+@Suite("中央 5動詞ワークスペースと Inspector")
 struct WorkspaceLayoutTests {
-    @Test("window.json はワークスペースの選択を保持する", arguments: ["play", "story", "mixer", "studio"])
-    func workspaceSelectionSurvivesRoundTrip(selection: String) throws {
+    @Test(
+        "window.json は 5動詞ワークスペースの選択を保持し、旧名も後方互換で読み替える",
+        arguments: [
+            ("compose", WorkspaceTab.compose),
+            ("play", WorkspaceTab.play),
+            ("mix", WorkspaceTab.mix),
+            ("edit", WorkspaceTab.edit),
+            ("produce", WorkspaceTab.produce),
+            ("mixer", WorkspaceTab.mix),
+            ("story", WorkspaceTab.edit),
+            ("studio", WorkspaceTab.compose),
+        ]
+    )
+    func workspaceSelectionSurvivesRoundTrip(raw: String, expected: WorkspaceTab) throws {
         let json = Data("""
-            {"mode":"windowed","assignTab":"lpd8","drumPaneExpanded":true,"workspaceTab":"\(selection)"}
+            {"mode":"windowed","assignTab":"lpd8","drumPaneExpanded":true,"workspaceTab":"\(raw)"}
             """.utf8)
         let prefs = try JSONDecoder().decode(WindowPreferences.self, from: json)
+        #expect(prefs.workspaceTab == expected)
+
         let encoded = try JSONEncoder().encode(prefs)
         let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-
-        #expect(object["workspaceTab"] as? String == selection)
+        #expect(object["workspaceTab"] as? String == expected.rawValue)
         #expect(prefs.assignTab == .lpd8)
         #expect(prefs.drumPaneExpanded == true)
     }
 
     @MainActor
-    @Test("旧設定は Play で開き、タブの変更を次回起動へ引き継ぐ")
+    @Test("未設定時はロック無しの Compose で開き、5動詞タブの変更を次回起動へ引き継ぐ")
     func controllerRestoresWorkspace() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ladyland-workspace-\(UUID().uuidString)")
@@ -33,26 +46,32 @@ struct WorkspaceLayoutTests {
             .write(to: url)
 
         let controller = WindowPlacementController(storeURL: url)
-        #expect(controller.workspaceTab == .play)
+        #expect(controller.workspaceTab == .compose)
         #expect(controller.assignTab == .jack)
         #expect(controller.drumPaneExpanded)
-        controller.workspaceTab = .studio
+        controller.workspaceTab = .produce
 
         let restored = WindowPlacementController(storeURL: url)
-        #expect(restored.workspaceTab == .studio)
+        #expect(restored.workspaceTab == .produce)
         #expect(restored.assignTab == .jack)
         #expect(restored.drumPaneExpanded)
     }
 
     @MainActor
-    @Test("中央タブには別々の SF Symbol と対応するポップアウトがある")
+    @Test("左レール 5動詞タブには別々の有効な SF Symbol と対応するポップアウト・3言語ラベルがある")
     func workspacePresentation() {
         let tabs = WorkspaceTab.allCases
-        #expect(tabs.map(\.title) == ["Play", "Story", "Mixer", "Studio"])
-        #expect(tabs.map(\.paneID) == [nil, .story, .xtouch, .jack])
+        #expect(tabs.map(\.title) == ["Compose", "Play", "Mix", "Edit", "Produce"])
+        #expect(tabs.map(\.paneID) == [nil, nil, .xtouch, .story, nil])
         #expect(Set(tabs.map(\.icon)).count == tabs.count)
         for tab in tabs {
             #expect(NSImage(systemSymbolName: tab.icon, accessibilityDescription: nil) != nil)
+            #expect(!tab.localizedTitle(in: .en).isEmpty)
+            #expect(!tab.localizedTitle(in: .ja).isEmpty)
+            #expect(!tab.localizedTitle(in: .de).isEmpty)
+            #expect(!tab.localizedTooltip(in: .en).isEmpty)
+            #expect(!tab.localizedTooltip(in: .ja).isEmpty)
+            #expect(!tab.localizedTooltip(in: .de).isEmpty)
         }
     }
 

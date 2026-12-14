@@ -59,7 +59,7 @@ struct LeftCatalogPeekView: View {
             if isPerformanceLocked {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                     Label(
-                        language.text("Locked in Perform", "Perform 中はロック中", "In Perform gesperrt"),
+                        language.text("Locked in Play", "Play 中はロック中", "In Play gesperrt"),
                         systemImage: "lock.fill"
                     )
                     .font(LadylandFont.caption.bold())

@@ -127,7 +127,8 @@ struct JackBoardView: View {
         VStack(spacing: 0) {
             HStack {
                 Button {
-                    appState.windowPlacement.showWorkspace(.mixer)
+                    appState.closeMetaFocus()
+                    appState.windowPlacement.showWorkspace(.mix)
                 } label: {
                     Label("X-Touch → Mixer Surface", systemImage: "slider.horizontal.3")
                 }

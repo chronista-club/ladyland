@@ -53,7 +53,7 @@ struct PlayStripHeaderBar: View {
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     @ObservedObject var rack: InstrumentRack
-    let lens: CUStageLens
+    let stage: WorkspaceTab
 
     private var isTrackActive: Bool {
         if appState.isMasterStripFocused { return false }
@@ -157,7 +157,7 @@ struct PlayStripHeaderBar: View {
             // 現在フォーカス中のストリップ Peak Hold / Clip + Produce 全リセット
             activeStripPeakView
 
-            if lens == .produce {
+            if stage.isProduceStage {
                 Button {
                     appState.resetAllPeakHolds()
                 } label: {

@@ -117,7 +117,7 @@ enum RightRailTab: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// 各時間視点レンズ (`Compose` / `Perform` / `Produce`) ごとに独立して記憶・復元される空間姿勢。
+/// 左レール 5 動詞ステージ (`Compose / Play / Mix / Edit / Produce`) ごとに独立して記憶・復元される空間姿勢。
 struct StageLensPosture: Codable, Equatable, Sendable {
     var leftPeekOpen: Bool
     var leftPeekKind: LeftPeekKind
@@ -125,8 +125,8 @@ struct StageLensPosture: Codable, Equatable, Sendable {
     var rightTab: RightRailTab
     var downEdgeMode: DownEdgeMode
 
-    static func defaultPosture(for lens: CUStageLens) -> StageLensPosture {
-        switch lens {
+    static func defaultPosture(for stage: WorkspaceTab) -> StageLensPosture {
+        switch stage {
         case .compose:
             return StageLensPosture(
                 leftPeekOpen: false,
@@ -135,7 +135,7 @@ struct StageLensPosture: Codable, Equatable, Sendable {
                 rightTab: .strip,
                 downEdgeMode: .tiles
             )
-        case .perform:
+        case .play, .mix, .edit:
             return StageLensPosture(
                 leftPeekOpen: false,
                 leftPeekKind: .catalog,
@@ -155,42 +155,49 @@ struct StageLensPosture: Codable, Equatable, Sendable {
     }
 }
 
-/// シン・Main Window 全体の純粋レイアウト・レンズ状態機械 (`data` + `calculations`)。
+/// シン・Main Window 全体の 1 軸 5 動詞ステージ状態機械 (`data` + `calculations`)。
 struct ShinStageShellState: Codable, Equatable, Sendable {
-    var lens: CUStageLens
     var workspaceTab: WorkspaceTab
     var postures: [String: StageLensPosture]
 
     init(
-        lens: CUStageLens = .compose,
-        workspaceTab: WorkspaceTab = .play,
+        workspaceTab: WorkspaceTab = .compose,
         postures: [String: StageLensPosture] = [:]
     ) {
-        self.lens = lens
         self.workspaceTab = workspaceTab
-        self.postures = postures
-        if self.postures[lens.rawValue] == nil {
-            self.postures[lens.rawValue] = StageLensPosture.defaultPosture(for: lens)
+        var normalized = postures
+        if let legacyPerform = normalized["perform"], normalized[WorkspaceTab.play.rawValue] == nil {
+            normalized[WorkspaceTab.play.rawValue] = legacyPerform
         }
+        normalized.removeValue(forKey: "perform")
+        if normalized[workspaceTab.rawValue] == nil {
+            normalized[workspaceTab.rawValue] = StageLensPosture.defaultPosture(for: workspaceTab)
+        }
+        self.postures = normalized
     }
 
     var currentPosture: StageLensPosture {
         get {
-            postures[lens.rawValue] ?? StageLensPosture.defaultPosture(for: lens)
+            postures[workspaceTab.rawValue] ?? StageLensPosture.defaultPosture(for: workspaceTab)
         }
         set {
-            postures[lens.rawValue] = newValue
+            postures[workspaceTab.rawValue] = newValue
         }
     }
 
-    /// `Perform` レンズ中の破壊的編集ロック (`+FX` / 削除 / 再配線)。
+    /// `Play` ステージ中の破壊的編集ロック (`+FX` / 削除 / 再配線 / スターターセット置換)。
     var isDestructiveEditLocked: Bool {
-        lens.isPerformanceLocked
+        workspaceTab.isPerformanceLocked
     }
 
-    /// メインウィンドウ内の `TextField` 編集許可（`Perform` 中はフォーカス奪取を防ぐため `false`）。
+    /// メインウィンドウ内の `TextField` 編集許可（`Play` 中はフォーカス奪取を防ぐため `false`）。
     var allowsTextFieldEditing: Bool {
-        !lens.isPerformanceLocked
+        !workspaceTab.isPerformanceLocked
+    }
+
+    /// `Produce` ステージ固有の仕上げ・WAV バウンス導線を表示するか。
+    var isProduceStage: Bool {
+        workspaceTab.isProduceStage
     }
 
     /// `PL-4`: 左 `CURail` の選択 SSOT となる pseudo-route。
@@ -209,10 +216,11 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
         return posture.rightPeekOpen ? posture.rightTab.route : ""
     }
 
-    mutating func selectLens(_ next: CUStageLens) {
-        // 現在のレンズの姿勢を確実に確定させた上で次レンズの保存済み姿勢（未訪問なら既定姿勢）へ移る
-        postures[lens.rawValue] = currentPosture
-        lens = next
+    /// 5 動詞ステージ (`Compose / Play / Mix / Edit / Produce`) を切り替える。
+    /// 現在ステージの空間姿勢を保存し、移動先ステージの保存済み姿勢（未訪問なら既定姿勢）を復元する。
+    mutating func selectStage(_ next: WorkspaceTab) {
+        postures[workspaceTab.rawValue] = currentPosture
+        workspaceTab = next
         if postures[next.rawValue] == nil {
             postures[next.rawValue] = StageLensPosture.defaultPosture(for: next)
         }
@@ -225,11 +233,14 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
 
     mutating func navigateLeftRail(route: String) {
         let trimmed = route.hasPrefix("/") ? String(route.dropFirst()) : route
-        if let stage = WorkspaceTab(rawValue: trimmed) {
-            workspaceTab = stage
-            var posture = currentPosture
-            posture.leftPeekOpen = false
-            currentPosture = posture
+        if let stage = WorkspaceTab.fromSavedRawValue(trimmed) {
+            if stage == workspaceTab {
+                var posture = currentPosture
+                posture.leftPeekOpen = false
+                currentPosture = posture
+            } else {
+                selectStage(stage)
+            }
             return
         }
         if let peek = LeftPeekKind(rawValue: trimmed) {
@@ -273,31 +284,6 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
         var posture = currentPosture
         posture.leftPeekOpen = open
         currentPosture = posture
-    }
-}
-
-extension CUStageLens {
-    func localizedSubtitle(in language: AppLanguage) -> String {
-        switch self {
-        case .compose:
-            return language.text(
-                "Build patches, chains & macro mappings",
-                "仕込み・チェーン構築・マクロ割当",
-                "Patches, Ketten & Makro-Zuweisungen aufbauen"
-            )
-        case .perform:
-            return language.text(
-                "Live stage — destructive edits & text fields locked",
-                "本番演奏 — 破壊的編集とテキスト入力をロック",
-                "Live-Bühne — destruktive Änderungen & Textfelder gesperrt"
-            )
-        case .produce:
-            return language.text(
-                "Mix balance, Master WAV bounce & snapshot finalize",
-                "ミックス調整・Master WAV バウンス・スナップショット確定",
-                "Mix-Balance, Master-WAV-Bounce & Snapshot-Finalisierung"
-            )
-        }
     }
 }
 

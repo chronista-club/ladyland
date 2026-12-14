@@ -17,6 +17,7 @@ struct RecededFocusSnapshot {
 
 /// `MetaLayer` 上に展開できるメタ視点サーフェスの種別。
 enum MetaSurfaceKind: String, Codable, Equatable, Sendable {
+    case studio
     case settings
 }
 
@@ -86,6 +87,14 @@ struct MetaFocusState: Equatable, Sendable {
         } else {
             activeSurface = surface
         }
+    }
+
+    mutating func toggleStudio() {
+        toggle(.studio)
+    }
+
+    mutating func openStudio() {
+        activeSurface = .studio
     }
 
     mutating func toggleSettings() {
