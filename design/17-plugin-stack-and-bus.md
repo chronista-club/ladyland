@@ -62,11 +62,12 @@ flowchart LR
   - AU の `requestViewController` は 1 インスタンスにつき 1 度しか取得できない制約（design/06 §8）を守るため、管理キーを `slotIndex: Int` からプラグイン個体 **`nodeID: UUID`** に一般化する。
   - スロット入替（`swapSlots`）やスタック内の順序入替でも `nodeID` は不変なので、開いている別ウィンドウや保持中の VC を破棄せず維持できる。ノード削除・差し替え時のみ `close(for: nodeID)` で破棄する。
   - Play 面では選択ストリップの直列チェーンバーから `FocusPane` に映すプラグインを即座に切り替え、別ウィンドウ同時表示とも共存させる。
-- **Mixer / X-Touch（Step 2）**:
-  - `Tracks (T1–T64) ⇄ Buses (B1–B8)` を画面トグルと X-Touch MCU ボタンの両方で 1 タップ切替し、右端 `Master` は常設固定とする。
-  - 各ストリップ上で Inserts（前後挿入・削除・順序入替・Bypass・エディタ表示）、Aux Sends、Output 先を編集する。
+- **Mixer / X-Touch（Step 2 制御核 → シン・Main Window UI）**:
+  - `XTouchMCU` の `BUSES` ボタン（Note `0x43`）デコードと LED 投影、`XTouchController` の `MixerLayerMode`（`.tracks` ⇄ `.buses` 1-tap 切替、チャンネルフェーダー touch 中の遅延切替保護、Master index 8 常設独立）、および `InstrumentRack.activeStrip`（鍵盤演奏先 `selected` を維持したまま編集・マクロノブ対象を Bus へ切り替え可能）をヘッドレス制御層として確立する。
+  - 画面側の Mixer / Inspector / シグナルチェーン UI は、`creo-ui` Principal Layout（`CUEdgeShell` + `CURail`）に基づく「シン・Main Window」再構築（別アクション）で一気通貫に組む。
 - **ストリップ横断マクロノブ（Step 2）**:
-  - `FaceKnobMapping` に `nodeID: UUID?`（`nil` = 先頭音源で旧データ互換）を持たせ、1 Track / Bus の `INST` マトリクスにスタック内複数プラグインのパラメータを同居割り当てできるようにする。
+  - `FaceKnobMapping` に `nodeID: UUID?`（`nil` = 先頭音源/先頭 FX で旧データ互換）と `pluginName: String?` を持たせ、`KnobControllableStrip` 契約で Track と Bus の双方を統一する。
+  - 同一ストリップ内の複数プラグインが同じ `AUParameter.address`（例: `0`）を持つ場合でも `(nodeID, address)` の組で衝突なく 1 つの `INST` マトリクスへ同居割り当てでき、`FaceKnobController`・`RotoService`（DAW 方言 & MIDI モード ch1 モーター）・Keystage OLED・`LlDataSnapshot` KDL・`PluginPageDefaults`・Draft 退避/復元 UUID 再マッピングのすべてで一貫して解決する。
 
 ## データモデルと永続化
 
@@ -105,3 +106,4 @@ flowchart LR
 
 - 2026-12-14: Conception 合意（2 Step で GO）に基づき Draft 作成。
 - 2026-12-14: Step 1 実装（`PluginCatalog` 3 種別列挙、`PluginNode` / `MIDIFXStageBox` / `MIDIDeliveryTarget` / `BusStrip` / `MasterStrip`、DAG 閉路検査・Solo 解決、SQLite `v15-plugin-stack-and-bus` & `LlDataSnapshot` KDL、`PluginEditorWindows` UUID 管理と `PluginChainBarView`）。
+- 2026-12-14: Step 2 制御核実装（`XTouchMCU` `BUSES` 0x43 デコード・LED 投影、`XTouchController` `Tracks ⇄ Buses` 1-tap 切替・タッチ保護、`InstrumentRack.activeStrip`、`KnobControllableStrip` と `FaceKnobMapping.nodeID` による Track/Bus スタック横断マクロノブ、Draft/Default UUID 再マッピング、`RotoService` / Keystage OLED / KDL / `PluginPageDefaults` 対応）。Main Window 画面側の Mixer / Inspector UI は `creo-ui` Principal Layout ベースの「シン・Main Window」エピック（`mem_1ChzXhBNELcyw3j3pKRCM7` / `mem_1ChzXhMaeBDEY7Geg9ZjKD`）へ統合。

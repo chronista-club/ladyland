@@ -46,16 +46,39 @@ struct FaceKnobMapping: Codable, Equatable {
     /// 従来の優先順（席色 trackCells > トラックカラー > ページ色）に落ちる
     var color: UInt8?
 
+    /// ストリップ内スタックの対象プラグイン個体 ID。
+    /// `nil` = 先頭音源（Track）または先頭 FX（Bus）として解決し、旧データ後方互換を保つ。
+    var nodeID: UUID?
+
+    /// 診断・Page 既定持ち運び・UI 表示用のプラグイン名ヒント（任意）
+    var pluginName: String?
+
     init(
         knob: Int, address: UInt64, name: String, alias: String? = nil,
-        color: UInt8? = nil
+        color: UInt8? = nil, nodeID: UUID? = nil, pluginName: String? = nil
     ) {
         self.knob = knob
         self.address = address
         self.name = name
         self.alias = alias
         self.color = color
+        self.nodeID = nodeID
+        self.pluginName = pluginName
     }
+}
+
+/// 顔つまみ / ROTO INST マトリクスを保持・駆動できるストリップ（Track / Drum / Bus 共通契約）
+@MainActor
+protocol KnobControllableStrip: AnyObject {
+    var stripTarget: MixStripTarget { get }
+    /// `Roto.Colors.trackCells` 等で席を識別する整数キー（Track: 0..<64, Drum: -1, Bus: 1000+index）
+    var rotoTrackKey: Int { get }
+    var stripDisplayName: String? { get }
+    var rotoColor: UInt8? { get set }
+    var knobMappings: [FaceKnobMapping] { get set }
+    var stackPluginNodes: [PluginNode] { get }
+    var defaultMacroNodeID: UUID? { get }
+    func parameter(for mapping: FaceKnobMapping) -> AUParameter?
 }
 
 /// ダンパーペダルの役割（mako 裁定 2026-08-03）。
@@ -346,16 +369,48 @@ enum FaceKnobAssignment {
         guard !seats.isEmpty else { return "P?" }
         return "P\(page + 1) · CC" + AssignList.compactRanges(seats)
     }
+    /// 2 つのパラメータ参照が同一プラグイン個体の同一アドレスを指すか判定する（`nil` は `defaultNodeID` に正規化）
+    static func matchesParameter(
+        _ mapping: FaceKnobMapping,
+        address: UInt64,
+        nodeID: UUID? = nil,
+        defaultNodeID: UUID? = nil
+    ) -> Bool {
+        guard mapping.address == address else { return false }
+        return (mapping.nodeID ?? defaultNodeID) == (nodeID ?? defaultNodeID)
+    }
+
     /// パラメータへノブを割り当てる（既存の両方向競合は取り除く）。
-    /// **別名はパラメータについて回る** — 同じパラメータを別のセルへ移しても
-    /// 手で付けた名前は失わない（付け直しはライブ前の貴重な時間を溶かす）
+    /// **別名と色はパラメータについて回る** — 同じパラメータを別のセルへ移しても
+    /// 手で付けた名前と色は失わない（付け直しはライブ前の貴重な時間を溶かす）。
+    /// ストリップ内に複数プラグインがある場合は `(nodeID, address)` の組で競合判定する。
     static func assigning(
-        _ mappings: [FaceKnobMapping], knob: Int, address: UInt64, name: String
+        _ mappings: [FaceKnobMapping],
+        knob: Int,
+        address: UInt64,
+        name: String,
+        nodeID: UUID? = nil,
+        pluginName: String? = nil,
+        defaultNodeID: UUID? = nil
     ) -> [FaceKnobMapping] {
-        let inheritedAlias = mappings.first { $0.address == address }?.alias
-        var result = mappings.filter { $0.knob != knob && $0.address != address }
+        let existing = mappings.first {
+            matchesParameter($0, address: address, nodeID: nodeID, defaultNodeID: defaultNodeID)
+        }
+        var result = mappings.filter {
+            $0.knob != knob
+                && !matchesParameter($0, address: address, nodeID: nodeID, defaultNodeID: defaultNodeID)
+        }
         result.append(
-            FaceKnobMapping(knob: knob, address: address, name: name, alias: inheritedAlias))
+            FaceKnobMapping(
+                knob: knob,
+                address: address,
+                name: name,
+                alias: existing?.alias,
+                color: existing?.color,
+                nodeID: nodeID,
+                pluginName: pluginName ?? existing?.pluginName
+            )
+        )
         return result
     }
 
@@ -373,8 +428,15 @@ enum FaceKnobAssignment {
     }
 
     /// パラメータの割当を外す
-    static func removing(_ mappings: [FaceKnobMapping], address: UInt64) -> [FaceKnobMapping] {
-        mappings.filter { $0.address != address }
+    static func removing(
+        _ mappings: [FaceKnobMapping],
+        address: UInt64,
+        nodeID: UUID? = nil,
+        defaultNodeID: UUID? = nil
+    ) -> [FaceKnobMapping] {
+        mappings.filter {
+            !matchesParameter($0, address: address, nodeID: nodeID, defaultNodeID: defaultNodeID)
+        }
     }
 
     /// **席の移動 / 交換**（INST マトリクスのドラッグ。mako 要望 2026-08-12
@@ -453,17 +515,20 @@ enum FaceKnobAssignment {
     /// プールへ一本化）。席が尽きたら残りは未割当のまま
     /// （Gadget 系の数百パラメータ > 64 席）
     static func fillingDefaults(
-        _ mappings: [FaceKnobMapping], parameters: [(address: UInt64, name: String)]
+        _ mappings: [FaceKnobMapping],
+        parameters: [(address: UInt64, name: String)],
+        defaultNodeID: UUID? = nil
     ) -> [FaceKnobMapping] {
         let usedCCs = Set(mappings.map(\.knob))
-        var assigned = Set(mappings.map(\.address))
+        // 先頭音源（nodeID == nil または defaultNodeID と一致）に既に割り当てられている address のみを重複除外し、
+        // 前後 FX（別 nodeID）が同じ address（例: 0）を持っていても先頭音源のパラメータが脱落しないようにする。
+        var assigned = Set(
+            mappings
+                .filter { ($0.nodeID ?? defaultNodeID) == defaultNodeID }
+                .map(\.address)
+        )
         var result = mappings
         let avoid = autoAssignAvoids()
-        // ⚠️ **配るのは席プール（= 帯）だけ**（mako 裁定 2026-08-09「Mod は
-        // 自動では配らない」）。かつては溢れたぶんを Mod / Exp ホイールへ
-        // 続けていた（8/5 の「全部割り当てたい」）が、64 席時代は**溢れたとき
-        // だけ運任せのパラメータがホイールに載る**形になるのでやめた。
-        // ホイールへの割当は演奏セクションから手で選ぶ
         var seats = assignableCCs.filter { !usedCCs.contains($0) && !avoid.contains($0) }[...]
         for parameter in parameters where !assigned.contains(parameter.address) {
             guard let cc = seats.first else { break }
@@ -606,33 +671,33 @@ struct KnobPickup {
 final class FaceKnobController {
     // 8×16 ページのマトリクス割当（2026-08-01）で CC 0-127 全域 + PB (128) が対象
     private var pickup = KnobPickup(knobCount: 129)
-    private weak var slot: InstrumentSlot?
+    private weak var strip: (any KnobControllableStrip)?
     var onInput: ((Int, Int, Float) -> Bool)?
 
-    static func parameter(knob: Int, in slot: InstrumentSlot) -> AUParameter? {
-        slot.knobMappings.first(where: { $0.knob == knob }).flatMap { slot.parameter(at: $0.address) }
+    static func parameter(knob: Int, in strip: any KnobControllableStrip) -> AUParameter? {
+        strip.knobMappings.first(where: { $0.knob == knob }).flatMap { strip.parameter(for: $0) }
     }
 
-    static func normalizedValue(knob: Int, in slot: InstrumentSlot) -> Float? {
-        guard let parameter = parameter(knob: knob, in: slot), parameter.maxValue > parameter.minValue else { return nil }
+    static func normalizedValue(knob: Int, in strip: any KnobControllableStrip) -> Float? {
+        guard let parameter = parameter(knob: knob, in: strip), parameter.maxValue > parameter.minValue else { return nil }
         return (parameter.value - parameter.minValue) / (parameter.maxValue - parameter.minValue)
     }
 
-    static func applyStoryValue(_ value: Float, knob: Int, in slot: InstrumentSlot) {
-        guard let parameter = parameter(knob: knob, in: slot), parameter.maxValue > parameter.minValue else { return }
+    static func applyStoryValue(_ value: Float, knob: Int, in strip: any KnobControllableStrip) {
+        guard let parameter = parameter(knob: knob, in: strip), parameter.maxValue > parameter.minValue else { return }
         let mapped = parameter.minValue + (parameter.maxValue - parameter.minValue) * value
         if parameter.value != mapped { parameter.setValue(mapped, originator: nil) }
     }
 
     func applyStoryValue(_ value: Float, knob: Int) {
-        guard let slot else { return }
-        Self.applyStoryValue(value, knob: knob, in: slot)
+        guard let strip else { return }
+        Self.applyStoryValue(value, knob: knob, in: strip)
     }
 
-    /// 送り先スロットを切り替える（選択切替・ロード・割当変更時）。
+    /// 送り先ストリップ（Track / Drum / Bus）を切り替える。
     /// ピックアップは必ず仕切り直す — 切替の段差吸収の要
-    func focus(_ slot: InstrumentSlot?) {
-        self.slot = slot
+    func focus(_ strip: (any KnobControllableStrip)?) {
+        self.strip = strip
         pickup.reset()
     }
 
@@ -644,10 +709,13 @@ final class FaceKnobController {
 
     /// ノブ CC を処理する（knob = CC 0-7、value127 = CC 値 0-127）
     func handle(knob: Int, value127: Int) {
-        guard let slot else { return }
+        guard let strip else { return }
         let value = Double(value127) / 127.0
-        if onInput?(slot.index, knob, Float(value)) == true { return }
-        guard let param = Self.parameter(knob: knob, in: slot) else { return }
+        if case .track(let slotIndex) = strip.stripTarget, slotIndex >= 0,
+           onInput?(slotIndex, knob, Float(value)) == true {
+            return
+        }
+        guard let param = Self.parameter(knob: knob, in: strip) else { return }
         let minValue = Double(param.minValue)
         let range = Double(param.maxValue) - minValue
         guard range > 0 else { return }

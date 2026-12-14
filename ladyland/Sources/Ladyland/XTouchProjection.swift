@@ -14,7 +14,13 @@ struct XTouchFrame {
     var bytes: [UInt8]
 }
 enum XTouchProjection {
-    static func frames(strips: [XTouchStrip], master: Float, touched: Set<Int>, greeting: Bool) -> [XTouchFrame] {
+    static func frames(
+        strips: [XTouchStrip],
+        master: Float,
+        touched: Set<Int>,
+        greeting: Bool,
+        busesActive: Bool = false
+    ) -> [XTouchFrame] {
         var frames: [XTouchFrame] = []
         func add(_ key: String, _ bytes: [UInt8]) { frames.append(XTouchFrame(key: key, bytes: bytes)) }
         var colors = [UInt8](repeating: 0, count: 8)
@@ -32,7 +38,10 @@ enum XTouchProjection {
             add("select.\(channel)", XTouchMCU.led(0x18 + channel, on: strip?.selected ?? false))
         }
         add("colors", XTouchMCU.colors(colors))
-        if !greeting, !touched.contains(8) { add("fader.8", XTouchMCU.fader(8, master)) }
+        if !greeting {
+            add("buses", XTouchMCU.led(0x43, on: busesActive))
+            if !touched.contains(8) { add("fader.8", XTouchMCU.fader(8, master)) }
+        }
         return frames
     }
 }
