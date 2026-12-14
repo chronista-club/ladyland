@@ -346,6 +346,8 @@ final class BusStrip: ObservableObject, Identifiable {
     var effectiveGain: Float { mute || soloSuppressed ? 0 : gain }
 
     @Published private(set) var level: Float = 0
+    @Published private(set) var peakHold: Float = 0
+    @Published private(set) var clipped: Bool = false
     @Published private(set) var audioFXNodes: [PluginNode] = []
     @Published private(set) var outputTarget: AudioOutputTarget = .master
     @Published private(set) var sends: [Int: Float] = [:]
@@ -395,8 +397,33 @@ final class BusStrip: ObservableObject, Identifiable {
     func applyMix() {
         outputMixer.outputVolume = 1.0
         let upstream: AVAudioNode = audioFXNodes.last?.avAudioUnit ?? inputMixer
+        if upstream !== inputMixer {
+            inputMixer.volume = 1.0
+            inputMixer.pan = 0
+        }
+        for fx in audioFXNodes {
+            guard let unit = fx.avAudioUnit, unit !== upstream else { continue }
+            (unit as? AVAudioMixing)?.volume = 1.0
+            (unit as? AVAudioMixing)?.pan = 0
+        }
         (upstream as? AVAudioMixing)?.volume = effectiveGain
         (upstream as? AVAudioMixing)?.pan = pan
+    }
+
+    func ingestSampledPeak(_ postFaderPeak: Float) {
+        level = AudioMeterMath.decayedLevel(current: level, newPeak: postFaderPeak)
+        peakHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
+        clipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
+    }
+
+    func resetPeakHold() {
+        peakHold = 0
+        clipped = false
+    }
+
+    func resetMeterState() {
+        level = 0
+        resetPeakHold()
     }
 
     func refreshLevelTap(install: Bool) {
@@ -408,17 +435,10 @@ final class BusStrip: ObservableObject, Identifiable {
         let target: AVAudioNode = audioFXNodes.last?.avAudioUnit ?? inputMixer
         guard target.engine != nil else { return }
         target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-            guard let data = buffer.floatChannelData else { return }
-            let frames = Int(buffer.frameLength)
-            let channels = Int(buffer.format.channelCount)
-            guard frames > 0, channels > 0 else { return }
-            var peak: Float = 0
-            for ch in 0..<channels {
-                for i in 0..<frames { peak = max(peak, abs(data[ch][i])) }
-            }
+            let peak = AudioMeterMath.peakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.level = max(peak * self.effectiveGain, self.level * 0.7)
+                self.ingestSampledPeak(peak * self.effectiveGain)
             }
         }
         tappedNode = target
@@ -461,6 +481,8 @@ final class BusStrip: ObservableObject, Identifiable {
         sends = [:]
         knobMappings = []
         focusedNodeID = nil
+        level = 0
+        resetPeakHold()
     }
 }
 
@@ -483,9 +505,28 @@ extension BusStrip: KnobControllableStrip {
 /// Master ストリップ（mainMixer 後段の Audio FX スタック + 最終出口ミキサー）。
 @MainActor
 final class MasterStrip: ObservableObject {
+    @Published private(set) var level: Float = 0
+    @Published private(set) var peakHold: Float = 0
+    @Published private(set) var clipped: Bool = false
     @Published private(set) var audioFXNodes: [PluginNode] = []
     @Published var focusedNodeID: UUID?
     let outputMixer = AVAudioMixerNode()
+
+    func ingestSampledPeak(_ peak: Float) {
+        level = AudioMeterMath.decayedLevel(current: level, newPeak: peak)
+        peakHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: peak)
+        clipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: peak)
+    }
+
+    func resetPeakHold() {
+        peakHold = 0
+        clipped = false
+    }
+
+    func resetMeterState() {
+        level = 0
+        resetPeakHold()
+    }
 
     var focusedNode: PluginNode? {
         if let id = focusedNodeID, let found = audioFXNodes.first(where: { $0.id == id }) {

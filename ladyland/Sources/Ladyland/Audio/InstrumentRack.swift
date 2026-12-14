@@ -6,6 +6,7 @@
 
 import AVFoundation
 import Combine
+import os.lock
 
 enum AudioUnitLoading {
     static func options(
@@ -120,6 +121,10 @@ final class InstrumentSlot: ObservableObject, Identifiable {
 
     /// 出力ピークレベル 0.0-1.0（Post-FX / Post-Fader レベルメーター表示用）
     @Published private(set) var level: Float = 0
+    /// Produce / Mixer 用 Peak Hold 最大値（明示リセットまで保持）
+    @Published private(set) var peakHold: Float = 0
+    /// 0 dBFS 超過クリップラッチ（明示リセットまで保持）
+    @Published private(set) var clipped: Bool = false
 
     /// Keystage / ROTO ノブ → AU パラメータ割当
     @Published var knobMappings: [FaceKnobMapping] = []
@@ -285,7 +290,10 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             solo: solo,
             rotoColor: rotoColor,
             customName: customName,
-            knobMappings: knobMappings
+            knobMappings: knobMappings,
+            level: level,
+            peakHold: peakHold,
+            clipped: clipped
         )
         removePreRenderObserver()
         midiFXNodes = []
@@ -298,6 +306,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         sendMixers = [:]
         lastSamplerEffect = nil
         level = 0
+        resetPeakHold()
         knobMappings = []
         return contents
     }
@@ -320,6 +329,9 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         rotoColor = contents.rotoColor
         customName = contents.customName
         knobMappings = contents.knobMappings
+        level = contents.level
+        peakHold = contents.peakHold
+        clipped = contents.clipped
         installPreRenderObserverIfNeeded()
         applyGain()
         refreshLevelTap(install: installTap)
@@ -335,6 +347,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         focusedNodeID = nil
         lastSamplerEffect = nil
         level = 0
+        resetPeakHold()
         knobMappings = []
     }
 
@@ -367,6 +380,17 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         return nil
     }
 
+    func ingestSampledPeak(_ postFaderPeak: Float) {
+        level = AudioMeterMath.decayedLevel(current: level, newPeak: postFaderPeak)
+        peakHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
+        clipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
+    }
+
+    func resetPeakHold() {
+        peakHold = 0
+        clipped = false
+    }
+
     fileprivate func refreshLevelTap(install: Bool) {
         if let tapped = tappedNode, tapped.engine != nil {
             tapped.removeTap(onBus: 0)
@@ -376,19 +400,10 @@ final class InstrumentSlot: ObservableObject, Identifiable {
               target.engine != nil
         else { return }
         target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-            guard let data = buffer.floatChannelData else { return }
-            let frames = Int(buffer.frameLength)
-            let channels = Int(buffer.format.channelCount)
-            guard frames > 0, channels > 0 else { return }
-            var peak: Float = 0
-            for ch in 0..<channels {
-                for i in 0..<frames {
-                    peak = max(peak, abs(data[ch][i]))
-                }
-            }
+            let peak = AudioMeterMath.peakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.level = max(peak * self.effectiveGain, self.level * 0.7)
+                self.ingestSampledPeak(peak * self.effectiveGain)
             }
         }
         tappedNode = target
@@ -397,7 +412,21 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     fileprivate func applyGain() {
         if outputMixer.engine != nil {
             outputMixer.outputVolume = 1.0
-            if let upstream = upstreamBeforeOutputMixer() {
+            let upstream = upstreamBeforeOutputMixer()
+            if let inst = instrumentNode?.avAudioUnit, inst !== upstream {
+                (inst as? AVAudioMixing)?.volume = 1.0
+                (inst as? AVAudioMixing)?.pan = 0
+            }
+            if let samplerTail = lastSamplerEffect, samplerTail !== upstream {
+                (samplerTail as? AVAudioMixing)?.volume = 1.0
+                (samplerTail as? AVAudioMixing)?.pan = 0
+            }
+            for fx in audioFXNodes {
+                guard let unit = fx.avAudioUnit, unit !== upstream else { continue }
+                (unit as? AVAudioMixing)?.volume = 1.0
+                (unit as? AVAudioMixing)?.pan = 0
+            }
+            if let upstream {
                 (upstream as? AVAudioMixing)?.volume = effectiveGain
                 (upstream as? AVAudioMixing)?.pan = pan
             }
@@ -663,6 +692,9 @@ fileprivate struct SlotContents {
     var rotoColor: UInt8?
     var customName: String?
     var knobMappings: [FaceKnobMapping]
+    var level: Float
+    var peakHold: Float
+    var clipped: Bool
 }
 
 /// ラック本体 — 64 トラック + ドラム + 常設 8 Bus + Master スタック
@@ -735,8 +767,10 @@ final class InstrumentRack: ObservableObject {
     }
 
     private var samplerEventTimer: Timer?
-    private var floorBurstTap: FloorBurstLink.Tap?
+    private let floorBurstTapBox = OSAllocatedUnfairLock<FloorBurstLink.Tap?>(initialState: nil)
     private var floorBurstTapInstalled = false
+    /// Produce レンズ用 Master 出力 WAV バウンスレコーダ
+    let masterRecorder = MasterAudioRecorder()
     private var offlineRenderFormat: AVAudioFormat?
     private var masterFXExplicitlyConfigured = false
 
@@ -892,7 +926,57 @@ final class InstrumentRack: ObservableObject {
                 domain: "ladyland", code: 12,
                 userInfo: [NSLocalizedDescriptionKey: "renderOffline failed (\(status.rawValue))"])
         }
+        let peak = AudioMeterMath.peakAmplitude(of: buffer)
+        masterStrip.ingestSampledPeak(peak)
+        masterRecorder.captureBuffer(buffer)
         return buffer
+    }
+
+    /// 全ストリップ（Track / Drum / Bus 1–8 / Master）の Peak Hold と Clip ラッチを一括クリアする。
+    func resetAllPeakHolds() {
+        for slot in slots { slot.resetPeakHold() }
+        drumSlot.resetPeakHold()
+        for bus in buses { bus.resetPeakHold() }
+        masterStrip.resetPeakHold()
+    }
+
+    /// 現在の Master 出力サンプルレート（未始動時は出力デバイスまたは 48kHz フォールバック）。
+    var currentSampleRate: Double {
+        if let offline = offlineRenderFormat?.sampleRate, offline > 0 {
+            return offline
+        }
+        if engine.isRunning {
+            let outRate = masterStrip.outputMixer.outputFormat(forBus: 0).sampleRate
+            if outRate > 0 { return outRate }
+        }
+        if let devRate = deviceFormat()?.sampleRate, devRate > 0 {
+            return devRate
+        }
+        return 48_000
+    }
+
+    /// Master 最終出力の WAV 録音／バウンスを開始する。
+    @discardableResult
+    func startMasterBounce(
+        to url: URL? = nil,
+        bitDepth: MasterBounceBitDepth = .pcm24Bit
+    ) throws -> URL {
+        let targetURL = url ?? MasterAudioRecorder.makeTimestampedWAVURL(
+            in: MasterAudioRecorder.defaultBounceDirectory()
+        )
+        try masterRecorder.startRecording(
+            to: targetURL,
+            sampleRate: currentSampleRate,
+            bitDepth: bitDepth
+        )
+        installFloorBurstTapIfReady()
+        return targetURL
+    }
+
+    /// Master WAV 録音／バウンスを停止して WAV ヘッダを確定し、保存された URL を返す。
+    @discardableResult
+    func stopMasterBounce() async -> URL? {
+        await masterRecorder.stopRecording()
     }
 
     private func attachPermanentNodes() {
@@ -1150,8 +1234,7 @@ final class InstrumentRack: ObservableObject {
     }
 
     func setFloorBurstTap(_ handler: FloorBurstLink.Tap?) {
-        removeFloorBurstTap()
-        floorBurstTap = handler
+        floorBurstTapBox.withLock { $0 = handler }
         installFloorBurstTapIfReady()
     }
 
@@ -1164,13 +1247,23 @@ final class InstrumentRack: ObservableObject {
     }
 
     private func installFloorBurstTapIfReady() {
-        guard !floorBurstTapInstalled, let floorBurstTap, engine.isRunning,
+        guard !floorBurstTapInstalled, shouldInstallMeterTaps, engine.isRunning,
               masterStrip.outputMixer.engine != nil
         else { return }
         let format = masterStrip.outputMixer.outputFormat(forBus: 0)
         guard format.commonFormat == .pcmFormatFloat32,
               format.sampleRate > 0, format.channelCount > 0 else { return }
-        masterStrip.outputMixer.installTap(onBus: 0, bufferSize: 512, format: nil, block: floorBurstTap)
+        let floorBox = floorBurstTapBox
+        let recorder = masterRecorder
+        masterStrip.outputMixer.installTap(onBus: 0, bufferSize: 512, format: nil) { [weak self] buffer, time in
+            let floorHandler = floorBox.withLock { $0 }
+            floorHandler?(buffer, time)
+            recorder.captureBuffer(buffer)
+            let peak = AudioMeterMath.peakAmplitude(of: buffer)
+            DispatchQueue.main.async {
+                self?.masterStrip.ingestSampledPeak(peak)
+            }
+        }
         floorBurstTapInstalled = true
     }
 
@@ -2256,6 +2349,7 @@ final class InstrumentRack: ObservableObject {
     func restore(from snapshot: RackSnapshot, resetGlobals: Bool = true) async {
         if resetGlobals {
             masterGain = min(1, max(0, snapshot.masterGain ?? 1))
+            masterStrip.resetMeterState()
 
             // Master スタックの復元（nil = 初期 PeakLimiter 1 台へ戻す）
             let oldMasterNodes = masterStrip.audioFXNodes
