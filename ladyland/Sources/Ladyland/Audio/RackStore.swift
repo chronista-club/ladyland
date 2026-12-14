@@ -10,13 +10,49 @@
 
 import AVFoundation
 
+/// スタック内のプラグイン 1 段分の永続化スナップショット（MIDI FX / Audio FX 共用）
+struct PluginNodeSnapshot: Codable, Equatable, Identifiable {
+    var id: UUID
+    var componentType: UInt32
+    var componentSubType: UInt32
+    var componentManufacturer: UInt32
+    var name: String
+    var bypassed: Bool?
+    var state: Data?
+
+    var description: AudioComponentDescription {
+        var desc = AudioComponentDescription()
+        desc.componentType = componentType
+        desc.componentSubType = componentSubType
+        desc.componentManufacturer = componentManufacturer
+        return desc
+    }
+}
+
+/// Bus ストリップ 1 本分のスナップショット（index: 0..<8）
+struct BusSnapshot: Codable, Equatable, Identifiable {
+    var index: Int
+    var customName: String?
+    var rotoColor: UInt8?
+    var gain: Float
+    var pan: Float?
+    var mute: Bool?
+    var solo: Bool?
+    var audioFX: [PluginNodeSnapshot]?
+    var outputTarget: AudioOutputTarget?
+    var sends: [Int: Float]?
+    var knobs: [FaceKnobMapping]?
+
+    var id: Int { index }
+}
+
 /// Track の棚にある 1 着 — プラグイン + 音色 + 手元の割当（design/06 §8 Drafts。
 /// mako 発案 2026-08-01「工房と舞台の分離」）。
 /// 差し替えのたびに暗黙生成されるので、音色が構造的に消えない
 struct Draft: Codable, Equatable, Identifiable {
     var id: UUID
 
-    // AudioComponentDescription の識別 3 要素
+    // AudioComponentDescription の識別 3 要素（先頭音源。音源なし FX のみの場合は 0）
     var componentType: UInt32
     var componentSubType: UInt32
     var componentManufacturer: UInt32
@@ -26,13 +62,22 @@ struct Draft: Codable, Equatable, Identifiable {
 
     var gain: Float
 
-    /// auAudioUnit.fullState の blob
+    /// auAudioUnit.fullState の blob（先頭音源）
     var state: Data?
 
     var knobs: [FaceKnobMapping]?
 
     /// 棚に入った時刻（メニュー表示で個体識別の手掛かりになる）
     var savedAt: Date
+
+    /// 先頭音源の個体 ID（横断マクロノブ割当の復元用。旧データは nil）
+    var instrumentNodeID: UUID?
+
+    /// 前段 MIDI FX スタック（旧データは nil）
+    var midiFX: [PluginNodeSnapshot]?
+
+    /// 後段 Audio FX スタック（旧データは nil）
+    var audioFX: [PluginNodeSnapshot]?
 
     var description: AudioComponentDescription {
         var desc = AudioComponentDescription()
@@ -87,6 +132,21 @@ struct SlotSnapshot: Codable {
     /// ⚠️ Optional なので、この列を知らない旧 Snapshot もそのまま読める
     var defaultSnapshot: Draft?
 
+    /// 先頭音源ノードの個体 ID（旧データは nil）
+    var instrumentNodeID: UUID?
+
+    /// 前段 MIDI FX スタック（旧データは nil）
+    var midiFX: [PluginNodeSnapshot]?
+
+    /// 後段 Audio FX スタック（旧データは nil）
+    var audioFX: [PluginNodeSnapshot]?
+
+    /// 出力先（nil = .master）
+    var outputTarget: AudioOutputTarget?
+
+    /// Post-Fader Aux Send（Bus index 0..<8 -> level 0...1。全 0 は nil）
+    var sends: [Int: Float]?
+
     var description: AudioComponentDescription {
         var desc = AudioComponentDescription()
         desc.componentType = componentType
@@ -106,6 +166,12 @@ struct RackSnapshot: Codable {
     /// optional なので導入前の rack.json もそのまま読める（後方互換の慣習）
     var outputDeviceUID: String?
     var masterGain: Float?
+
+    /// 常設 Bus 1〜8 のうち非既定状態のもの（nil = 旧ファイル）
+    var buses: [BusSnapshot]?
+
+    /// Master Audio FX スタック（nil = 旧ファイルで既定 PeakLimiter を維持、空配列 [] = 明示的に空）
+    var masterFX: [PluginNodeSnapshot]?
 
     /// LPD8 LED フィードバックのキルスイッチ（design/06 §8。nil = 有効）
     var ledFeedback: Bool?

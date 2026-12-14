@@ -439,13 +439,17 @@ struct ContentView: View {
     private var workspaceContent: some View {
         switch appState.windowPlacement.workspaceTab {
         case .play:
-            FocusPaneView(
-                slot: appState.rack.selectedSlot,
-                hosted: appState.focusPaneView,
-                editorOnScreen: appState.editors.isOpenOnScreen(appState.rack.selected),
-                thumbnail: appState.thumbnails.image(for: appState.rack.selectedSlot),
-                onOpenWindow: { appState.openEditor(for: appState.rack.selectedSlot) }
-            )
+            VStack(spacing: CreoUITokens.spacingXs) {
+                PluginChainBarView(slot: appState.rack.selectedSlot)
+                FocusPaneView(
+                    slot: appState.rack.selectedSlot,
+                    hosted: appState.focusPaneView,
+                    editorOnScreen: appState.editors.isOpenOnScreen(for: appState.rack.selectedSlot),
+                    thumbnail: appState.thumbnails.image(for: appState.rack.selectedSlot),
+                    onOpenWindow: { appState.openEditor(for: appState.rack.selectedSlot) }
+                )
+            }
+            .padding(.top, CreoUITokens.spacingXs)
         case .story:
             embeddedPane(.story)
         case .mixer:

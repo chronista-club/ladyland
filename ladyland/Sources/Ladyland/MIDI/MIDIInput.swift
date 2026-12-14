@@ -181,7 +181,7 @@ final class MidiClockTracker: @unchecked Sendable {
 /// RT スレッドから安全に叩ける MIDI 送り先の切替器
 final class MIDIRouter: @unchecked Sendable {
     private let lock = NSLock()
-    private var keyboardTarget: AVAudioUnitMIDIInstrument?
+    private var keyboardTarget: MIDIDeliveryTarget?
     private var keyboardTrack: Int?
     private var noteObserver: (@Sendable (Int, UInt8, UInt8, UInt8, String, Double) -> Void)?
 
@@ -195,18 +195,18 @@ final class MIDIRouter: @unchecked Sendable {
         guard let track, let noteObserver, status & 0xf0 == 0x90 || status & 0xf0 == 0x80 else { return }
         noteObserver(track, status, note, velocity, deviceID, ProcessInfo.processInfo.systemUptime)
     }
-    private var drumsTarget: AVAudioUnitMIDIInstrument?
+    private var drumsTarget: MIDIDeliveryTarget?
 
     private struct VoiceState {
-        var target: AVAudioUnitMIDIInstrument?
+        var target: MIDIDeliveryTarget?
         var notes = NoteLatch()
         var pedalChannels: Set<UInt8> = []
     }
-    private var deviceVoices: [String: [ObjectIdentifier?: VoiceState]] = [:]
+    private var deviceVoices: [String: [AnyHashable?: VoiceState]] = [:]
 
-    private func sendDevice(_ deviceID: String, target: AVAudioUnitMIDIInstrument?, status: UInt8, data1: UInt8, data2: UInt8) {
+    private func sendDevice(_ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8) {
         lock.lock()
-        let key = target.map(ObjectIdentifier.init)
+        let key = target?.identityToken
         var voice = deviceVoices[deviceID]?[key] ?? VoiceState(target: target)
         switch status & 0xf0 {
         case 0x90 where data2 > 0: voice.notes.noteOn(data1, channel: status & 0x0f)
@@ -228,7 +228,7 @@ final class MIDIRouter: @unchecked Sendable {
         lock.lock()
         let latched = latch.drain(deviceID: deviceID)
         let removed = deviceVoices.removeValue(forKey: deviceID) ?? [:]
-        var releases: [(AVAudioUnitMIDIInstrument?, UInt8, UInt8, UInt8)] = []
+        var releases: [(MIDIDeliveryTarget?, UInt8, UInt8, UInt8)] = []
         var count = 0
         for (key, var voice) in removed {
             let other = deviceVoices.values.compactMap { $0[key] }
@@ -249,7 +249,7 @@ final class MIDIRouter: @unchecked Sendable {
         let sustaining = latch.sustainedCount
         notifyHeldNotes()
         lock.unlock()
-        for (target, status, data1, data2) in releases { target?.sendMIDIEvent(status, data1: data1, data2: data2) }
+        for (target, status, data1, data2) in releases { target?.sendOrphanRelease(status, data1: data1, data2: data2) }
         if !latched.isEmpty { notify?(engaged, sustaining) }
         return count
     }
@@ -400,27 +400,24 @@ final class MIDIRouter: @unchecked Sendable {
     private var traceHandler: (@Sendable (MidiRoute) -> Void)?
 
     func setKeyboardTarget(_ unit: AVAudioUnitMIDIInstrument?, track: Int? = nil) {
+        setKeyboardTarget(delivery: unit.map(MIDIDeliveryTarget.init(instrument:)), track: track)
+    }
+
+    func setKeyboardTarget(delivery target: MIDIDeliveryTarget?, track: Int? = nil) {
         lock.lock()
         keyboardTrack = track
-        // **送り先が変わっていないなら帳簿に触らない** — updateRouting は
-        // 割当編集・同じタイルの再選択・LPD8 のプログラム読み込みなど
-        // 15 箇所から呼ばれる。以前はここで無条件に reset していたため、
-        // ペダルを踏んだまま何か操作すると**キープ中の音が宙に浮いて
-        // 残った**（実機 2026-08-02「音が一度のこりました」）
-        guard unit !== keyboardTarget else {
+        guard target != keyboardTarget else {
             lock.unlock()
             return
         }
         let previous = keyboardTarget
         let orphaned = latch.reset()
-        keyboardTarget = unit
+        keyboardTarget = target
         let notify = latchHandler
         lock.unlock()
 
-        // 宙に浮くノートは**旧スロットへ自分で消しに行く**（切替作法の
-        // All Notes Off に頼らない — AU が honor する保証が無い）
         for note in orphaned {
-            previous?.sendMIDIEvent(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
+            previous?.sendOrphanRelease(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
         }
         if !orphaned.isEmpty {
             notify?(false, 0)
@@ -434,7 +431,7 @@ final class MIDIRouter: @unchecked Sendable {
     enum AuxiliaryKeyboard: Hashable, Sendable { case numa, miniLab }
     private struct AuxiliaryState {
         var track: Int?
-        var target: AVAudioUnitMIDIInstrument?
+        var target: MIDIDeliveryTarget?
         var held: Set<UInt16> = []
         var ccs: Set<UInt8> = []
         var handler: (@Sendable (UInt8, UInt8) -> Void)?
@@ -488,20 +485,24 @@ final class MIDIRouter: @unchecked Sendable {
 
     func setSecondKeyboardTarget(_ unit: AVAudioUnitMIDIInstrument?, input: AuxiliaryKeyboard = .numa,
                                  track: Int? = nil) {
+        setSecondKeyboardTarget(delivery: unit.map(MIDIDeliveryTarget.init(instrument:)), input: input, track: track)
+    }
+
+    func setSecondKeyboardTarget(delivery target: MIDIDeliveryTarget?, input: AuxiliaryKeyboard = .numa,
+                                 track: Int? = nil) {
         lock.lock()
         auxiliary[input, default: AuxiliaryState()].track = track
-        guard unit !== auxiliary[input]?.target else {
+        guard target != auxiliary[input]?.target else {
             lock.unlock()
             return
         }
         let previous = auxiliary[input]?.target
         let orphaned = auxiliary[input]?.held ?? []
         auxiliary[input, default: AuxiliaryState()].held = []
-        auxiliary[input, default: AuxiliaryState()].target = unit
+        auxiliary[input, default: AuxiliaryState()].target = target
         lock.unlock()
-        // 宙に浮くノートは旧スロットへ自分で消しに行く（keyboard 経路と同じ作法）
         for key in orphaned {
-            previous?.sendMIDIEvent(0x80 | UInt8(key >> 8), data1: UInt8(key & 0x7F), data2: 0)
+            previous?.sendOrphanRelease(0x80 | UInt8(key >> 8), data1: UInt8(key & 0x7F), data2: 0)
         }
     }
 
@@ -592,7 +593,7 @@ final class MIDIRouter: @unchecked Sendable {
         lock.unlock()
 
         for note in orphaned {
-            target?.sendMIDIEvent(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
+            target?.sendOrphanRelease(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
         }
         notify?(false, 0)
     }
@@ -606,14 +607,18 @@ final class MIDIRouter: @unchecked Sendable {
         let notify = latchHandler
         lock.unlock()
         for note in orphaned {
-            target?.sendMIDIEvent(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
+            target?.sendOrphanRelease(0x80 | (note.channel & 0x0F), data1: note.note, data2: 0)
         }
         notify?(false, 0)
     }
 
     func setDrumsTarget(_ unit: AVAudioUnitMIDIInstrument?) {
+        setDrumsTarget(delivery: unit.map(MIDIDeliveryTarget.init(instrument:)))
+    }
+
+    func setDrumsTarget(delivery target: MIDIDeliveryTarget?) {
         lock.lock(); defer { lock.unlock() }
-        drumsTarget = unit
+        drumsTarget = target
     }
 
     /// 顔つまみの横取り対象 CC と受け口を更新する（選択・ロード・割当変更時）

@@ -165,8 +165,10 @@ struct FocusPaneView: View {
     let thumbnail: NSImage?
     let onOpenWindow: () -> Void
 
+    private var activeNode: PluginNode? { slot.focusedNode }
+
     private var mode: FocusPaneMode {
-        .decide(hasUnit: slot.audioUnit != nil, hasView: hosted != nil,
+        .decide(hasUnit: activeNode != nil, hasView: hosted != nil,
                 editorOnScreen: editorOnScreen)
     }
 
@@ -183,13 +185,13 @@ struct FocusPaneView: View {
                 )
             switch mode {
             case .hosting:
-                FocusPaneHost(hosted: hosted, audioUnit: slot.audioUnit?.auAudioUnit)
+                FocusPaneHost(hosted: hosted, audioUnit: activeNode?.auAudioUnit)
                     .padding(4)
             case .empty:
                 Label(language.text(
-                    "Empty Track — load an instrument from its menu",
-                    "空トラック — タイルのメニューからロード",
-                    "Leerer Track — Instrument über das Track-Menü laden"
+                    "Empty Track — load a plug-in from the chain bar or tile menu",
+                    "空トラック — 上部チェーンバーまたはタイルのメニューからロード",
+                    "Leerer Track — Plug-in über die Kettenleiste oder das Track-Menü laden"
                 ), systemImage: "square.dashed")
                     .font(LadylandFont.body)
                     .foregroundColor(theme.textTertiary)
@@ -225,7 +227,7 @@ struct FocusPaneView: View {
                 if let icon {
                     Image(systemName: icon)
                 }
-                Text("\(slot.displayName ?? "") — \(text)")
+                Text("\(activeNode?.name ?? slot.displayName ?? "") — \(text)")
             }
             .font(LadylandFont.body)
             .foregroundColor(theme.textSecondary)
