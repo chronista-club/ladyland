@@ -215,6 +215,7 @@ struct ContentView: View {
     private var centerStage: some View {
         MetaLayerContainer(
             focus: appState.metaFocus,
+            margin: appState.windowPlacement.metaFocusMargin,
             onDismiss: { appState.closeSettings() }
         ) {
             stageSurfaceBody

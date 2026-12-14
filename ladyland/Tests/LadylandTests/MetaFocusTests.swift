@@ -133,4 +133,140 @@ struct MetaFocusTests {
         #expect(!state.isFocusPaneReceded)
         #expect(state.recededFocusSnapshot == nil)
     }
+
+    @Test("MetaFocusState 外周 margin (0〜32 pt, 既定 8 pt): 1pt 刻みクランプ・非有限値防御・0pt 密着時の角丸 0 導出")
+    func metaFocusMarginClampAndCornerRadius() {
+        #expect(MetaFocusState.defaultMargin == 8)
+        #expect(MetaFocusState.marginRange == 0...32)
+        #expect(MetaFocusState.clampedMargin(-5) == 0)
+        #expect(MetaFocusState.clampedMargin(0) == 0)
+        #expect(MetaFocusState.clampedMargin(8.4) == 8)
+        #expect(MetaFocusState.clampedMargin(15.6) == 16)
+        #expect(MetaFocusState.clampedMargin(64) == 32)
+        #expect(MetaFocusState.clampedMargin(.nan) == MetaFocusState.defaultMargin)
+        #expect(MetaFocusState.clampedMargin(.infinity) == MetaFocusState.defaultMargin)
+
+        #expect(MetaFocusState.cardCornerRadius(forMargin: 0, defaultRadius: 12) == 0)
+        #expect(MetaFocusState.cardCornerRadius(forMargin: -4, defaultRadius: 12) == 0)
+        #expect(MetaFocusState.cardCornerRadius(forMargin: 1, defaultRadius: 12) == 12)
+        #expect(MetaFocusState.cardCornerRadius(forMargin: 8, defaultRadius: 12) == 12)
+    }
+
+    @MainActor
+    @Test("WindowPlacementController.metaFocusMargin: window.kdl 保存復元・0〜32 pt クランプ・旧 window.json からの自動移行")
+    func windowPlacementPersistsMetaFocusMarginInKDLAndMigratesFromLegacyJSON() throws {
+        #expect(WindowStore.url.lastPathComponent == "window.kdl")
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-meta-margin-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // 旧 window.json だけが存在する状態から window.kdl 指定で起動 → 旧設定を引き継ぎ、未設定 margin は既定 8 pt
+        let legacyJSON = directory.appendingPathComponent("window.json")
+        let kdlURL = directory.appendingPathComponent("window.kdl")
+        try Data(#"{"mode":"windowed","assignSidebarWidth":412}"#.utf8).write(to: legacyJSON)
+
+        let controller = WindowPlacementController(storeURL: kdlURL)
+        #expect(controller.mode == .windowed)
+        #expect(controller.assignSidebarWidth == 412)
+        #expect(controller.metaFocusMargin == 8)
+
+        controller.metaFocusMargin = -12
+        #expect(controller.metaFocusMargin == 0)
+
+        controller.metaFocusMargin = 99
+        #expect(controller.metaFocusMargin == 32)
+
+        controller.metaFocusMargin = 14
+        controller.flush()
+
+        // 保存後は window.kdl が KDL 形式で生成され、旧設定 + 新しい metaFocusMargin が復元される
+        let kdlText = try String(contentsOf: kdlURL, encoding: .utf8)
+        #expect(kdlText.contains("window "))
+        #expect(kdlText.contains("meta-focus-margin="))
+
+        let reloaded = WindowPlacementController(storeURL: kdlURL)
+        #expect(reloaded.mode == .windowed)
+        #expect(reloaded.assignSidebarWidth == 412)
+        #expect(reloaded.metaFocusMargin == 14)
+
+        // 手書き等で範囲外の値が入った window.kdl も読み出し時に 0...32 pt へクランプされる
+        try "window mode=\"fullscreen\" meta-focus-margin=120\n".write(
+            to: kdlURL, atomically: true, encoding: .utf8
+        )
+        let outOfRangeReloaded = WindowPlacementController(storeURL: kdlURL)
+        #expect(outOfRangeReloaded.metaFocusMargin == 32)
+    }
+
+    @Test("WindowStore (window.kdl): WindowPreferences 全フィールドが KDL で完全往復し、不正 KDL は nil を返す")
+    func windowStoreFullKDLRoundTrip() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-window-kdl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("window.kdl")
+
+        var prefs = WindowPreferences(
+            mode: .windowed,
+            frame: [24, 48, 1512, 920],
+            screenUUID: "display-uuid-1"
+        )
+        prefs.assignSidebarExpanded = true
+        prefs.assignTab = .roto
+        prefs.workspaceTab = .mixer
+        prefs.language = .ja
+        prefs.debugLogExpanded = false
+        prefs.drumPaneExpanded = true
+        prefs.assignSidebarWidth = 388
+        prefs.leftPeekWidth = 304
+        prefs.metaFocusMargin = 10
+        prefs.stageLens = .produce
+        prefs.stagePostures = [
+            "compose": StageLensPosture(
+                leftPeekOpen: true,
+                leftPeekKind: .drafts,
+                rightPeekOpen: true,
+                rightTab: .strip,
+                downEdgeMode: .tiles
+            ),
+            "produce": StageLensPosture(
+                leftPeekOpen: false,
+                leftPeekKind: .catalog,
+                rightPeekOpen: true,
+                rightTab: .roto,
+                downEdgeMode: .miniMixer
+            ),
+        ]
+        prefs.panes = [
+            "jack": PanePlacement(frame: [80, 90, 960, 720], screenUUID: "ext-uuid", open: true),
+            "lpd8": PanePlacement(frame: nil, screenUUID: nil, open: false),
+        ]
+        prefs.desk = [
+            "lpd8": DeskPlacement(x: 0.42, depth: 0.58)
+        ]
+        prefs.docks = [
+            "mixer": "nanokontrol.faders"
+        ]
+
+        try WindowStore.save(prefs, to: url)
+        let parsedNodes = try KDLMini.parse(String(contentsOf: url, encoding: .utf8))
+        #expect(parsedNodes.first?.name == "window")
+        #expect(WindowStore.load(from: url) == prefs)
+
+        // 空辞書 vs nil の区別も保持される
+        var emptyMaps = WindowPreferences(mode: .fullscreen)
+        emptyMaps.stagePostures = [:]
+        emptyMaps.panes = [:]
+        emptyMaps.desk = [:]
+        emptyMaps.docks = [:]
+        try WindowStore.save(emptyMaps, to: url)
+        #expect(WindowStore.load(from: url) == emptyMaps)
+
+        // 不正テキストや別ルートノードは nil（fail-open で既定へ落とす）
+        try "not valid kdl =".write(to: url, atomically: true, encoding: .utf8)
+        #expect(WindowStore.load(from: url) == nil)
+        try "other mode=\"fullscreen\"\n".write(to: url, atomically: true, encoding: .utf8)
+        #expect(WindowStore.load(from: url) == nil)
+    }
 }

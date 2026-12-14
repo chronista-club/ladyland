@@ -27,6 +27,22 @@ struct MetaFocusState: Equatable, Sendable {
     static let recededStageBlurRadius: CGFloat = 3.5
     static let recededStageSaturation: Double = 0.78
 
+    /// `center` 枠から手前の `MetaLayer` カードまでの外周 `margin`（単位 `pt`、1pt 刻み `0...32 pt`、既定 `8 pt`）。
+    static let defaultMargin: CGFloat = 8
+    static let minMargin: CGFloat = 0
+    static let maxMargin: CGFloat = 32
+    static let marginRange: ClosedRange<CGFloat> = minMargin...maxMargin
+
+    static func clampedMargin(_ raw: CGFloat) -> CGFloat {
+        guard raw.isFinite else { return defaultMargin }
+        return min(max(raw.rounded(), minMargin), maxMargin)
+    }
+
+    /// `margin == 0 pt`（`center` 4辺へ完全密着）のときは角丸を `0 pt` とし、`> 0 pt` のときは浮遊カードの角丸を返す。
+    static func cardCornerRadius(forMargin margin: CGFloat, defaultRadius: CGFloat) -> CGFloat {
+        clampedMargin(margin) <= 0 ? 0 : defaultRadius
+    }
+
     /// 現在ピントが合っているメタ面（`nil` = 通常どおり `Stage` にピントがある）
     var activeSurface: MetaSurfaceKind?
     /// `Settings` メタ面で選択中のカテゴリ（一度閉じても次回展開時に直近タブを復元）
