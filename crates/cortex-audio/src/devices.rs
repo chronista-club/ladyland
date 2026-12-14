@@ -67,7 +67,7 @@ pub fn list_devices(direction: Direction) -> WaveResult<Vec<AudioDeviceInfo>> {
         Direction::Output => host.default_output_device(),
         Direction::Input => host.default_input_device(),
     }
-    .and_then(|d| d.name().ok());
+    .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
 
     let devices = match direction {
         Direction::Output => host.output_devices().map_err(|e| {
@@ -80,7 +80,10 @@ pub fn list_devices(direction: Direction) -> WaveResult<Vec<AudioDeviceInfo>> {
 
     let mut result = Vec::new();
     for device in devices {
-        let name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
+        let name = device
+            .description()
+            .map(|desc| desc.name().to_string())
+            .unwrap_or_else(|_| "<unknown>".to_string());
 
         let default_config = match direction {
             Direction::Output => device.default_output_config().ok(),

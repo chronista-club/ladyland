@@ -109,7 +109,7 @@ impl AudioPlayer {
 
         let stream = device
             .build_output_stream(
-                &stream_config,
+                stream_config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     if !is_playing.load(Ordering::Relaxed) {
                         // 再生停止中は無音
