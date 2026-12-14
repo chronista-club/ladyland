@@ -1,8 +1,8 @@
 # 18. シン・Main Window（CreoUI Swift Principal Layout × 3 時間視点レンズ）
 
-> **Status**: Draft
-> **Related**: [design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、[design 17](17-plugin-stack-and-bus.md)、4兄弟共有骨格裁定 `mem_1ChzaEt6HkJdF7Zik1JyNT`、Epic Thread `mem_1ChzaGGqJ6BHEJSkD9UjrM`、`mem_1ChzXhBNELcyw3j3pKRCM7`（S5）、`mem_1ChzXhMaeBDEY7Geg9ZjKD`（S6）
-> **対象**: `ladyland/Sources/Ladyland/ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
+> **Status**: Implemented
+> **Related**: [design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、[design 17](17-plugin-stack-and-bus.md)、[guide](../docs/guide/plugin-stack-and-bus.md)、4兄弟共有骨格裁定 `mem_1ChzaEt6HkJdF7Zik1JyNT`、Epic Thread `mem_1ChzaGGqJ6BHEJSkD9UjrM`、`mem_1ChzXhBNELcyw3j3pKRCM7`（S5）、`mem_1ChzXhMaeBDEY7Geg9ZjKD`（S6）
+> **対象**: `ladyland/Sources/Ladyland/ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `LeftStagePeeksView.swift`, `BottomStageDockView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
 
 `Ladyland` のメイン画面を SwiftUI + AppKit Native × `CreoUI`（`creo-ui/packages/swift`）の **Principal Layout (`CUEdgeShell` + 左右 `CURail`)** と、4兄弟（`Ladyland` / `DarkNight` / `FloorBurst` / `lnx`）共有の **3 時間視点レンズ (`CUStageLens`: `Compose → Perform → Produce`)** の上に再構築する。
 
@@ -35,7 +35,7 @@ flowchart TB
 | **`Perform`** | `now`（本番演奏） | 左右 Peek 自動折りたたみ（`center` 最大化）、`downEdge` = `Tiles Deck` | **誤操作ロック (`isPerformanceLocked == true`)**: プラグイン追加・削除・入替・Output 再配線を隠し、メイン画面内 `TextField` のフォーカス奪取を無効化。音量・Pan・Mute/Solo・Bypass・マクロノブ・`Esc` Panic は即応。Mac キーボード演奏（`Tab` Play Mode）は独立トグルのまま維持 |
 | **`Produce`** | `post`（録音・仕上げ） | 右 Peek 開（`/strip`）、`downEdge` = `Mini Mixer & Sends Dock` | **Master WAV Bounce (`MasterAudioRecorder`)** 録音開始/停止・フォーマット選択（24-bit PCM / 32-bit Float）、全ストリップ Peak Hold / Clip ラッチ確認と一括リセット、Bus / Master FX 追い込み、`lldata` スナップショット確定 |
 
-- **姿勢の独立記憶**: ユーザーが各レンズ滞在中に開閉した左 Peek・右 Peek・`downEdge` モードは `ShinStageShellState.postures[lens]` に記憶され、レンズを行き来しても自分が整えた作業姿勢が復元される。
+- **姿勢の独立記憶と `window.json` 永続化**: ユーザーが各レンズ滞在中に開閉した左 Peek・右 Peek・`downEdge` モードは `ShinStageShellState.postures[lens]` に記憶され、`WindowPreferences` の `stageLens` / `stagePostures` / `leftPeekWidth` / `assignSidebarWidth` として後方互換を保ったまま `window.json` へ自動保存・次回起動時に復元される。
 
 ## 3. Track / Bus 1–8 / Master 横断のシリアルチェーン & Mixer 操作
 
@@ -57,3 +57,5 @@ flowchart TB
 ## Status log
 
 - 2026-12-14: Conception 合意（Q1 ネイティブ `CreoUI`、Q2 `creo-ui/packages/swift` Shells、Q3 `downEdge` 3 モード、3 レンズ `Compose → Perform → Produce`・姿勢独立記憶・`Perform` ロック・`Produce` WAV Bounce 範囲 B）に基づき Draft 作成。
+- 2026-12-14: S5 (`PR #84`) で `CUEdgeShell` × 左右 `CURail` 骨格、`GlobalStageBarView`、`PlayStripHeaderBar` / `BusChainBarView` / `MasterChainBarView`、`BusEditPanel` / `MasterEditPanel`、`Perform` ロックを実装。
+- 2026-12-14: S6 で `BottomStageDockView`（`Tiles Deck` `Tracks ⇄ Buses` 切替・本格 8ch + Master `Mini Mixer & Sends Dock`・`Produce` Finalize Bar）、`LeftStagePeeksView`（AU カタログ検索/種別フィルタ & 直列構成サマリ付き Draft 棚）、`window.json` への全レンズ姿勢・左 Peek 幅の完全永続化、および [操作ガイド](../docs/guide/plugin-stack-and-bus.md) を実装。

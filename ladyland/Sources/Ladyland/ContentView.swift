@@ -45,7 +45,9 @@ struct ContentView: View {
     /// 各セル枠の Lane 座標（PreferenceKey で収集。ヒットテストとガイドの基準）
     @State private var tileFrames: [Int: CGRect] = [:]
 
-    /// ドラッグ中の右 Peek 幅（離すまで永続化しない）
+    /// ドラッグ中の左 / 右 Peek 幅（離すまで永続化しない）
+    @State private var draggingLeftWidth: CGFloat?
+    @State private var leftSplitterDragStartWidth: CGFloat?
     @State private var draggingWidth: CGFloat?
     @State private var splitterDragStartWidth: CGFloat?
 
@@ -62,25 +64,31 @@ struct ContentView: View {
                             updated.selectLens(next)
                             shellState = updated
                             if next.isPerformanceLocked {
-                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                NSApp?.keyWindow?.makeFirstResponder(nil)
                             }
                         }
                     ),
                     recorder: appState.masterRecorder
                 )
             } leftEdge: {
-                CURail(
-                    registry: leftRailRegistry,
-                    pathname: shellState.leftPathname,
-                    onNavigate: { route in
-                        var updated = shellState
-                        updated.navigateLeftRail(route: route)
-                        shellState = updated
-                    },
-                    region: .leftEdge,
-                    peekWidth: 264,
-                    peekOpen: shellState.currentPosture.leftPeekOpen
-                )
+                HStack(spacing: 0) {
+                    CURail(
+                        registry: leftRailRegistry,
+                        pathname: shellState.leftPathname,
+                        onNavigate: { route in
+                            var updated = shellState
+                            updated.navigateLeftRail(route: route)
+                            shellState = updated
+                        },
+                        region: .leftEdge,
+                        peekWidth: draggingLeftWidth ?? appState.windowPlacement.leftPeekWidth,
+                        resizing: draggingLeftWidth != nil,
+                        peekOpen: shellState.currentPosture.leftPeekOpen
+                    )
+                    if shellState.currentPosture.leftPeekOpen {
+                        leftSplitter
+                    }
+                }
             } rightEdge: {
                 HStack(spacing: 0) {
                     if shellState.currentPosture.rightPeekOpen {
@@ -129,9 +137,9 @@ struct ContentView: View {
             appState.start()
             installKeyMonitor()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                if let text = NSApp.keyWindow?.firstResponder as? NSTextView,
+                if let text = NSApp?.keyWindow?.firstResponder as? NSTextView,
                    text.isEditable, text.string.isEmpty {
-                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    NSApp?.keyWindow?.makeFirstResponder(nil)
                 }
             }
         }
@@ -225,7 +233,9 @@ struct ContentView: View {
                 .fill(splitterColor(at: context.date))
                 .frame(width: draggingWidth != nil ? 3 : 1)
                 .contentShape(Rectangle().inset(by: -4))
-                .onHover { _ in NSCursor.resizeLeftRight.set() }
+                .onHover { hovering in
+                    if hovering { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+                }
                 .gesture(splitterDrag)
         }
     }
@@ -257,99 +267,47 @@ struct ContentView: View {
             }
     }
 
+    private var leftSplitter: some View {
+        Rectangle()
+            .fill(draggingLeftWidth != nil ? theme.brandPrimary : theme.textTertiary.opacity(0.3))
+            .frame(width: draggingLeftWidth != nil ? 3 : 1)
+            .contentShape(Rectangle().inset(by: -4))
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+            }
+            .gesture(leftSplitterDrag)
+    }
+
+    private var leftSplitterDrag: some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .onChanged { value in
+                let start = leftSplitterDragStartWidth ?? appState.windowPlacement.leftPeekWidth
+                leftSplitterDragStartWidth = start
+                let width = start + value.translation.width
+                draggingLeftWidth = min(
+                    max(width, WindowPlacementController.minLeftPeekWidth),
+                    WindowPlacementController.maxLeftPeekWidth)
+            }
+            .onEnded { _ in
+                if let width = draggingLeftWidth {
+                    appState.windowPlacement.leftPeekWidth = width
+                }
+                draggingLeftWidth = nil
+                leftSplitterDragStartWidth = nil
+            }
+    }
+
     // MARK: - Left & Right Peek Bodies
 
     private var leftCatalogPeek: some View {
-        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            Text(LeftPeekKind.catalog.localizedTitle(in: language))
-                .font(LadylandFont.deskHeading)
-            if shellState.isDestructiveEditLocked {
-                Text(language.text(
-                    "Perform lens is active — switch to Compose or Produce to load plug-ins.",
-                    "Perform 中は誤操作防止のためロードをロックしています（Compose / Produce で追加）",
-                    "Perform ist aktiv — zum Laden auf Compose oder Produce wechseln."
-                ))
-                .font(LadylandFont.caption)
-                .foregroundColor(theme.textTertiary)
-                Spacer()
-            } else {
-                List {
-                    Section(language.text("Instruments", "音源", "Instrumente")) {
-                        ForEach(appState.rack.catalog) { comp in
-                            Button(comp.name) {
-                                appState.load(comp, into: appState.rack.selectedSlot)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Section("MIDI FX") {
-                        ForEach(appState.rack.midiFXCatalog) { comp in
-                            Button(comp.name) {
-                                appState.insertMIDIFX(comp, into: appState.rack.selectedSlot)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Section("Audio FX") {
-                        ForEach(appState.rack.audioFXCatalog) { comp in
-                            Button(comp.name) {
-                                if appState.isMasterStripFocused {
-                                    appState.insertMasterAudioFX(comp)
-                                } else if case .bus(let idx) = appState.rack.activeStrip,
-                                          appState.rack.buses.indices.contains(idx) {
-                                    appState.insertBusAudioFX(comp, into: appState.rack.buses[idx])
-                                } else {
-                                    appState.insertAudioFX(comp, into: appState.rack.selectedSlot)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .listStyle(.sidebar)
-            }
-        }
-        .padding(CreoUITokens.spacingM)
+        LeftCatalogPeekView(isPerformanceLocked: shellState.isDestructiveEditLocked)
     }
 
     private var leftDraftsPeek: some View {
-        let slot = appState.rack.selectedSlot
-        return VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            HStack {
-                Text("T\(slot.index + 1) · \(LeftPeekKind.drafts.localizedTitle(in: language))")
-                    .font(LadylandFont.deskHeading)
-                Spacer()
-                if !slot.drafts.isEmpty && !shellState.isDestructiveEditLocked {
-                    Button(language.text("Promote (⌘⏎)", "昇格 (⌘⏎)", "Hochstufen (⌘⏎)")) {
-                        appState.promoteDraft()
-                    }
-                    .controlSize(.small)
-                }
-            }
-            if slot.drafts.isEmpty {
-                Text(language.text("No drafts on this Track yet.", "このトラックのドラフトはまだありません", "Noch keine Entwürfe auf diesem Track."))
-                    .font(LadylandFont.caption)
-                    .foregroundColor(theme.textTertiary)
-                Spacer()
-            } else {
-                List(slot.drafts.reversed()) { draft in
-                    Button {
-                        appState.activateDraft(draft, on: slot)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(draft.name).font(LadylandFont.body)
-                            Text(draft.savedAt, style: .time)
-                                .font(LadylandFont.caption)
-                                .foregroundColor(theme.textTertiary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(shellState.isDestructiveEditLocked)
-                }
-                .listStyle(.sidebar)
-            }
-        }
-        .padding(CreoUITokens.spacingM)
+        LeftDraftsPeekView(
+            slot: appState.rack.selectedSlot,
+            isPerformanceLocked: shellState.isDestructiveEditLocked
+        )
     }
 
     @ViewBuilder
@@ -530,183 +488,21 @@ struct ContentView: View {
 
     // MARK: - downEdge (Tiles Deck / Mini Mixer / Collapsed)
 
-    @ViewBuilder
     private var bottomStageDock: some View {
-        let mode = shellState.currentPosture.downEdgeMode
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(theme.surfaceBorder)
-                .frame(height: 1)
-
-            HStack(spacing: CreoUITokens.spacingXs) {
-                ForEach(DownEdgeMode.allCases, id: \.self) { candidate in
-                    let isSelected = mode == candidate
-                    Button {
-                        var updated = shellState
-                        updated.setDownEdgeMode(candidate)
-                        shellState = updated
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: candidate.icon)
-                                .font(.system(size: 10))
-                            Text(candidate.localizedTitle(in: language))
-                                .font(LadylandFont.caption)
-                        }
-                        .foregroundColor(isSelected ? theme.brandPrimary : theme.textTertiary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                                .fill(isSelected ? theme.brandPrimarySubtle : Color.clear)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
+        BottomStageDockView(
+            mode: shellState.currentPosture.downEdgeMode,
+            lens: shellState.lens,
+            isPerformanceLocked: shellState.isDestructiveEditLocked,
+            xtouch: appState.xtouch,
+            recorder: appState.masterRecorder,
+            onSelectMode: { nextMode in
+                var updated = shellState
+                updated.setDownEdgeMode(nextMode)
+                shellState = updated
             }
-            .padding(.horizontal, CreoUITokens.spacingM)
-            .padding(.vertical, 3)
-            .background(theme.surfaceBgSubtle)
-
-            switch mode {
-            case .tiles:
-                trackLane
-                    .padding(.horizontal, CreoUITokens.spacingM)
-                    .padding(.vertical, CreoUITokens.spacingXs)
-                    .background(theme.surfaceBgBase)
-            case .miniMixer:
-                compactMiniMixerStrip
-                    .padding(.horizontal, CreoUITokens.spacingM)
-                    .padding(.vertical, CreoUITokens.spacingXs)
-                    .background(theme.surfaceSurface)
-            case .collapsed:
-                EmptyView()
-            }
+        ) {
+            trackLane
         }
-    }
-
-    private var compactMiniMixerStrip: some View {
-        HStack(spacing: CreoUITokens.spacingS) {
-            let isBuses = appState.xtouch.layer == .buses
-            Button {
-                appState.xtouch.toggleLayer()
-            } label: {
-                Text(isBuses ? "B1–B8" : "T\(appState.xtouch.bank.start + 1)–T\(min(appState.xtouch.bank.start + 8, appState.rack.slots.count))")
-                    .font(LadylandFont.badgeNumber)
-                    .foregroundColor(theme.brandPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.brandPrimarySubtle))
-                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
-            }
-            .buttonStyle(.plain)
-            .help(language.text("Toggle Tracks ⇄ Buses", "Tracks ⇄ Buses 切替", "Tracks ⇄ Busse wechseln"))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if isBuses {
-                        ForEach(appState.rack.buses) { bus in
-                            miniStripCard(
-                                title: "B\(bus.index + 1)",
-                                subtitle: bus.busName,
-                                gain: Binding(get: { bus.gain }, set: { appState.setBusGain(bus, to: $0) }),
-                                mute: bus.mute,
-                                solo: bus.solo,
-                                selected: !appState.isMasterStripFocused && appState.rack.activeStrip == .bus(bus.index),
-                                onSelect: { appState.selectBus(bus.index) },
-                                onMute: { appState.toggleBusMute(bus) },
-                                onSolo: { bus.solo.toggle(); appState.xtouch.onChange() }
-                            )
-                        }
-                    } else {
-                        ForEach(appState.xtouch.bank.indices(trackCount: appState.rack.slots.count), id: \.self) { idx in
-                            let slot = appState.rack.slots[idx]
-                            miniStripCard(
-                                title: "T\(idx + 1)",
-                                subtitle: slot.trackName ?? "—",
-                                gain: Binding(get: { slot.gain }, set: { appState.setGain(slot, to: $0) }),
-                                mute: slot.mute,
-                                solo: slot.solo,
-                                selected: !appState.isMasterStripFocused && appState.rack.activeStrip == .track(idx),
-                                onSelect: { appState.select(idx) },
-                                onMute: { appState.toggleMute(slot) },
-                                onSolo: { slot.solo.toggle(); appState.xtouch.onChange() }
-                            )
-                        }
-                    }
-                }
-            }
-
-            Divider().frame(height: 62)
-
-            miniStripCard(
-                title: "MST",
-                subtitle: "Master",
-                gain: Binding(get: { appState.rack.masterGain }, set: { appState.xtouch.setMaster($0) }),
-                mute: false,
-                solo: false,
-                selected: appState.isMasterStripFocused,
-                onSelect: { appState.selectMasterStrip() },
-                onMute: nil,
-                onSolo: nil
-            )
-        }
-        .frame(height: 76)
-    }
-
-    private func miniStripCard(
-        title: String,
-        subtitle: String,
-        gain: Binding<Float>,
-        mute: Bool,
-        solo: Bool,
-        selected: Bool,
-        onSelect: @escaping () -> Void,
-        onMute: (() -> Void)?,
-        onSolo: (() -> Void)?
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Button(action: onSelect) {
-                    Text("\(title) \(subtitle)")
-                        .font(LadylandFont.caption.weight(selected ? .semibold : .regular))
-                        .foregroundColor(selected ? theme.brandPrimary : theme.textPrimary)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 2)
-                if let onMute {
-                    Button(action: onMute) {
-                        Text("M")
-                            .font(LadylandFont.captionNumber)
-                            .foregroundColor(mute ? theme.semanticErrorText : theme.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let onSolo {
-                    Button(action: onSolo) {
-                        Text("S")
-                            .font(LadylandFont.captionNumber)
-                            .foregroundColor(solo ? theme.semanticWarningText : theme.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Slider(value: gain, in: 0...1)
-                .controlSize(.mini)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(width: 118)
-        .background(
-            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                .fill(selected ? theme.surfaceBgEmphasis : theme.surfaceBgSubtle)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                .stroke(selected ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
-        )
     }
 
     // MARK: - トラックレーン（横一列。mako 裁定 2026-08-02）
@@ -973,10 +769,10 @@ struct ContentView: View {
         let isPageStepKey =
             event.modifierFlags.contains(.option)
             && [123, 124, 43, 47].contains(Int(event.keyCode))
-        // 設定/Debug ウィンドウが key の間は飲まない — TextField 等の通常入力を
-        // 壊さないため（ミキサーが key の時のライブ挙動は従来どおり）
+        // 設定/Debug/Pane ウィンドウやモーダルシートが key の間は飲まない —
+        // TextField 等の通常入力や Esc でのシートキャンセル (.cancelAction) を壊さないため
         if appState.settings.isKeyWindow || appState.debugWindow.isKeyWindow
-            || appState.panes.isAnyKeyWindow,
+            || appState.panes.isAnyKeyWindow || NSApp?.keyWindow?.sheetParent != nil,
             !isPageStepKey { return false }
         // **テキスト入力中は一切奪わない**（2026-08-04）。
         // 別ウィンドウは上で除いていたが、メインウィンドウ内の
@@ -985,12 +781,12 @@ struct ContentView: View {
         // ⚠️ **編集できるものだけ**除外する（2026-08-04 の修正が広すぎた）。
         // `.textSelection(.enabled)` を付けた Text も NSTextView になるので、
         // ログの行を一度クリックしただけで ⌥←→ が死んでいた
-        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable {
+        if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, text.isEditable {
             if shellState.allowsTextFieldEditing {
                 return false
             }
             // Perform レンズ中はメイン画面内 TextField にフォーカスを奪わせず、Esc Panic 等のライブキーを確実に通す
-            NSApp.keyWindow?.makeFirstResponder(nil)
+            NSApp?.keyWindow?.makeFirstResponder(nil)
         }
         // Esc = パニック（全消音）。**ライブの最後の砦** — 音が残ったら
         // 何をおいてもまず止められる手段が要る。修飾キー無しで即座に効かせる

@@ -295,3 +295,151 @@ extension CUStageLens {
         }
     }
 }
+
+// MARK: - Left Peek AU Catalog Browser & Drafts Shelf Pure Models (S6)
+
+/// 左 Peek カタログブラウザの種別フィルタ。
+enum CatalogKindFilter: String, Codable, CaseIterable, Sendable {
+    case all
+    case instruments
+    case midiFX
+    case audioFX
+
+    func localizedTitle(in language: AppLanguage) -> String {
+        switch self {
+        case .all:
+            return language.text("All", "すべて", "Alle")
+        case .instruments:
+            return language.text("Inst", "音源", "Inst")
+        case .midiFX:
+            return "MIDI"
+        case .audioFX:
+            return "FX"
+        }
+    }
+
+    func matches(_ kind: PluginKind) -> Bool {
+        switch self {
+        case .all: return true
+        case .instruments: return kind == .instrument
+        case .midiFX: return kind == .midiFX
+        case .audioFX: return kind == .audioFX
+        }
+    }
+}
+
+/// カタログからのワンクリック挿入先。
+enum CatalogInsertionTarget: Equatable, Sendable {
+    case track(Int)
+    case bus(Int)
+    case master
+
+    var shortLabel: String {
+        switch self {
+        case .track(let idx): return "T\(idx + 1)"
+        case .bus(let idx): return "B\(idx + 1)"
+        case .master: return "Master"
+        }
+    }
+}
+
+/// メーカー別に整理されたカタログセクション。
+struct CatalogVendorSection: Equatable, Identifiable {
+    let manufacturer: String
+    let items: [InstrumentComponent]
+
+    var id: String { manufacturer }
+}
+
+/// 左 Peek AU カタログブラウザの純粋検索・グルーピング・挿入先解決ロジック。
+enum PluginCatalogBrowserModel {
+    static func filterAndGroup(
+        instruments: [InstrumentComponent],
+        midiFX: [InstrumentComponent],
+        audioFX: [InstrumentComponent],
+        filter: CatalogKindFilter,
+        query: String
+    ) -> [CatalogVendorSection] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var combined: [InstrumentComponent] = []
+        if filter == .all || filter == .instruments {
+            combined.append(contentsOf: instruments)
+        }
+        if filter == .all || filter == .midiFX {
+            combined.append(contentsOf: midiFX)
+        }
+        if filter == .all || filter == .audioFX {
+            combined.append(contentsOf: audioFX)
+        }
+
+        let filtered: [InstrumentComponent]
+        if trimmed.isEmpty {
+            filtered = combined
+        } else {
+            filtered = combined.filter { comp in
+                comp.name.localizedCaseInsensitiveContains(trimmed)
+                    || comp.manufacturer.localizedCaseInsensitiveContains(trimmed)
+            }
+        }
+
+        let grouped = Dictionary(grouping: filtered, by: \.manufacturer)
+        return grouped.keys.sorted().map { vendor in
+            let sortedItems = (grouped[vendor] ?? []).sorted { lhs, rhs in
+                if lhs.name != rhs.name {
+                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                }
+                return lhs.kind.rawValue < rhs.kind.rawValue
+            }
+            return CatalogVendorSection(manufacturer: vendor, items: sortedItems)
+        }
+    }
+
+    /// 選択中ストリップ（Track / Bus / Master）とプラグイン種別から実際の挿入先を解決する。
+    /// Bus / Master は Audio FX 専用のため、Instrument / MIDI FX は現在の鍵盤選択 Track へ安全にフォールバックする。
+    static func resolvedDestination(
+        for kind: PluginKind,
+        activeTarget: CatalogInsertionTarget,
+        fallbackTrackIndex: Int
+    ) -> CatalogInsertionTarget {
+        switch kind {
+        case .audioFX:
+            return activeTarget
+        case .instrument, .midiFX:
+            switch activeTarget {
+            case .track(let idx):
+                return .track(idx)
+            case .bus, .master:
+                return .track(fallbackTrackIndex)
+            }
+        }
+    }
+}
+
+/// Draft 1 着分の直列スタック構成サマリ（左 Peek Draft 棚の表示用純粋導出）。
+struct DraftShelfSummary: Equatable, Sendable {
+    let hasInstrument: Bool
+    let midiFXCount: Int
+    let audioFXCount: Int
+    let mappedKnobCount: Int
+
+    init(draft: Draft) {
+        self.hasInstrument = draft.componentType != 0
+        self.midiFXCount = draft.midiFX?.count ?? 0
+        self.audioFXCount = draft.audioFX?.count ?? 0
+        self.mappedKnobCount = draft.knobs?.count ?? 0
+    }
+
+    var chainBadgeText: String {
+        var parts: [String] = []
+        if midiFXCount > 0 {
+            parts.append("\(midiFXCount) MIDI")
+        }
+        if hasInstrument {
+            parts.append("Inst")
+        }
+        if audioFXCount > 0 {
+            parts.append("\(audioFXCount) FX")
+        }
+        return parts.isEmpty ? "Empty" : parts.joined(separator: " · ")
+    }
+}

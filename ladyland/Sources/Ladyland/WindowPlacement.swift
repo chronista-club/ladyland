@@ -194,6 +194,15 @@ struct WindowPreferences: Codable, Equatable {
     /// ドラッグして、比率を変えて、それを離したときに永続化したい」）
     var assignSidebarWidth: Double?
 
+    /// 左 Peek（Plug-in Catalog / Drafts Shelf）の幅（nil = 272）
+    var leftPeekWidth: Double?
+
+    /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
+    var stageLens: CUStageLens?
+
+    /// シン・Main Window の全レンズ別カスタム空間姿勢（キーは `CUStageLens.rawValue`）
+    var stagePostures: [String: StageLensPosture]?
+
     /// 切り離した面（ポップアウト）の置き場。キーは `PaneID.rawValue`。
     /// optional なので導入前の window.json もそのまま読める（2026-09-12）
     var panes: [String: PanePlacement]?
@@ -404,8 +413,13 @@ final class WindowPlacementController: ObservableObject {
     /// 現在のモード（設定 UI の Picker が読む）
     @Published private(set) var mode: WindowMode
 
-    /// シン・Main Window の空間骨格・3時間視点レンズ状態（`workspaceTab` / `assignTab` / `assignSidebarExpanded` と同期）
-    @Published var stageShell: ShinStageShellState = ShinStageShellState()
+    /// シン・Main Window の空間骨格・3時間視点レンズ状態（`window.json` の全レンズ姿勢および旧フィールドと双方向同期）
+    @Published var stageShell: ShinStageShellState = ShinStageShellState() {
+        didSet {
+            guard stageShell != oldValue else { return }
+            syncStageShellToPrefs()
+        }
+    }
 
     /// R Area が開いているか（ContentView が読み書き。変更即保存）
     var assignSidebarExpanded: Bool {
@@ -423,11 +437,12 @@ final class WindowPlacementController: ObservableObject {
     var assignTab: SurfaceTab {
         get { prefs.assignTab ?? .keystage }
         set {
-            guard newValue != prefs.assignTab else { return }
+            let targetTab = RightRailTab(surfaceTab: newValue)
+            guard newValue != prefs.assignTab || stageShell.currentPosture.rightTab != targetTab else { return }
             objectWillChange.send()
             prefs.assignTab = newValue
             var posture = stageShell.currentPosture
-            posture.rightTab = RightRailTab(surfaceTab: newValue)
+            posture.rightTab = targetTab
             stageShell.currentPosture = posture
             scheduleSave()
         }
@@ -453,9 +468,18 @@ final class WindowPlacementController: ObservableObject {
     var debugLogExpanded: Bool {
         get { prefs.debugLogExpanded ?? false }
         set {
-            guard newValue != prefs.debugLogExpanded else { return }
+            let isShowingLog = stageShell.currentPosture.rightPeekOpen && stageShell.currentPosture.rightTab == .log
+            guard newValue != prefs.debugLogExpanded || isShowingLog != newValue else { return }
             objectWillChange.send()
             prefs.debugLogExpanded = newValue
+            var posture = stageShell.currentPosture
+            if newValue {
+                posture.rightTab = .log
+                posture.rightPeekOpen = true
+            } else if posture.rightTab == .log {
+                posture.rightTab = RightRailTab(surfaceTab: prefs.assignTab ?? .track)
+            }
+            stageShell.currentPosture = posture
             scheduleSave()
         }
     }
@@ -499,6 +523,22 @@ final class WindowPlacementController: ObservableObject {
     static let minSidebarWidth: CGFloat = 260
     static let maxSidebarWidth: CGFloat = 720
 
+    /// 左 Peek（Catalog / Drafts）の幅（離したときだけ保存）
+    var leftPeekWidth: CGFloat {
+        get { CGFloat(prefs.leftPeekWidth ?? Self.defaultLeftPeekWidth) }
+        set {
+            let clamped = min(max(newValue, Self.minLeftPeekWidth), Self.maxLeftPeekWidth)
+            guard Double(clamped) != prefs.leftPeekWidth else { return }
+            objectWillChange.send()
+            prefs.leftPeekWidth = Double(clamped)
+            scheduleSave()
+        }
+    }
+
+    static let defaultLeftPeekWidth: Double = 272
+    static let minLeftPeekWidth: CGFloat = 220
+    static let maxLeftPeekWidth: CGFloat = 460
+
     private var observers: [NSObjectProtocol] = []
     private var saveTask: Task<Void, Never>?
     private var prefs: WindowPreferences
@@ -527,21 +567,29 @@ final class WindowPlacementController: ObservableObject {
         lastSaved = prefs  // 読んだ直後は書く必要がない
         mode = prefs.mode
 
-        var initialShell = ShinStageShellState(
-            lens: .compose,
-            workspaceTab: prefs.workspaceTab ?? .play
-        )
-        var initialPosture = initialShell.currentPosture
-        if let expanded = prefs.assignSidebarExpanded {
-            initialPosture.rightPeekOpen = expanded
+        if prefs.stageLens != nil || prefs.stagePostures != nil {
+            self.stageShell = ShinStageShellState(
+                lens: prefs.stageLens ?? .compose,
+                workspaceTab: prefs.workspaceTab ?? .play,
+                postures: prefs.stagePostures ?? [:]
+            )
+        } else {
+            var initialShell = ShinStageShellState(
+                lens: .compose,
+                workspaceTab: prefs.workspaceTab ?? .play
+            )
+            var initialPosture = initialShell.currentPosture
+            if let expanded = prefs.assignSidebarExpanded {
+                initialPosture.rightPeekOpen = expanded
+            }
+            if prefs.debugLogExpanded == true {
+                initialPosture.rightTab = .log
+            } else if let savedTab = prefs.assignTab {
+                initialPosture.rightTab = RightRailTab(surfaceTab: savedTab)
+            }
+            initialShell.currentPosture = initialPosture
+            self.stageShell = initialShell
         }
-        if prefs.debugLogExpanded == true {
-            initialPosture.rightTab = .log
-        } else if let savedTab = prefs.assignTab {
-            initialPosture.rightTab = RightRailTab(surfaceTab: savedTab)
-        }
-        initialShell.currentPosture = initialPosture
-        self.stageShell = initialShell
 
         self.languageStore.language = language
         languageObservation = self.languageStore.$language.dropFirst().sink { [weak self] language in
@@ -587,12 +635,34 @@ final class WindowPlacementController: ObservableObject {
     }
 
     private var mainWindow: NSWindow? {
-        NSApp.windows.first { $0.title == windowTitle && $0.isVisible }
+        NSApp?.windows.first { $0.title == windowTitle && $0.isVisible }
     }
 
     func showWorkspace(_ tab: WorkspaceTab) {
         workspaceTab = tab
         mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncStageShellToPrefs() {
+        var next = prefs
+        next.stageLens = stageShell.lens
+        next.stagePostures = stageShell.postures
+        next.workspaceTab = stageShell.workspaceTab
+        let posture = stageShell.currentPosture
+        next.assignSidebarExpanded = posture.rightPeekOpen
+        next.debugLogExpanded = (posture.rightPeekOpen && posture.rightTab == .log)
+        if let surface = posture.rightTab.surfaceTab {
+            if surface == .track,
+               let existing = prefs.assignTab,
+               existing.inspectorTab == .track {
+                // 旧 window.json の中央移設面 (.jack / .mixer / .xtouch / .story) は .strip 相当として保持し上書きしない
+            } else {
+                next.assignTab = surface
+            }
+        }
+        guard next != prefs else { return }
+        prefs = next
+        scheduleSave()
     }
 
     // MARK: - 起動時の適用
