@@ -197,6 +197,9 @@ struct WindowPreferences: Codable, Equatable {
     /// 左 Peek（Plug-in Catalog / Drafts Shelf）の幅（nil = 272）
     var leftPeekWidth: Double?
 
+    /// `Meta Focus` カード外周のマージン（0〜32 pt、nil = 8 pt）
+    var metaFocusMargin: Double?
+
     /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
     var stageLens: CUStageLens?
 
@@ -380,27 +383,247 @@ enum WindowPlacement {
     }
 }
 
-/// window.json の読み書き（小さいので同期で読む — 起動直後に必要）
+/// window.kdl の読み書き（旧 window.json からの自動移行フォールバック付き。
+/// 小さいので同期で読む — 起動直後に必要）
 enum WindowStore {
     static var url: URL {
         let base = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         )[0]
-        return base.appendingPathComponent("ladyland/window.json")
+        return base.appendingPathComponent("ladyland/window.kdl")
     }
 
     static func load(from source: URL = url) -> WindowPreferences? {
-        guard let data = try? Data(contentsOf: source) else { return nil }
-        return try? JSONDecoder().decode(WindowPreferences.self, from: data)
+        if let data = try? Data(contentsOf: source) {
+            if source.pathExtension.lowercased() == "json" {
+                return try? JSONDecoder().decode(WindowPreferences.self, from: data)
+            }
+            guard let text = String(data: data, encoding: .utf8),
+                  let nodes = try? KDLMini.parse(text)
+            else { return nil }
+            return WindowPreferences.decodeKDL(nodes)
+        }
+        // window.kdl がまだ無い場合は、同階層の旧 window.json から自動フォールバック読み込みする
+        if source.pathExtension.lowercased() == "kdl" {
+            let legacyJSON = source.deletingPathExtension().appendingPathExtension("json")
+            if let data = try? Data(contentsOf: legacyJSON) {
+                return try? JSONDecoder().decode(WindowPreferences.self, from: data)
+            }
+        }
+        return nil
     }
 
     static func save(_ prefs: WindowPreferences, to destination: URL = url) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        let data = try encoder.encode(prefs)
         let dir = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try data.write(to: destination, options: .atomic)
+        if destination.pathExtension.lowercased() == "json" {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+            let data = try encoder.encode(prefs)
+            try data.write(to: destination, options: .atomic)
+            return
+        }
+        let text = "// ladyland window state (machine-local)\n" + KDLMini.emit([prefs.kdlNode()])
+        try Data(text.utf8).write(to: destination, options: .atomic)
+    }
+}
+
+extension WindowPreferences {
+    func kdlNode() -> KDLNode {
+        var props: [String: KDLValue] = [
+            "mode": .string(mode.rawValue)
+        ]
+        if let screenUUID { props["screen-uuid"] = .string(screenUUID) }
+        if let assignSidebarExpanded { props["assign-sidebar-expanded"] = .bool(assignSidebarExpanded) }
+        if let assignTab { props["assign-tab"] = .string(assignTab.rawValue) }
+        if let workspaceTab { props["workspace-tab"] = .string(workspaceTab.rawValue) }
+        if let language { props["language"] = .string(language.rawValue) }
+        if let debugLogExpanded { props["debug-log-expanded"] = .bool(debugLogExpanded) }
+        if let drumPaneExpanded { props["drum-pane-expanded"] = .bool(drumPaneExpanded) }
+        if let assignSidebarWidth, assignSidebarWidth.isFinite {
+            props["assign-sidebar-width"] = .double(assignSidebarWidth)
+        }
+        if let leftPeekWidth, leftPeekWidth.isFinite {
+            props["left-peek-width"] = .double(leftPeekWidth)
+        }
+        if let metaFocusMargin, metaFocusMargin.isFinite {
+            props["meta-focus-margin"] = .double(metaFocusMargin)
+        }
+        if let stageLens { props["stage-lens"] = .string(stageLens.rawValue) }
+
+        var children: [KDLNode] = []
+        if let frame, frame.allSatisfy(\.isFinite) {
+            children.append(KDLNode(name: "frame", args: frame.map(KDLValue.double)))
+        }
+        if let stagePostures {
+            let postureNodes = stagePostures.keys.sorted().compactMap { key -> KDLNode? in
+                guard let posture = stagePostures[key] else { return nil }
+                return KDLNode(
+                    name: "posture",
+                    args: [.string(key)],
+                    props: [
+                        "left-open": .bool(posture.leftPeekOpen),
+                        "left-kind": .string(posture.leftPeekKind.rawValue),
+                        "right-open": .bool(posture.rightPeekOpen),
+                        "right-tab": .string(posture.rightTab.rawValue),
+                        "down-edge": .string(posture.downEdgeMode.rawValue),
+                    ]
+                )
+            }
+            children.append(KDLNode(name: "postures", children: postureNodes))
+        }
+        if let panes {
+            let paneNodes = panes.keys.sorted().compactMap { key -> KDLNode? in
+                guard let pane = panes[key] else { return nil }
+                var paneProps: [String: KDLValue] = ["open": .bool(pane.open)]
+                if let screenUUID = pane.screenUUID {
+                    paneProps["screen-uuid"] = .string(screenUUID)
+                }
+                var paneChildren: [KDLNode] = []
+                if let frame = pane.frame, frame.allSatisfy(\.isFinite) {
+                    paneChildren.append(KDLNode(name: "frame", args: frame.map(KDLValue.double)))
+                }
+                return KDLNode(
+                    name: "pane",
+                    args: [.string(key)],
+                    props: paneProps,
+                    children: paneChildren
+                )
+            }
+            children.append(KDLNode(name: "panes", children: paneNodes))
+        }
+        if let desk {
+            let gearNodes = desk.keys.sorted().compactMap { key -> KDLNode? in
+                guard let placement = desk[key],
+                      placement.x.isFinite,
+                      placement.depth.isFinite
+                else { return nil }
+                return KDLNode(
+                    name: "gear",
+                    args: [.string(key)],
+                    props: [
+                        "x": .double(placement.x),
+                        "depth": .double(placement.depth),
+                    ]
+                )
+            }
+            children.append(KDLNode(name: "desk", children: gearNodes))
+        }
+        if let docks {
+            let dockNodes = docks.keys.sorted().compactMap { key -> KDLNode? in
+                guard let section = docks[key] else { return nil }
+                return KDLNode(
+                    name: "dock",
+                    args: [.string(key)],
+                    props: ["on": .string(section)]
+                )
+            }
+            children.append(KDLNode(name: "docks", children: dockNodes))
+        }
+        return KDLNode(name: "window", props: props, children: children)
+    }
+
+    static func decodeKDL(_ nodes: [KDLNode]) -> WindowPreferences? {
+        guard nodes.count == 1,
+              nodes[0].name == "window",
+              let modeRaw = nodes[0]["mode"]?.stringValue,
+              let mode = WindowMode(rawValue: modeRaw)
+        else { return nil }
+
+        let root = nodes[0]
+        var prefs = WindowPreferences(mode: mode)
+        prefs.screenUUID = root["screen-uuid"]?.stringValue
+        prefs.assignSidebarExpanded = root["assign-sidebar-expanded"]?.boolValue
+        if let raw = root["assign-tab"]?.stringValue {
+            prefs.assignTab = SurfaceTab(rawValue: raw)
+        }
+        if let raw = root["workspace-tab"]?.stringValue {
+            prefs.workspaceTab = WorkspaceTab(rawValue: raw)
+        }
+        if let raw = root["language"]?.stringValue {
+            prefs.language = AppLanguage(rawValue: raw)
+        }
+        prefs.debugLogExpanded = root["debug-log-expanded"]?.boolValue
+        prefs.drumPaneExpanded = root["drum-pane-expanded"]?.boolValue
+        prefs.assignSidebarWidth = root["assign-sidebar-width"]?.doubleValue
+        prefs.leftPeekWidth = root["left-peek-width"]?.doubleValue
+        prefs.metaFocusMargin = root["meta-focus-margin"]?.doubleValue
+        if let raw = root["stage-lens"]?.stringValue {
+            prefs.stageLens = CUStageLens(rawValue: raw)
+        }
+
+        if let frameNode = root.child(named: "frame") {
+            let values = frameNode.args.compactMap(\.doubleValue)
+            if values.count == frameNode.args.count {
+                prefs.frame = values
+            }
+        }
+        if let posturesNode = root.child(named: "postures") {
+            var map: [String: StageLensPosture] = [:]
+            for child in posturesNode.children(named: "posture") {
+                guard let key = child.args.first?.stringValue,
+                      let leftOpen = child["left-open"]?.boolValue,
+                      let leftKindRaw = child["left-kind"]?.stringValue,
+                      let leftKind = LeftPeekKind(rawValue: leftKindRaw),
+                      let rightOpen = child["right-open"]?.boolValue,
+                      let rightTabRaw = child["right-tab"]?.stringValue,
+                      let rightTab = RightRailTab(rawValue: rightTabRaw),
+                      let downEdgeRaw = child["down-edge"]?.stringValue,
+                      let downEdge = DownEdgeMode(rawValue: downEdgeRaw)
+                else { continue }
+                map[key] = StageLensPosture(
+                    leftPeekOpen: leftOpen,
+                    leftPeekKind: leftKind,
+                    rightPeekOpen: rightOpen,
+                    rightTab: rightTab,
+                    downEdgeMode: downEdge
+                )
+            }
+            prefs.stagePostures = map
+        }
+        if let panesNode = root.child(named: "panes") {
+            var map: [String: PanePlacement] = [:]
+            for child in panesNode.children(named: "pane") {
+                guard let key = child.args.first?.stringValue,
+                      let open = child["open"]?.boolValue
+                else { continue }
+                var paneFrame: [Double]?
+                if let frameNode = child.child(named: "frame") {
+                    let values = frameNode.args.compactMap(\.doubleValue)
+                    if values.count == frameNode.args.count {
+                        paneFrame = values
+                    }
+                }
+                map[key] = PanePlacement(
+                    frame: paneFrame,
+                    screenUUID: child["screen-uuid"]?.stringValue,
+                    open: open
+                )
+            }
+            prefs.panes = map
+        }
+        if let deskNode = root.child(named: "desk") {
+            var map: [String: DeskPlacement] = [:]
+            for child in deskNode.children(named: "gear") {
+                guard let key = child.args.first?.stringValue,
+                      let x = child["x"]?.doubleValue,
+                      let depth = child["depth"]?.doubleValue
+                else { continue }
+                map[key] = DeskPlacement(x: x, depth: depth)
+            }
+            prefs.desk = map
+        }
+        if let docksNode = root.child(named: "docks") {
+            var map: [String: String] = [:]
+            for child in docksNode.children(named: "dock") {
+                guard let key = child.args.first?.stringValue,
+                      let section = child["on"]?.stringValue
+                else { continue }
+                map[key] = section
+            }
+            prefs.docks = map
+        }
+        return prefs
     }
 }
 
@@ -539,6 +762,28 @@ final class WindowPlacementController: ObservableObject {
     static let minLeftPeekWidth: CGFloat = 220
     static let maxLeftPeekWidth: CGFloat = 460
 
+    /// `Meta Focus` カード外周のマージン（`0...32 pt`、1pt 刻み、既定 `8 pt`）。
+    /// `Settings > ウィンドウ` からライブ変更でき、`window.kdl` へ保存される。
+    var metaFocusMargin: CGFloat {
+        get {
+            guard let saved = prefs.metaFocusMargin else {
+                return Self.defaultMetaFocusMargin
+            }
+            return MetaFocusState.clampedMargin(CGFloat(saved))
+        }
+        set {
+            let clamped = MetaFocusState.clampedMargin(newValue)
+            guard Double(clamped) != prefs.metaFocusMargin else { return }
+            objectWillChange.send()
+            prefs.metaFocusMargin = Double(clamped)
+            scheduleSave()
+        }
+    }
+
+    static let defaultMetaFocusMargin: CGFloat = MetaFocusState.defaultMargin
+    static let minMetaFocusMargin: CGFloat = MetaFocusState.minMargin
+    static let maxMetaFocusMargin: CGFloat = MetaFocusState.maxMargin
+
     private var observers: [NSObjectProtocol] = []
     private var saveTask: Task<Void, Never>?
     private var prefs: WindowPreferences
@@ -563,8 +808,12 @@ final class WindowPlacementController: ObservableObject {
     init(storeURL: URL = WindowStore.url, languageStore: LanguageStore? = nil) {
         self.languageStore = languageStore ?? LanguageStore()
         self.storeURL = storeURL
-        prefs = WindowStore.load(from: storeURL) ?? .default
-        lastSaved = prefs  // 読んだ直後は書く必要がない
+        let existsAtTarget = FileManager.default.fileExists(atPath: storeURL.path)
+        let loaded = WindowStore.load(from: storeURL)
+        prefs = loaded ?? .default
+        // storeURL 自体が既にあるなら読んだ直後は書く必要がない。
+        // 旧 window.json からの移行フォールバック時は nil にして初回 flush で window.kdl を生成する
+        lastSaved = existsAtTarget ? loaded : nil
         mode = prefs.mode
 
         if prefs.stageLens != nil || prefs.stagePostures != nil {

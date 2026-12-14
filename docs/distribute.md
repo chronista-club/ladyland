@@ -195,7 +195,7 @@ Developer ID で署名しただけでは足りない。ダウンロードや Air
 ```
 ~/Library/Application Support/ladyland/
     ladyland.sqlite   ラック構成と音色
-    window.json       ウィンドウ位置・表示モード
+    window.kdl        ウィンドウ位置・表示モード・レンズ姿勢（旧 window.json から自動移行）
     thumbnails/       プラグインの顔
 ```
 

@@ -13,6 +13,7 @@ struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let focus: MetaFocusState
+    var margin: CGFloat = MetaFocusState.defaultMargin
     let onDismiss: () -> Void
     @ViewBuilder let stageContent: () -> StageContent
     @ViewBuilder let metaContent: () -> MetaContent
@@ -24,6 +25,12 @@ struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
     }
 
     var body: some View {
+        let resolvedMargin = MetaFocusState.clampedMargin(margin)
+        let cardRadius = MetaFocusState.cardCornerRadius(
+            forMargin: resolvedMargin,
+            defaultRadius: CreoUITokens.radiusL
+        )
+
         ZStack {
             // ── Z = -1 / 0: Stage Layer（MetaFocus 展開時は奥へ退く） ──
             stageContent()
@@ -62,23 +69,26 @@ struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
                     .accessibilityAddTraits(.isButton)
                     .transition(.opacity)
 
-                // ── Z = +1: 手前に浮かぶ Meta Layer コンソールカード ──
+                // ── Z = +1: 手前に浮かぶ Meta Layer コンソールカード（外周 margin: 0...32 pt） ──
                 metaContent()
-                    .frame(maxWidth: 920, maxHeight: 680)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                             .fill(theme.surfaceSurface)
                     )
                     .clipShape(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusL, style: .continuous)
-                            .stroke(theme.surfaceBorder, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                            .stroke(theme.surfaceBorder, lineWidth: cardRadius > 0 ? 1 : 0)
                     )
-                    .shadow(color: .black.opacity(0.42), radius: 28, y: 14)
-                    .padding(.horizontal, 36)
-                    .padding(.vertical, 26)
+                    .shadow(
+                        color: .black.opacity(resolvedMargin > 0 ? 0.42 : 0),
+                        radius: resolvedMargin > 0 ? 28 : 0,
+                        y: resolvedMargin > 0 ? 14 : 0
+                    )
+                    .padding(resolvedMargin)
                     .transition(
                         reduceMotion
                             ? .opacity

@@ -208,6 +208,67 @@ struct WindowSettingsView: View {
             .foregroundColor(theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
 
+            Divider()
+
+            HStack(spacing: CreoUITokens.spacingS) {
+                Text(language.text(
+                    "Meta Focus Margin",
+                    "Meta Focus 外周マージン",
+                    "Meta-Focus-Außenabstand"
+                ))
+                .font(LadylandFont.deskHeading)
+                .foregroundColor(theme.textPrimary)
+
+                Text("\(Int(appState.windowPlacement.metaFocusMargin)) pt")
+                    .font(LadylandFont.captionNumber)
+                    .foregroundColor(theme.brandPrimary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(theme.brandPrimarySubtle))
+
+                Spacer()
+
+                if appState.windowPlacement.metaFocusMargin != MetaFocusState.defaultMargin {
+                    Button(language.text(
+                        "Reset (\(Int(MetaFocusState.defaultMargin)) pt)",
+                        "既定に戻す (\(Int(MetaFocusState.defaultMargin)) pt)",
+                        "Zurücksetzen (\(Int(MetaFocusState.defaultMargin)) pt)"
+                    )) {
+                        appState.windowPlacement.metaFocusMargin = MetaFocusState.defaultMargin
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: CreoUITokens.spacingS) {
+                Text("\(Int(MetaFocusState.minMargin)) pt")
+                    .font(LadylandFont.captionNumber)
+                    .foregroundColor(theme.textTertiary)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(appState.windowPlacement.metaFocusMargin) },
+                        set: { appState.windowPlacement.metaFocusMargin = CGFloat($0) }
+                    ),
+                    in: Double(MetaFocusState.minMargin)...Double(MetaFocusState.maxMargin),
+                    step: 1
+                )
+                .frame(maxWidth: 320)
+
+                Text("\(Int(MetaFocusState.maxMargin)) pt")
+                    .font(LadylandFont.captionNumber)
+                    .foregroundColor(theme.textTertiary)
+            }
+
+            Text(language.text(
+                "Adjusts the outer margin (0–32 pt) around the Meta Focus card inside the center stage. At 0 pt the card fills the center frame edge-to-edge; at 1–32 pt the blurred stage rim stays clickable to return (saved in window.kdl).",
+                "中央ステージ枠と手前の Meta Focus カードの間の外周マージン（0〜32 pt）を調整します。0 pt では中央枠いっぱいに密着し、1〜32 pt では奥にボケたステージの縁が覗いてクリックでも復帰できます（window.kdl に保存）。",
+                "Passt den Außenabstand (0–32 pt) rund um die Meta-Focus-Karte im mittleren Bühnenbereich an. Bei 0 pt füllt die Karte den Rahmen randlos aus; bei 1–32 pt bleibt der unscharfe Bühnenrand zum Zurückkehren per Klick sichtbar (gespeichert in window.kdl)."
+            ))
+            .font(LadylandFont.deskCaption)
+            .foregroundColor(theme.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
