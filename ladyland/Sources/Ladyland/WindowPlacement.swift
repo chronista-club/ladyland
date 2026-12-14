@@ -66,6 +66,7 @@ enum WorkspaceTab: String, Codable, CaseIterable {
 /// ワークスペース上部タブバー右側に統合する演奏状態バッジの純粋導出。
 struct WorkspaceHUD: Equatable {
     var clockBPM: Double?
+    var internalBPM: Double = 120.0
     var tempoSyncEnabled: Bool = true
     var transport: TransportReadout?
     var latchEngaged: Bool = false
@@ -73,6 +74,10 @@ struct WorkspaceHUD: Equatable {
 
     var bpmText: String? {
         clockBPM.map { String(format: "%.1f", $0) }
+    }
+
+    var effectiveBPMText: String {
+        String(format: "%.1f", clockBPM ?? internalBPM)
     }
 
     var transportText: String? {

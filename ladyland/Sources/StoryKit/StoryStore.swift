@@ -3,8 +3,8 @@ import Darwin
 import Foundation
 
 package final class StoryStore {
-    package static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ladyland/story.kdl")
+    package static let defaultURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ladyland/story.kdl")
 
     package let url: URL
     package private(set) var document = StoryDocument.starter
@@ -27,6 +27,27 @@ package final class StoryStore {
     // keeps file readers (including editors that do not take the lock) consistent.
     @discardableResult
     package func update<T>(_ change: (inout StoryDocument) throws -> T) throws -> T {
+        try withWriteLock {
+            let currentData = try read()
+            var next = try decode(currentData)
+            let result = try change(&next)
+            try write(next, replacing: currentData)
+            return result
+        }
+    }
+
+    /// First launch preserves even an unreadable existing file. Explicit replacement
+    /// can overwrite one after the user has confirmed.
+    package func install(_ next: StoryDocument, replacingExisting: Bool) throws -> Bool {
+        try withWriteLock {
+            let currentData = try read()
+            guard replacingExisting || currentData == nil else { return false }
+            try write(next, replacing: currentData)
+            return true
+        }
+    }
+
+    private func withWriteLock<T>(_ operation: () throws -> T) throws -> T {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fd = open(url.appendingPathExtension("lock").path, O_RDWR | O_CREAT, 0o600)
@@ -36,15 +57,15 @@ package final class StoryStore {
             if errno != EINTR { throw failure() }
         }
         // Closing the descriptor releases the lock, including on decode/write failure.
-        let currentData = try read()
-        var next = try decode(currentData)
-        let result = try change(&next)
+        return try operation()
+    }
+
+    private func write(_ next: StoryDocument, replacing currentData: Data?) throws {
         try next.validate()
         let encoded = Data(next.encodeKDL().utf8)
         if encoded != currentData { try encoded.write(to: url, options: .atomic) }
         document = next
         data = encoded
-        return result
     }
 
     package static func encoder() -> JSONEncoder {

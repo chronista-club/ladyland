@@ -69,6 +69,7 @@ final class MidiClockTracker: @unchecked Sendable {
     /// 4 拍に広げると揺れが 1/4 に均される。テンポ変更への追従は 3 拍ぶん
     /// 遅くなるが、演奏中に刻々と変えるものではないので実害は無い
     static let measureBeats = 4
+    private static let clockTimeoutNanos: UInt64 = 1_000_000_000
     private static var windowTicks: Int { ticksPerBeat * measureBeats }
 
     private let lock = NSLock()
@@ -137,6 +138,11 @@ final class MidiClockTracker: @unchecked Sendable {
 
     /// ⚠️ ロックを持ったまま呼ぶこと
     private func bpmLocked(now: UInt64) -> Double? {
+        if let last = timestamps.last, now > last, now - last >= Self.clockTimeoutNanos {
+            timestamps.removeAll(keepingCapacity: true)
+            lastReported = nil
+            beatsSeen = 0
+        }
         timestamps.append(now)
         guard timestamps.count > Self.windowTicks else { return nil }
         timestamps.removeFirst(timestamps.count - (Self.windowTicks + 1))
@@ -162,6 +168,13 @@ final class MidiClockTracker: @unchecked Sendable {
     var latestBPM: Double? {
         lock.lock()
         defer { lock.unlock() }
+        return lastReported
+    }
+
+    func activeBPM(atNanos now: UInt64) -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let last = timestamps.last, now <= last || now - last < Self.clockTimeoutNanos else { return nil }
         return lastReported
     }
 
@@ -340,6 +353,8 @@ final class MIDIRouter: @unchecked Sendable {
     /// 抜き差しで測り直す（`MIDIInput.connectSources` から）。
     /// 呼ばないと最後の BPM が residual として残る
     func resetClock() { clock.reset() }
+
+    var activeClockBPM: Double? { clock.activeBPM(atNanos: DispatchTime.now().uptimeNanoseconds) }
 
     /// BPM の通知先を差す（起動時に一度）
     func setTempoHandler(_ handler: (@Sendable (Double) -> Void)?) {

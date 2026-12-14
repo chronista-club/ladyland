@@ -280,7 +280,7 @@ struct ContentView: View {
 
     private func splitterColor(at date: Date) -> Color {
         guard draggingWidth != nil else { return theme.textTertiary.opacity(0.3) }
-        let bpm = max(appState.clockBPM ?? 120, 1)
+        let bpm = max(appState.playbackBPM, 1)
         let beat = date.timeIntervalSince1970 / (60.0 / bpm)
         let onBeat = beat - beat.rounded(.down) < 0.5
         return onBeat ? theme.brandPrimary : theme.brandPrimarySubtle
@@ -874,7 +874,7 @@ struct ContentView: View {
         if event.keyCode == 48,
             event.modifierFlags.intersection([.command, .option, .control]).isEmpty
         {
-            appState.togglePlayMode()
+            if !event.isARepeat { appState.togglePlayMode() }
             return true
         }
         // 演奏モード中の音符キー（A 行 = 白鍵 / W 行 = 黒鍵 / Z・X = オクターブ）。

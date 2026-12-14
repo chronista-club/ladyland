@@ -750,20 +750,50 @@ final class InstrumentRack: ObservableObject {
     let midiFXCatalog: [InstrumentComponent]
     let audioFXCatalog: [InstrumentComponent]
 
-    /// サンプラー後段のエフェクト 4 段（既存互換）
-    let samplerEffects: [AVAudioUnitEffect] = [
-        kAudioUnitSubType_Delay,
-        kAudioUnitSubType_MatrixReverb,
-        kAudioUnitSubType_Distortion,
-        kAudioUnitSubType_LowPassFilter,
-    ].map { subType in
-        var desc = AudioComponentDescription()
-        desc.componentType = kAudioUnitType_Effect
-        desc.componentSubType = subType
-        desc.componentManufacturer = kAudioUnitManufacturer_Apple
-        let effect = AVAudioUnitEffect(audioComponentDescription: desc)
-        effect.bypass = true
-        return effect
+    /// サンプラー後段のエフェクト 4 段（サンプラー個体ごとに独立保持 — Track と Drum 席で同時稼働可能）
+    private var samplerEffects: [ObjectIdentifier: [AVAudioUnitEffect]] = [:]
+
+    private func makeSamplerEffects() -> [AVAudioUnitEffect] {
+        [
+            kAudioUnitSubType_Delay,
+            kAudioUnitSubType_MatrixReverb,
+            kAudioUnitSubType_Distortion,
+            kAudioUnitSubType_LowPassFilter,
+        ].map { subType in
+            let desc = AudioComponentDescription(
+                componentType: kAudioUnitType_Effect,
+                componentSubType: subType,
+                componentManufacturer: kAudioUnitManufacturer_Apple,
+                componentFlags: 0,
+                componentFlagsMask: 0)
+            let effect = AVAudioUnitEffect(audioComponentDescription: desc)
+            effect.bypass = true
+            return effect
+        }
+    }
+
+    private func ensureSamplerEffects(for unit: AVAudioUnit) -> [AVAudioUnitEffect] {
+        guard let sampler = unit.auAudioUnit as? LadySampler else { return [] }
+        let key = ObjectIdentifier(sampler)
+        if let existing = samplerEffects[key] { return existing }
+        let created = makeSamplerEffects()
+        samplerEffects[key] = created
+        return created
+    }
+
+    private func removeSamplerEffects(for unit: AVAudioUnit?) {
+        guard let sampler = unit?.auAudioUnit as? LadySampler else { return }
+        if let effects = samplerEffects.removeValue(forKey: ObjectIdentifier(sampler)) {
+            for fx in effects where fx.engine != nil {
+                engine.disconnectNodeInput(fx)
+                engine.disconnectNodeOutput(fx)
+                engine.detach(fx)
+            }
+        }
+        if samplerEffects.isEmpty {
+            samplerEventTimer?.invalidate()
+            samplerEventTimer = nil
+        }
     }
 
     private var samplerEventTimer: Timer?
@@ -980,9 +1010,6 @@ final class InstrumentRack: ObservableObject {
     }
 
     private func attachPermanentNodes() {
-        for fx in samplerEffects where fx.engine == nil {
-            engine.attach(fx)
-        }
         for bus in buses {
             if bus.inputMixer.engine == nil { engine.attach(bus.inputMixer) }
             if bus.outputMixer.engine == nil { engine.attach(bus.outputMixer) }
@@ -1072,13 +1099,11 @@ final class InstrumentRack: ObservableObject {
         }
 
         engine.disconnectNodeOutput(instUnit)
-        let isSampler = instUnit.auAudioUnit is LadySampler
-        if isSampler {
-            for sfx in samplerEffects {
-                if sfx.engine == nil { engine.attach(sfx) }
-                engine.disconnectNodeInput(sfx)
-                engine.disconnectNodeOutput(sfx)
-            }
+        let perSamplerEffects = ensureSamplerEffects(for: instUnit)
+        for sfx in perSamplerEffects {
+            if sfx.engine == nil { engine.attach(sfx) }
+            engine.disconnectNodeInput(sfx)
+            engine.disconnectNodeOutput(sfx)
         }
         for fx in slot.audioFXNodes {
             if let u = fx.avAudioUnit {
@@ -1090,11 +1115,9 @@ final class InstrumentRack: ObservableObject {
         engine.disconnectNodeOutput(slot.outputMixer)
 
         var previous: AVAudioNode = instUnit
-        if isSampler {
-            for sfx in samplerEffects {
-                engine.connect(previous, to: sfx, format: format)
-                previous = sfx
-            }
+        for sfx in perSamplerEffects {
+            engine.connect(previous, to: sfx, format: format)
+            previous = sfx
         }
         for fx in slot.audioFXNodes {
             if let u = fx.avAudioUnit {
@@ -1312,15 +1335,13 @@ final class InstrumentRack: ObservableObject {
     }
 
     private func logMixerFormat(at moment: String) {
-        let samplerLoaded = (slots + [drumSlot]).contains {
-            $0.audioUnit?.auAudioUnit is LadySampler
-        }
-        let fx =
-            samplerLoaded
-            ? samplerEffects
-                .map { String(format: "%.0f", $0.outputFormat(forBus: 0).sampleRate) }
+        let rates = (slots + [drumSlot]).compactMap { slot -> String? in
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadySampler,
+                  let effects = samplerEffects[ObjectIdentifier(sampler)] else { return nil }
+            return effects.map { String(format: "%.0f", $0.outputFormat(forBus: 0).sampleRate) }
                 .joined(separator: "/")
-            : "未接続（サンプラー未ロード）"
+        }
+        let fx = rates.isEmpty ? "未接続（サンプラー未ロード）" : rates.joined(separator: ", ")
         NSLog(
             "mixer[%@]: FX %@ / mainMixer %.0f / masterOut %.0f / device %.0f",
             moment, fx,
@@ -1349,16 +1370,18 @@ final class InstrumentRack: ObservableObject {
         return true
     }
 
-    private func startSamplerEventDrain(_ sampler: LadySampler) {
-        samplerEventTimer?.invalidate()
+    private func startSamplerEventDrain() {
+        guard samplerEventTimer == nil else { return }
         samplerEventTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
-            [weak self, weak sampler] timer in
-            guard let self, let sampler else {
-                timer.invalidate()
-                return
+            [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                for slot in self.slots + [self.drumSlot] {
+                    guard let sampler = slot.audioUnit?.auAudioUnit as? LadySampler else { continue }
+                    for message in sampler.drainEvents() { NSLog("%@", message) }
+                }
+                self.drainRenderStats()
             }
-            for message in sampler.drainEvents() { NSLog("%@", message) }
-            MainActor.assumeIsolated { self.drainRenderStats() }
         }
     }
 
@@ -1392,8 +1415,9 @@ final class InstrumentRack: ObservableObject {
     private var renderLogSeen: [String: RenderLogGate.Mark] = [:]
 
     func applySamplerEffects(_ sampler: LadySampler) {
+        guard let effects = samplerEffects[ObjectIdentifier(sampler)] else { return }
         let states = sampler.effectStates()
-        for (index, effect) in samplerEffects.enumerated() where index < states.count {
+        for (index, effect) in effects.enumerated() where index < states.count {
             let enabled = states[index]
             if effect.bypass == enabled {
                 NSLog("sampler: FX%d を %@", index + 1, enabled ? "入れた" : "切った")
@@ -1402,7 +1426,7 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    private func alignedBusFormat(_ unit: AVAudioUnit) -> AVAudioFormat? {
+    func alignedBusFormat(_ unit: AVAudioUnit) -> AVAudioFormat? {
         if let offlineRenderFormat {
             if let instrument = unit.auAudioUnit as? any EngineRateFollowing {
                 try? instrument.outputBusses[0].setFormat(offlineRenderFormat)
@@ -1655,12 +1679,33 @@ final class InstrumentRack: ObservableObject {
         stashingPrevious: Bool = true,
         into slot: InstrumentSlot
     ) async throws {
-        let newNode = try await PluginNode.instantiate(
+        let newNode = try await instantiateInstrumentNode(
+            description: description,
+            name: name,
+            id: id)
+        try Task.checkCancellation()
+        installPreparedInstrument(newNode, into: slot, stashingPrevious: stashingPrevious)
+    }
+
+    func instantiateInstrumentNode(
+        description: AudioComponentDescription,
+        name: String,
+        id: UUID = UUID()
+    ) async throws -> PluginNode {
+        try await PluginNode.instantiate(
             description: description,
             name: name,
             expectedKind: .instrument,
             id: id,
             hostTempo: hostTempo)
+    }
+
+    func installPreparedInstrument(
+        _ newNode: PluginNode,
+        into slot: InstrumentSlot,
+        stashingPrevious: Bool = false,
+        preparedFormat: AVAudioFormat? = nil
+    ) {
         guard let unit = newNode.avAudioUnit else { return }
 
         if stashingPrevious && (slot.instrumentNode != nil || !slot.midiFXNodes.isEmpty || !slot.audioFXNodes.isEmpty) {
@@ -1675,6 +1720,7 @@ final class InstrumentRack: ObservableObject {
         withEngineGraphMutation { baseFormat in
             if let oldUnit = oldInstrument?.avAudioUnit {
                 slot.refreshLevelTap(install: false)
+                removeSamplerEffects(for: oldUnit)
                 if oldUnit.engine != nil {
                     engine.disconnectNodeOutput(oldUnit)
                     engine.detach(oldUnit)
@@ -1682,9 +1728,9 @@ final class InstrumentRack: ObservableObject {
             }
             slot.knobMappings = []
             engine.attach(unit)
-            let connectFormat = alignedBusFormat(unit) ?? baseFormat
-            let lastSamplerFX = (unit.auAudioUnit is LadySampler) ? samplerEffects.last : nil
-            slot.setInstrumentNode(newNode, lastSamplerFX: lastSamplerFX)
+            let connectFormat = preparedFormat ?? alignedBusFormat(unit) ?? baseFormat
+            let perSamplerFX = ensureSamplerEffects(for: unit)
+            slot.setInstrumentNode(newNode, lastSamplerFX: perSamplerFX.last)
             rewireTrackChain(slot, format: connectFormat)
         }
 
@@ -1715,7 +1761,7 @@ final class InstrumentRack: ObservableObject {
                 }
             }
             applySamplerEffects(sampler)
-            startSamplerEventDrain(sampler)
+            startSamplerEventDrain()
         }
     }
 
@@ -1919,6 +1965,7 @@ final class InstrumentRack: ObservableObject {
             withEngineGraphMutation { baseFormat in
                 slot.setInstrumentNode(nil, lastSamplerFX: nil)
                 rewireTrackChain(slot, format: baseFormat)
+                removeSamplerEffects(for: oldInst?.avAudioUnit)
                 if let u = oldInst?.avAudioUnit, u.engine != nil {
                     engine.detach(u)
                 }
@@ -2118,6 +2165,7 @@ final class InstrumentRack: ObservableObject {
             }
             slot.sendMixers.removeAll()
             for node in oldNodes {
+                removeSamplerEffects(for: node.avAudioUnit)
                 if let u = node.avAudioUnit, u.engine != nil {
                     engine.disconnectNodeInput(u)
                     engine.disconnectNodeOutput(u)
@@ -2168,6 +2216,7 @@ final class InstrumentRack: ObservableObject {
             }
             slot.sendMixers.removeAll()
             for node in oldNodes {
+                removeSamplerEffects(for: node.avAudioUnit)
                 if let u = node.avAudioUnit, u.engine != nil {
                     engine.disconnectNodeInput(u)
                     engine.disconnectNodeOutput(u)
