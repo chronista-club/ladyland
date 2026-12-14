@@ -77,7 +77,11 @@ struct ContentView: View {
                         pathname: shellState.leftPathname,
                         onNavigate: { route in
                             var updated = shellState
-                            updated.navigateLeftRail(route: route)
+                            var meta = appState.metaFocus
+                            updated.navigateLeftRail(route: route, dismissingMetaFocus: &meta)
+                            if meta != appState.metaFocus {
+                                appState.closeSettings()
+                            }
                             shellState = updated
                         },
                         region: .leftEdge,
@@ -133,6 +137,16 @@ struct ContentView: View {
         .frame(minWidth: WindowPlacement.minimumSize.width, minHeight: WindowPlacement.minimumSize.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.surfaceBgBase)
+        .onChange(of: shellState.workspaceTab) { _, _ in
+            if appState.metaFocus.isFocused {
+                appState.closeSettings()
+            }
+        }
+        .onChange(of: shellState.lens) { _, _ in
+            if appState.metaFocus.isFocused {
+                appState.closeSettings()
+            }
+        }
         .onAppear {
             appState.start()
             installKeyMonitor()
@@ -196,10 +210,33 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Center Stage (Play / Mixer / Story / Studio)
+    // MARK: - Center Stage & Meta Layer (Play / Mixer / Story / Studio ⇄ Meta Focus)
+
+    private var centerStage: some View {
+        MetaLayerContainer(
+            focus: appState.metaFocus,
+            onDismiss: { appState.closeSettings() }
+        ) {
+            stageSurfaceBody
+        } metaContent: {
+            switch appState.metaFocus.activeSurface {
+            case .settings:
+                SettingsMetaView(
+                    selectedTab: Binding(
+                        get: { appState.metaFocus.selectedSettingsTab },
+                        set: { appState.metaFocus.selectedSettingsTab = $0 }
+                    ),
+                    isPerformanceLocked: shellState.isDestructiveEditLocked,
+                    onClose: { appState.closeSettings() }
+                )
+            case nil:
+                EmptyView()
+            }
+        }
+    }
 
     @ViewBuilder
-    private var centerStage: some View {
+    private var stageSurfaceBody: some View {
         VStack(spacing: 0) {
             if let pane = shellState.workspaceTab.paneID {
                 HStack {
@@ -442,19 +479,23 @@ struct ContentView: View {
                     master: appState.rack.masterStrip,
                     isPerformanceLocked: locked
                 )
+                let isReceded = appState.metaFocus.isFocused || appState.isFocusPaneReceded
                 let activeNode = appState.rack.masterStrip.focusedNode
                 FocusPaneNodeView(
                     activeNode: activeNode,
                     fallbackTitle: "Master",
                     hosted: appState.focusPaneView,
                     editorOnScreen: activeNode.map { appState.editors.isOpenOnScreen($0.id) } ?? false,
-                    thumbnail: nil,
+                    thumbnail: appState.thumbnails.image(for: activeNode),
+                    recededForMetaFocus: isReceded,
+                    recededSnapshot: appState.recededSnapshotImage(for: activeNode),
                     onOpenWindow: {
                         if let activeNode { appState.openEditor(for: activeNode, slotIndex: nil) }
                     }
                 )
             } else if case .bus(let idx) = appState.rack.activeStrip,
                       appState.rack.buses.indices.contains(idx) {
+                let isReceded = appState.metaFocus.isFocused || appState.isFocusPaneReceded
                 let bus = appState.rack.buses[idx]
                 BusChainBarView(bus: bus, isPerformanceLocked: locked)
                 let activeNode = bus.focusedNode
@@ -463,22 +504,28 @@ struct ContentView: View {
                     fallbackTitle: bus.busName,
                     hosted: appState.focusPaneView,
                     editorOnScreen: activeNode.map { appState.editors.isOpenOnScreen($0.id) } ?? false,
-                    thumbnail: nil,
+                    thumbnail: appState.thumbnails.image(for: activeNode),
+                    recededForMetaFocus: isReceded,
+                    recededSnapshot: appState.recededSnapshotImage(for: activeNode),
                     onOpenWindow: {
                         if let activeNode { appState.openEditor(for: activeNode, slotIndex: nil) }
                     }
                 )
             } else {
+                let isReceded = appState.metaFocus.isFocused || appState.isFocusPaneReceded
+                let slot = appState.rack.selectedSlot
                 PluginChainBarView(
-                    slot: appState.rack.selectedSlot,
+                    slot: slot,
                     isPerformanceLocked: locked
                 )
                 FocusPaneView(
-                    slot: appState.rack.selectedSlot,
+                    slot: slot,
                     hosted: appState.focusPaneView,
-                    editorOnScreen: appState.editors.isOpenOnScreen(for: appState.rack.selectedSlot),
-                    thumbnail: appState.thumbnails.image(for: appState.rack.selectedSlot),
-                    onOpenWindow: { appState.openEditor(for: appState.rack.selectedSlot) }
+                    editorOnScreen: appState.editors.isOpenOnScreen(for: slot),
+                    thumbnail: appState.thumbnails.image(for: slot),
+                    recededForMetaFocus: isReceded,
+                    recededSnapshot: appState.recededSnapshotImage(for: slot.focusedNode),
+                    onOpenWindow: { appState.openEditor(for: slot) }
                 )
             }
         }
@@ -769,11 +816,37 @@ struct ContentView: View {
         let isPageStepKey =
             event.modifierFlags.contains(.option)
             && [123, 124, 43, 47].contains(Int(event.keyCode))
-        // 設定/Debug/Pane ウィンドウやモーダルシートが key の間は飲まない —
-        // TextField 等の通常入力や Esc でのシートキャンセル (.cancelAction) を壊さないため
-        if appState.settings.isKeyWindow || appState.debugWindow.isKeyWindow
-            || appState.panes.isAnyKeyWindow || NSApp?.keyWindow?.sheetParent != nil,
+        // Debug/Pane ウィンドウやモーダルダイアログ・シートが key の間は飲まない —
+        // TextField 等の通常入力や Esc でのダイアログキャンセル (.cancelAction) を壊さないため
+        if appState.debugWindow.isKeyWindow
+            || appState.panes.isAnyKeyWindow
+            || NSApp?.keyWindow?.sheetParent != nil
+            || NSApp?.modalWindow != nil,
             !isPageStepKey { return false }
+        // Meta Focus (Settings 等の手前レイヤ) 展開中は:
+        // - テキスト入力中 (LPD8 プリセット名等) はそのまま通す
+        // - Esc で Meta Focus を閉じて奥の直前 Stage へ即復帰する
+        // - 1-8 / 矢印 / Tab / ⌘⏎ 等の裏ステージ単キー操作は誤爆させない
+        if appState.metaFocus.isFocused {
+            if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, text.isEditable {
+                if !shellState.allowsTextFieldEditing {
+                    NSApp?.keyWindow?.makeFirstResponder(nil)
+                } else if event.keyCode == 53, !text.hasMarkedText() {
+                    NSApp?.keyWindow?.makeFirstResponder(nil)
+                    appState.closeSettings()
+                    return true
+                } else {
+                    return false
+                }
+            }
+            if event.keyCode == 53 {
+                appState.closeSettings()
+                return true
+            }
+            if !isPageStepKey {
+                return false
+            }
+        }
         // **テキスト入力中は一切奪わない**（2026-08-04）。
         // 別ウィンドウは上で除いていたが、メインウィンドウ内の
         // 別名の編集・ログのフィルタは素通しで、数字キーがスロット選択に、

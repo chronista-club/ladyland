@@ -20,7 +20,10 @@ final class AppState: ObservableObject {
     let rack = InstrumentRack()
     let router = MIDIRouter()
     let editors = PluginEditorWindows()
-    let settings = SettingsWindowController()
+    @Published var metaFocus = MetaFocusState()
+    @Published private(set) var recededFocusSnapshot: RecededFocusSnapshot?
+    @Published private(set) var isFocusPaneReceded = false
+    private var focusRestoreGeneration: UInt64 = 0
     let faceKnobs = FaceKnobController()
     @Published private(set) var storyController = PatternStoryController()
     private let storyAudio = StoryAudioOutput()
@@ -2257,9 +2260,93 @@ final class AppState: ObservableObject {
         NSLog("panic: all notes off")
     }
 
-    /// 設定ウィンドウを開く（design/06 §8。非モーダル — 演奏を隠さない）
-    func openSettings() {
-        settings.open(appState: self)
+    /// `MetaFocus`（Center Z軸デプス設定レイヤ）をトグル開閉する
+    func toggleSettings(animated: Bool = true) {
+        if metaFocus.isFocused {
+            closeSettings(animated: animated)
+        } else {
+            openSettings(tab: nil)
+        }
+    }
+
+    /// `MetaFocus` で設定レイヤを前面展開する（タブ指定で文脈直行オープン可）
+    func openSettings(tab: SettingsTab? = nil) {
+        focusRestoreGeneration &+= 1
+        if !isFocusPaneReceded {
+            recededFocusSnapshot = captureFocusPaneSnapshot()
+        }
+        isFocusPaneReceded = true
+        metaFocus.openSettings(tab: tab)
+    }
+
+    /// `MetaFocus` を閉じて奥で待機していた直前の Stage を手前へ復帰させる。
+    /// カード退場アニメーション完了まで `isFocusPaneReceded` を保持し、AppKit `NSView` が退場中の設定カードを貫通しないようにする。
+    func closeSettings(animated: Bool = true) {
+        guard metaFocus.isFocused else { return }
+        if let window = NSApp?.keyWindow, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
+        }
+        focusRestoreGeneration &+= 1
+        let generation = focusRestoreGeneration
+        metaFocus.dismiss()
+
+        if !animated {
+            isFocusPaneReceded = false
+            recededFocusSnapshot = nil
+            return
+        }
+
+        let settleMs = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 140 : 360
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(settleMs))
+            guard let self,
+                  self.focusRestoreGeneration == generation,
+                  !self.metaFocus.isFocused else { return }
+            self.isFocusPaneReceded = false
+            self.recededFocusSnapshot = nil
+        }
+    }
+
+    /// 現在表示対象の `PluginNode` に一致する場合のみ退避スナップショットを返す（別ストリップへ切り替えた場合は新ノードの thumbnail へ自動フォールバック）。
+    func recededSnapshotImage(for node: PluginNode?) -> NSImage? {
+        guard let node,
+              let snapshot = recededFocusSnapshot,
+              snapshot.nodeID == node.id else {
+            return nil
+        }
+        return snapshot.image
+    }
+
+    private var currentFocusedPluginNode: PluginNode? {
+        if isMasterStripFocused {
+            return rack.masterStrip.focusedNode
+        }
+        if case .bus(let idx) = rack.activeStrip, rack.buses.indices.contains(idx) {
+            return rack.buses[idx].focusedNode
+        }
+        return rack.selectedSlot.focusedNode
+    }
+
+    /// `MetaFocus` 展開中に AppKit `NSView` が手前の SwiftUI レイヤを貫通しないよう、
+    /// 現在の `focusPaneView` から個体 `nodeID` 付きの静止画スナップショットを採取する（Metal/未描画黒画面は `isBlank` で自動フォールバック）。
+    private func captureFocusPaneSnapshot() -> RecededFocusSnapshot? {
+        guard let targetNode = currentFocusedPluginNode else { return nil }
+        if let view = focusPaneView, focusPaneNodeID == targetNode.id {
+            let bounds = view.bounds
+            if bounds.width > 32, bounds.height > 32,
+               let rep = view.bitmapImageRepForCachingDisplay(in: bounds) {
+                view.cacheDisplay(in: bounds, to: rep)
+                if !PluginThumbnailStore.isBlank(rep) {
+                    let image = NSImage(size: bounds.size)
+                    image.addRepresentation(rep)
+                    return RecededFocusSnapshot(nodeID: targetNode.id, image: image)
+                }
+            }
+        }
+        if let thumb = thumbnails.image(for: targetNode) {
+            return RecededFocusSnapshot(nodeID: targetNode.id, image: thumb)
+        }
+        return nil
     }
 
     /// Debug ウィンドウを開く（ログをアプリ内で直接見る）

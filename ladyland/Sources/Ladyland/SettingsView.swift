@@ -13,8 +13,22 @@
 import CreoUI
 import SwiftUI
 
-enum SettingsTab {
+enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case midiGear, audioOutput, lpd8, keyScale, appearance, window, snapshots
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .midiGear: return "pianokeys"
+        case .audioOutput: return "speaker.wave.2"
+        case .lpd8: return "square.grid.3x2.fill"
+        case .keyScale: return "music.note"
+        case .appearance: return "paintpalette"
+        case .window: return "macwindow"
+        case .snapshots: return "square.and.arrow.up.on.square"
+        }
+    }
 
     func title(in language: AppLanguage) -> String {
         switch self {
@@ -26,42 +40,6 @@ enum SettingsTab {
         case .window: language.text("Window", "ウィンドウ", "Fenster")
         case .snapshots: language.text("Snapshots", "スナップショット", "Snapshots")
         }
-    }
-}
-
-struct SettingsView: View {
-    @Environment(\.appLanguage) private var language
-    @Environment(\.creoTheme) private var theme
-    @EnvironmentObject private var appState: AppState
-
-    var body: some View {
-        TabView {
-            MIDIUseSettingsView(session: appState.midiUse)
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.midiGear.title(in: language), systemImage: "pianokeys") }
-            AudioOutputSettingsView()
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.audioOutput.title(in: language), systemImage: "speaker.wave.2") }
-            Lpd8SettingsView()
-                .tabItem { Label(SettingsTab.lpd8.title(in: language), systemImage: "circle.grid.2x2") }
-            // Keystage は R sidebar の面へ移した（2026-08-14 — ROTO と同じ道。
-            // 冒頭の「同じものが 2 か所にあると分からなくなる」裁定に従いここから撤去）
-            KeyScaleSettingsView()
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.keyScale.title(in: language), systemImage: "music.note") }
-            AppearanceSettingsView()
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.appearance.title(in: language), systemImage: "paintpalette") }
-            WindowSettingsView()
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.window.title(in: language), systemImage: "macwindow") }
-            SnapshotSettingsView()
-                .padding(CreoUITokens.spacingL)
-                .tabItem { Label(SettingsTab.snapshots.title(in: language), systemImage: "square.and.arrow.up.on.square") }
-        }
-        .padding(CreoUITokens.spacingL)
-        .frame(minWidth: 720, minHeight: 560)
-        .background(theme.surfaceBgBase)
     }
 }
 
@@ -241,6 +219,7 @@ struct Lpd8SettingsView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
+    var isPerformanceLocked: Bool = false
 
     var body: some View {
         ScrollView {
@@ -308,7 +287,20 @@ struct Lpd8SettingsView: View {
 
                 Divider()
 
+                if isPerformanceLocked {
+                    Label(
+                        language.text(
+                            "LPD8 program editing and flash writes are locked in Perform lens.",
+                            "Perform 中は誤操作防止のため LPD8 プログラム編集・本体書込をロックしています",
+                            "LPD8-Programmbearbeitung ist im Perform-Modus gesperrt."
+                        ),
+                        systemImage: "lock.fill"
+                    )
+                    .font(LadylandFont.deskCaption)
+                    .foregroundColor(theme.semanticSuccessText)
+                }
                 Lpd8EditorView(editor: appState.lpd8Editor)
+                    .disabled(isPerformanceLocked)
             }
             .padding(CreoUITokens.spacingL)
         }

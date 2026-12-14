@@ -12,6 +12,7 @@ struct SnapshotSettingsView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
+    var isPerformanceLocked: Bool = false
 
     @State private var loaded: LlDataSnapshot?
     @State private var loadedURL: URL?
@@ -54,8 +55,22 @@ struct SnapshotSettingsView: View {
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
 
+            if isPerformanceLocked {
+                Label(
+                    language.text(
+                        "Snapshot import is locked in Perform lens — switch to Compose or Produce to replace Tracks.",
+                        "Perform 中は本番音源保護のため読み込み（差し替え）をロックしています（Compose / Produce で実行）",
+                        "Snapshot-Import ist im Perform-Modus gesperrt — auf Compose oder Produce wechseln."
+                    ),
+                    systemImage: "lock.fill"
+                )
+                .font(LadylandFont.deskCaption)
+                .foregroundColor(theme.semanticSuccessText)
+            }
+
             HStack {
                 Button(language.text("Choose File…", "ファイルを選ぶ…", "Datei auswählen …"), action: openSnapshot)
+                    .disabled(isPerformanceLocked)
                 if let loadedURL {
                     Text(loadedURL.lastPathComponent)
                         .font(LadylandFont.deskCaption)
@@ -110,7 +125,7 @@ struct SnapshotSettingsView: View {
                     Spacer()
                     Button(language.text("Import Selected Tracks", "選んだ席を入れる", "Ausgewählte Tracks importieren")) { apply(loaded) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(selection.isEmpty)
+                        .disabled(selection.isEmpty || isPerformanceLocked)
                 }
             }
 
@@ -125,6 +140,13 @@ struct SnapshotSettingsView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: isPerformanceLocked) { _, locked in
+            if locked {
+                loaded = nil
+                loadedURL = nil
+                selection = []
+            }
+        }
     }
 
     private func binding(for index: Int) -> Binding<Bool> {

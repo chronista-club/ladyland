@@ -218,6 +218,11 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
         }
     }
 
+    mutating func navigateLeftRail(route: String, dismissingMetaFocus meta: inout MetaFocusState) {
+        meta.dismiss()
+        navigateLeftRail(route: route)
+    }
+
     mutating func navigateLeftRail(route: String) {
         let trimmed = route.hasPrefix("/") ? String(route.dropFirst()) : route
         if let stage = WorkspaceTab(rawValue: trimmed) {

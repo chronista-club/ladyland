@@ -132,15 +132,21 @@ struct LadylandApp: App {
                     }
             }
         }
-        #if !LADYLAND_APP_STORE
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(languageStore.language.text("Settings…", "設定…", "Einstellungen …")) {
+                    appState.toggleSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+            #if !LADYLAND_APP_STORE
             CommandGroup(after: .appInfo) {
                 Button(languageStore.language.text("Check for Updates…", "アップデートを確認…", "Nach Updates suchen …"),
                        action: appDelegate.checkForUpdates)
                     .disabled(!appDelegate.canCheckForUpdates)
                 Divider()
             }
+            #endif
         }
-        #endif
     }
 }
