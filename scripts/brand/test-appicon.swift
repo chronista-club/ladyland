@@ -37,4 +37,25 @@ precondition(pixel == [224, 48, 96, 255], "selected tile must use saved SVG colo
 precondition(bitmap.colorAt(x: 0,y: 0)!.alphaComponent == 0, "outer padding must stay transparent")
 let files = try FileManager.default.contentsOfDirectory(atPath: output.path)
 precondition(files.count == 10, "all icon variants must be generated")
-print("AppIcon: SVG color/position and transparent padding verified; 10 variants")
+
+// VP / Web 用フルブリード単体 PNG 出力 (.vp.kdl の assets/brand/app-icon.png)
+let flatPNG = temp.appendingPathComponent("app-icon.png")
+let flatProcess = Process()
+flatProcess.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+flatProcess.arguments = [repo.appendingPathComponent("scripts/make-appicon.swift").path, flatPNG.path, source.path]
+try flatProcess.run(); flatProcess.waitUntilExit()
+precondition(flatProcess.terminationStatus == 0, "flat PNG generation failed")
+var isDir: ObjCBool = false
+precondition(FileManager.default.fileExists(atPath: flatPNG.path, isDirectory: &isDir) && !isDir.boolValue, "flat PNG must be a regular file, not a directory")
+let flatBitmap = NSBitmapImageRep(data: try Data(contentsOf: flatPNG))!
+precondition(flatBitmap.pixelsWide == 512 && flatBitmap.pixelsHigh == 512, "flat PNG must default to 512x512")
+precondition(flatBitmap.colorAt(x: 0, y: 0)!.alphaComponent == 0, "rounded corner outside squircle must stay transparent")
+precondition(flatBitmap.colorAt(x: 256, y: 2)!.alphaComponent == 1, "full-bleed edge midpoint must be opaque")
+let flatSpan = 512.0 * (1 - 2 * 0.18)
+let flatTileW = flatSpan / (4 + 3 * 0.5), flatTileH = flatSpan / (3 + 2 * 0.5)
+let flatX = Int(512.0 * 0.18 + flatTileW / 2)
+let flatY = Int(512.0 * 0.18 + flatTileH / 2)
+var flatPixel = [Int](repeating: 0, count: 4)
+flatBitmap.getPixel(&flatPixel, atX: flatX, y: flatY)
+precondition(flatPixel == [224, 48, 96, 255], "flat PNG selected tile must match saved SVG color, got \(flatPixel)")
+print("AppIcon: SVG color/position, 10 iconset variants, and 512x512 full-bleed PNG verified")

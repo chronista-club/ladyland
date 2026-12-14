@@ -14,7 +14,9 @@
 // ladyland の意匠は平面グリッドなので CoreGraphics で足りる
 // （ブラウザ不要 = 再生成が確実。scripts/build-app.sh から呼ばれる）。
 //
-// 使い方: swift scripts/make-appicon.swift <出力する .iconset ディレクトリ>
+// 使い方:
+//   macOS .iconset (外周余白つき 10 枚): swift scripts/make-appicon.swift <出力する .iconset ディレクトリ> [source.svg]
+//   VP / Web 用単体 PNG (外周余白なし):   swift scripts/make-appicon.swift <出力する .png ファイル> [source.svg] [size=512]
 
 import AppKit
 import CoreGraphics
@@ -32,7 +34,7 @@ func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8)); exit(2)
 }
 let args = CommandLine.arguments
-if args.count < 2 { fail("usage: make-appicon.swift <out.iconset> [source.svg]") }
+if args.count < 2 { fail("usage: make-appicon.swift <out.iconset|out.png> [source.svg] [size]") }
 let sourceURL = args.count > 2 ? URL(fileURLWithPath: args[2]) :
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("assets/brand/source.svg")
 let svg = try String(contentsOf: sourceURL, encoding: .utf8)
@@ -56,8 +58,8 @@ func rgb(_ hex: String) -> CGColor {
 let bg = rgb(model.background)
 let mint = rgb(model.color)
 
-/// 1 枚描く（size = 正方形の一辺）
-func render(size: CGFloat) -> CGImage? {
+/// 1 枚描く（size = 正方形の一辺、plateScale = 0.80 は macOS Dock 余白つき / 1.0 は VP 用フルブリード）
+func render(size: CGFloat, plateScale: CGFloat = 0.80) -> CGImage? {
     guard
         let context = CGContext(
             data: nil, width: Int(size), height: Int(size), bitsPerComponent: 8,
@@ -68,9 +70,9 @@ func render(size: CGFloat) -> CGImage? {
     context.setAllowsAntialiasing(true)
     context.interpolationQuality = .high
 
-    // macOS のアイコンは正方形いっぱいに描かず、角丸の板を中央に置く作法。
-    // 板 = 一辺の 80%、角丸は Apple の squircle 比 (0.2246) に寄せる
-    let plate = size * 0.80
+    // macOS のアイコンは正方形いっぱいに描かず、角丸の板を中央に置く作法 (plateScale = 0.80)。
+    // VP / Web 用の単体 PNG (plateScale = 1.0) は外周余白なしで角丸盤面を枠いっぱいに描く。
+    let plate = size * plateScale
     let origin = (size - plate) / 2
     let rect = CGRect(x: origin, y: origin, width: plate, height: plate)
     let plateRadius = plate * model.plateRadius
@@ -82,10 +84,20 @@ func render(size: CGFloat) -> CGImage? {
     context.setFillColor(bg)
     context.fillPath()
 
-    context.addPath(platePath)
-    context.setStrokeColor(mint.copy(alpha: 0.18)!)
-    context.setLineWidth(max(1, size * 0.006))
-    context.strokePath()
+    if plateScale >= 1.0 {
+        context.saveGState()
+        context.addPath(platePath)
+        context.clip()
+        context.addPath(platePath)
+        context.setStrokeColor(mint.copy(alpha: 0.18)!)
+        context.setLineWidth(max(1, size * 0.006) * 2)
+        context.strokePath()
+    } else {
+        context.addPath(platePath)
+        context.setStrokeColor(mint.copy(alpha: 0.18)!)
+        context.setLineWidth(max(1, size * 0.006))
+        context.strokePath()
+    }
 
     // タイル格子（4 列 × 3 行 = billboard の縮図）。
     // 小さいサイズでも「並び」が読めるよう、間隔は広めに取る
@@ -134,6 +146,10 @@ func render(size: CGFloat) -> CGImage? {
         }
     }
 
+    if plateScale >= 1.0 {
+        context.restoreGState()
+    }
+
     return context.makeImage()
 }
 
@@ -155,21 +171,32 @@ let variants: [(name: String, size: CGFloat)] = [
     ("icon_512x512", 512), ("icon_512x512@2x", 1024),
 ]
 
-let arguments = CommandLine.arguments
-guard arguments.count >= 2 else {
-    FileHandle.standardError.write(
-        Data("usage: make-appicon.swift <out.iconset>\n".utf8))
-    exit(2)
-}
-let outputDirectory = URL(fileURLWithPath: arguments[1])
-try FileManager.default.createDirectory(
-    at: outputDirectory, withIntermediateDirectories: true)
-
-for variant in variants {
-    guard let image = render(size: variant.size) else {
-        FileHandle.standardError.write(Data("render failed: \(variant.name)\n".utf8))
-        exit(1)
+let outputTarget = URL(fileURLWithPath: args[1])
+if outputTarget.pathExtension.lowercased() == "png" {
+    let pngSize: Int
+    if args.count > 3 {
+        guard let parsed = Int(args[3]), (16...4096).contains(parsed) else {
+            fail("PNG サイズは 16〜4096 の整数で指定してください")
+        }
+        pngSize = parsed
+    } else {
+        pngSize = 512
     }
-    try write(image, to: outputDirectory.appendingPathComponent("\(variant.name).png"))
+    try FileManager.default.createDirectory(
+        at: outputTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+    guard let image = render(size: CGFloat(pngSize), plateScale: 1.0) else {
+        fail("render failed: \(outputTarget.lastPathComponent)")
+    }
+    try write(image, to: outputTarget)
+    print("appicon: \(pngSize)x\(pngSize) PNG を \(outputTarget.path) に書き出しました")
+} else {
+    try FileManager.default.createDirectory(
+        at: outputTarget, withIntermediateDirectories: true)
+    for variant in variants {
+        guard let image = render(size: variant.size) else {
+            fail("render failed: \(variant.name)")
+        }
+        try write(image, to: outputTarget.appendingPathComponent("\(variant.name).png"))
+    }
+    print("appicon: \(variants.count) 枚を \(outputTarget.path) に書き出しました")
 }
-print("appicon: \(variants.count) 枚を \(outputDirectory.path) に書き出しました")
