@@ -115,6 +115,16 @@ final class PatternStoryController: ObservableObject {
 
     func report(_ error: Error) { message = error.localizedDescription }
 
+    func loadStarterStory(_ story: StoryDocument, replacingExisting: Bool) throws {
+        if try store.install(story, replacingExisting: replacingExisting) {
+            install(story)
+            loop = true
+            message = nil
+        } else {
+            reload()
+        }
+    }
+
     private func install(_ document: StoryDocument) {
         var updated = document
         for index in updated.patterns.indices {
@@ -142,6 +152,10 @@ final class PatternStoryController: ObservableObject {
         isPlaying = true
         updateClockTimer()
         applyPosition()
+    }
+
+    func tempoWillChange() {
+        if isPlaying || isRecording { syncClock() }
     }
 
     func stop() {

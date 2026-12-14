@@ -19,6 +19,7 @@ struct GlobalStageBarView: View {
     private var hud: WorkspaceHUD {
         WorkspaceHUD(
             clockBPM: appState.clockBPM,
+            internalBPM: appState.internalBPM,
             tempoSyncEnabled: appState.tempoSyncEnabled,
             transport: appState.transportReadout,
             latchEngaged: appState.latchEngaged,
@@ -90,7 +91,7 @@ struct GlobalStageBarView: View {
             transportButton("backward.end.fill", help: language.text("Previous Bar", "前の小節", "Vorheriger Takt")) {
                 appState.transport(.rewind)
             }
-            transportButton("play.fill", emphasized: hud.transport != nil, help: language.text("Play / Downbeat", "再生・小節頭宣言", "Wiedergabe")) {
+            transportButton("play.fill", emphasized: appState.isTransportPlaying, help: language.text("Play / Downbeat", "再生・小節頭宣言", "Wiedergabe")) {
                 appState.transport(.play)
             }
             transportButton("stop.fill", help: language.text("Stop & Panic", "停止・全消音", "Stopp")) {
@@ -148,14 +149,29 @@ struct GlobalStageBarView: View {
 
     @ViewBuilder
     private var musicalContextPills: some View {
-        let bpmDisplay = hud.bpmText ?? String(format: "%.1f", appState.rack.hostTempo.bpm ?? 120.0)
-        Label(bpmDisplay, systemImage: "metronome")
-            .font(LadylandFont.captionNumber)
-            .foregroundColor(hud.tempoSyncEnabled ? theme.textSecondary : theme.textTertiary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(theme.surfaceBgSubtle))
-            .help(language.text("Host Tempo (BPM)", "ホストテンポ (BPM)", "Host-Tempo (BPM)"))
+        HStack(spacing: 4) {
+            Label("\(hud.effectiveBPMText) BPM", systemImage: "metronome")
+                .monospacedDigit()
+            if hud.clockBPM == nil {
+                Stepper(
+                    value: Binding(
+                        get: { appState.internalBPM },
+                        set: { appState.setInternalBPM($0) }
+                    ),
+                    in: AppState.internalBPMRange
+                ) {
+                    Text(language.text("Internal tempo", "内部テンポ", "Internes Tempo"))
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+        }
+        .font(LadylandFont.captionNumber)
+        .foregroundColor(hud.clockBPM != nil && !hud.tempoSyncEnabled ? theme.textTertiary : theme.textSecondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(theme.surfaceBgSubtle))
+        .help(tempoHelp)
 
         keyScaleMenu
 
@@ -167,6 +183,27 @@ struct GlobalStageBarView: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(theme.semanticWarningSubtle))
         }
+    }
+
+    private var tempoHelp: String {
+        guard hud.clockBPM != nil else {
+            return language.text(
+                "Adjust internal tempo for Story and plug-ins",
+                "Story とプラグインの内部テンポを変更",
+                "Internes Tempo für Story und Plug-ins einstellen"
+            )
+        }
+        return hud.tempoSyncEnabled
+            ? language.text(
+                "Keystage MIDI Clock, synced to plug-ins",
+                "Keystage の MIDI Clock。プラグインも同期",
+                "Keystage MIDI Clock, mit Plug-ins synchronisiert"
+            )
+            : language.text(
+                "Keystage MIDI Clock. Plug-in sync is off.",
+                "Keystage の MIDI Clock。プラグイン同期はオフ",
+                "Keystage MIDI Clock. Plug-in-Sync ist aus."
+            )
     }
 
     private var keyScaleMenu: some View {

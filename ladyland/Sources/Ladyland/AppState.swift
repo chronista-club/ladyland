@@ -25,8 +25,12 @@ final class AppState: ObservableObject {
     @Published private(set) var isFocusPaneReceded = false
     private var focusRestoreGeneration: UInt64 = 0
     let faceKnobs = FaceKnobController()
-    @Published private(set) var storyController = PatternStoryController()
+    let storyController: PatternStoryController
     private let storyAudio = StoryAudioOutput()
+    private let automaticallyLoadsStarterSet: Bool
+    private let starterKitDirectory: URL
+    @Published private(set) var isLoadingStarterSet = false
+    @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）
     let drumFaceKnobs = FaceKnobController()
     /// 鍵盤 2（NCXse）→ 担当スロットの顔つまみ（ModWheel 席の駆動先。
@@ -152,6 +156,18 @@ final class AppState: ObservableObject {
         didSet { applyTempoToInstruments() }
     }
 
+    static let internalBPMRange = 20.0...300.0
+    @Published private(set) var internalBPM = 120.0
+    var playbackBPM: Double { clockBPM ?? internalBPM }
+
+    func setInternalBPM(_ bpm: Double) {
+        guard clockBPM == nil, bpm.isFinite else { return }
+        storyController.tempoWillChange()
+        internalBPM = min(max(bpm, Self.internalBPMRange.lowerBound), Self.internalBPMRange.upperBound)
+        applyTempoToInstruments()
+        refreshTransportReadout()
+    }
+
     /// **テンポ同期**（mako 裁定 2026-08-05「テンポ同期を切ることもできる」）。
     /// 切ると口が「分からない」と答える = プラグインが自前の既定
     /// （たいてい 120 BPM）で動く。**これがずっと続いていた状態**
@@ -163,9 +179,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// いま AU へ渡しているテンポ（同期が切れていれば nil）
+    /// いま AU へ渡しているテンポ（外部 Clock 受信中に同期オフなら nil、それ以外は playbackBPM）
     private func applyTempoToInstruments() {
-        let tempo = tempoSyncEnabled ? clockBPM : nil
+        let tempo = clockBPM != nil && !tempoSyncEnabled ? nil : playbackBPM
         rack.setMusicalTempo(tempo)
     }
 
@@ -332,8 +348,22 @@ final class AppState: ObservableObject {
     /// VALUE エンコーダーの連打を歩数に落とすスロットル
     private var trackNav = TrackNavThrottle()
 
-    init(languageStore: LanguageStore? = nil) {
-        windowPlacement = WindowPlacementController(languageStore: languageStore)
+    init(
+        languageStore: LanguageStore? = nil,
+        automaticallyLoadsStarterSet: Bool = false,
+        supportDirectory: URL = StoryStore.defaultURL.deletingLastPathComponent()
+    ) {
+        self.automaticallyLoadsStarterSet = automaticallyLoadsStarterSet
+        starterKitDirectory = supportDirectory.appendingPathComponent(
+            StarterDrumKit.defaultDirectory.lastPathComponent,
+            isDirectory: true)
+        storyController = PatternStoryController(store: StoryStore(
+            url: supportDirectory.appendingPathComponent(StoryStore.defaultURL.lastPathComponent)))
+        windowPlacement = WindowPlacementController(
+            storeURL: supportDirectory.appendingPathComponent(WindowStore.url.lastPathComponent),
+            languageStore: languageStore)
+        applyTempoToInstruments()
+        storyController.loop = storyController.document == StarterSet.story
         configureStory()
         // 入れ子 ObservableObject の変更転送: rack.selected 等の変更を
         // AppState の変更として View に届ける（SwiftUI は nested な
@@ -557,7 +587,7 @@ final class AppState: ObservableObject {
         // fullState の問い合わせが主役なので、そこを含めないと意味がない
         let enter = DispatchTime.now().uptimeNanoseconds
         lastSaveAttempt = Date()
-        guard let database else { return }
+        guard autosaveReady, let database else { return }
         switch refresh {
         case .none: break
         case .all: rack.refreshAllStateCaches()
@@ -617,7 +647,11 @@ final class AppState: ObservableObject {
         database.saveAsync(snapshot, includeBlobs: refreshState, completion: report)
     }
 
+    private var started = false
+
     func start() {
+        guard !started else { return }
+        started = true
         bindMIDIUseSession()
         startCoreRuntime()
         startFieldProjection()
@@ -861,10 +895,17 @@ final class AppState: ObservableObject {
         }
 
         // **Keystage の Tempo（MIDI Clock）→ BPM**（mako 相談 2026-08-05）。
-        // 1 拍（24 tick）たまるたびに来る。0.5 BPM 以上動いたときだけ通知される
-        router.setTempoHandler { [weak self] bpm in
-            DispatchQueue.main.async { self?.clockBPM = bpm }
+        // 変化通知に加え、Clock が途切れたときに内部テンポへ戻す。
+        router.setTempoHandler { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshExternalTempo() }
         }
+        let clockTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.refreshExternalTempo()
+            }
+        }
+        RunLoop.main.add(clockTimer, forMode: .common)
 
         // **CC120 = All Sound Off → パニック**（mako 裁定 2026-08-05）。
         // Keystage の EXIT が送る。外の音源は仕様どおり止まるので、
@@ -1027,6 +1068,14 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func refreshExternalTempo() {
+        let bpm = router.activeClockBPM
+        guard clockBPM != bpm else { return }
+        storyController.tempoWillChange()
+        clockBPM = bpm
+        refreshTransportReadout()
+    }
+
     private func restoreSession() {
         // 永続化の SSOT を開く（mako 裁定 2026-08-02）。初回は rack.json から
         // 取り込む（**rack.json は消さない** — 後戻りできる状態を残す）。
@@ -1036,17 +1085,25 @@ final class AppState: ObservableObject {
             let db = try RackDatabase()
             try db.importLegacyIfNeeded()
             try db.collectGarbage()  // 参照されない blob の掃除は起動時だけ
-            database = db
+            try restoreSession(from: db)
         } catch {
             let detail = error.localizedDescription
             startupError = AppCopy("Could not open storage. Continuing without saving: \(detail)",
                                    "永続化を開けませんでした（保存なしで続行）: \(detail)",
                                    "Speicher konnte nicht geöffnet werden. Fortsetzung ohne Speichern: \(detail)")
             NSLog("rack database open failed: %@", String(describing: error))
+            canLoadStarterSet = true
         }
+    }
 
+    @discardableResult
+    func restoreSession(from database: RackDatabase) throws -> Task<Void, Never>? {
+        let snapshot = try database.load()
+        self.database = database
+        autosaveReady = false
+        canLoadStarterSet = false
         // 前回のラック構成を復元（design/06 §2「再起動しても並んでいる」）
-        if let snapshot = try? database?.load() ?? nil {
+        if let snapshot {
             ledBus.enabled = snapshot.ledFeedback ?? true
             // 画面のテーマ（読めない値は既定へ倒れる — ThemeStore.restore）
             ThemeStore.shared.restore(from: snapshot.theme)
@@ -1086,15 +1143,105 @@ final class AppState: ObservableObject {
             lpd8KnobJack = snapshot.lpd8KnobJack.flatMap(Lpd8KnobJack.init(rawValue:)) ?? .drums
             restoreTask?.cancel()
             restoreTask = Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 await rack.restore(from: snapshot)
+                guard !Task.isCancelled else { return }
                 updateRouting()
                 // 復元が終わってから常時保存を解禁 — 復元途中の
                 // 中途半端なラックを書いて構成を壊さない
                 autosaveReady = true
+                canLoadStarterSet = true
             }
+            return restoreTask
+        } else if automaticallyLoadsStarterSet {
+            isLoadingStarterSet = true
+            restoreTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await applyStarterSet(replacingStory: false)
+                canLoadStarterSet = true
+            }
+            return restoreTask
         } else {
             autosaveReady = true
+            canLoadStarterSet = true
+            return nil
+        }
+    }
+
+    func loadStarterSet() async {
+        guard canLoadStarterSet, !isLoadingStarterSet,
+              !windowPlacement.stageShell.isDestructiveEditLocked else { return }
+        isLoadingStarterSet = true
+        await applyStarterSet(replacingStory: true)
+    }
+
+    private func applyStarterSet(replacingStory: Bool) async {
+        defer { isLoadingStarterSet = false }
+        do {
+            // Prepare every AU and the kit before displacing any live instrument.
+            var prepared: [(node: PluginNode, format: AVAudioFormat?)] = []
+            for track in StarterSet.tracks {
+                let node = try await rack.instantiateInstrumentNode(
+                    description: track.component.description,
+                    name: track.component.name)
+                var format: AVAudioFormat?
+                if let preset = track.preset, let synth = node.auAudioUnit as? BuiltinSynthAU {
+                    synth.applyPreset(preset)
+                } else if let unit = node.avAudioUnit, let sampler = unit.auAudioUnit as? LadySampler {
+                    format = rack.alignedBusFormat(unit)
+                    sampler.refreshEngineRate()
+                    try sampler.loadStarterKit(in: starterKitDirectory)
+                }
+                prepared.append((node, format))
+            }
+            try Task.checkCancellation()
+            transport(.stop)
+            try storyController.loadStarterStory(StarterSet.story, replacingExisting: replacingStory)
+
+            focusPaneView = nil
+            focusPaneNodeID = nil
+            for (index, track) in StarterSet.tracks.enumerated() {
+                let slot = rack.slots[index]
+                editors.closeAll(for: slot)
+                rack.unload(slot)  // stashes an occupied track stack as a draft
+                let instNode = prepared[index].node
+                rack.installPreparedInstrument(
+                    instNode,
+                    into: slot,
+                    stashingPrevious: false,
+                    preparedFormat: prepared[index].format)
+                slot.customName = track.name
+                slot.rotoColor = track.color
+                slot.gain = track.gain
+                slot.mute = false
+                slot.solo = false
+                slot.pan = 0
+                let parameters = slot.parameterList.map { ($0.address, $0.displayName) }
+                let cutoff = FaceKnobMapping(
+                    knob: StarterSet.padCutoffKnob,
+                    address: UInt64(SynthParameter.cutoff.rawValue),
+                    name: "Cutoff",
+                    nodeID: instNode.id,
+                    pluginName: track.component.name)
+                slot.knobMappings = FaceKnobAssignment.fillingDefaults(
+                    index == 1 ? [cutoff] : [],
+                    parameters: parameters,
+                    defaultNodeID: instNode.id)
+            }
+            windowPlacement.workspaceTab = .play
+            select(StarterSet.selectedTrack)
+            updateRouting()
+            autosaveReady = true
+            saveRack(refresh: .all, synchronous: true)
+        } catch is CancellationError {
+            return
+        } catch {
+            let detail = error.localizedDescription
+            startupError = AppCopy(
+                "Could not load the starter set: \(detail)",
+                "スターターセットを読み込めませんでした。\(detail)",
+                "Starter-Set konnte nicht geladen werden. \(detail)")
+            NSLog("starter set load failed: %@", detail)
         }
     }
 
@@ -1524,9 +1671,7 @@ final class AppState: ObservableObject {
     }
 
     private func configureStory() {
-        storyController.tempo = { [weak self] in
-            self?.rack.hostTempo.bpm ?? self?.clockBPM ?? 120
-        }
+        storyController.tempo = { [weak self] in self?.playbackBPM ?? 120 }
         storyController.sendNote = { [weak self] track, note, velocity in
             guard let self, rack.slots.indices.contains(track) else { return }
             rack.slots[track].sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
@@ -1582,6 +1727,7 @@ final class AppState: ObservableObject {
     func transport(_ action: TransportAction) {
         switch action {
         case .play:
+            guard autosaveReady || !isLoadingStarterSet else { return }
             rack.hostTempo.declareDownbeat()
             storyController.start()
             floorBurst.declareDownbeat()
@@ -1605,12 +1751,20 @@ final class AppState: ObservableObject {
     /// 画面用の読み出し（小節.拍 / 経過 / REC）。頭がある間だけ 10Hz で更新し、
     /// 値が変わった時だけ publish（ノブストリップの再描画嵐を避ける）
     @Published private(set) var transportReadout: TransportReadout?
+    var isTransportPlaying: Bool { storyController.isPlaying || transportReadout != nil }
+
+    func toggleTransport() {
+        transport(isTransportPlaying ? .stop : .play)
+    }
+
     private var transportTicker: Timer?
 
     private func refreshTransportReadout() {
         let next = TransportReadout.make(
             positionSeconds: rack.hostTempo.positionSeconds,
-            bpm: rack.hostTempo.bpm, recordArmed: rack.hostTempo.recordArmed)
+            bpm: playbackBPM,
+            recordArmed: rack.hostTempo.recordArmed,
+            positionBeats: storyController.isPlaying ? storyController.currentBeat : rack.hostTempo.positionBeats)
         if next != transportReadout { transportReadout = next }
         if next == nil {
             transportTicker?.invalidate()
