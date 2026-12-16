@@ -852,7 +852,10 @@ struct ContentView: View {
         }
         // Esc = パニック（全消音）。**ライブの最後の砦** — 音が残ったら
         // 何をおいてもまず止められる手段が要る。修飾キー無しで即座に効かせる
+        // ⚠️ エディタモード中だけは先にエディタモードを閉じる（上段の Esc 刻印と
+        // 閉じるボタンの対）。パニックは次の Esc で届く
         if event.keyCode == 53 {
+            if appState.closeEditorModeOnEscape() { return true }
             appState.panic()
             return true
         }

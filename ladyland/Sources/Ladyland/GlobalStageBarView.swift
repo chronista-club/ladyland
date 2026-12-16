@@ -90,7 +90,7 @@ struct GlobalStageBarView: View {
             transportButton("play.fill", emphasized: appState.isTransportPlaying, help: language.text("Play / Downbeat", "再生・小節頭宣言", "Wiedergabe")) {
                 appState.transport(.play)
             }
-            transportButton("stop.fill", shortcut: "Esc", help: language.text("Stop & Panic (Esc)", "停止・全消音（Esc）", "Stopp (Esc)")) {
+            transportButton("stop.fill", shortcut: "Esc", help: language.text("Stop & Panic (Esc: panic only)", "停止・全消音（Esc は全消音のみ）", "Stopp (Esc: nur Panik)")) {
                 appState.transport(.stop)
             }
             Button {

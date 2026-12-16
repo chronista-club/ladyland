@@ -84,3 +84,22 @@ struct ShortcutHintTests {
         #expect(store.showKeyboardShortcuts == true)
     }
 }
+
+@Suite("エディタモードの Esc")
+struct EditorModeEscapeTests {
+    @MainActor
+    @Test("エディタモード中の Esc はエディタモードを閉じて true を返し、そうでなければ何もせず false を返す")
+    func escapeClosesEditorModeOnlyWhenOpen() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-editor-esc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let appState = AppState(supportDirectory: directory)
+
+        #expect(appState.closeEditorModeOnEscape() == false)
+        #expect(appState.editorModeOn == false)
+
+        appState.editorModeOn = true
+        #expect(appState.closeEditorModeOnEscape() == true)
+        #expect(appState.editorModeOn == false)
+    }
+}
