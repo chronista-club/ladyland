@@ -36,6 +36,7 @@ struct EditorOverlay: View {
             Text(language.text("EDITOR MODE", "エディタモード", "EDITORMODUS"))
                 .font(LadylandFont.chipBold)
             Spacer()
+            ShortcutHint("Esc", colorOverride: .white.opacity(0.75))
             Button {
                 appState.editorModeOn = false
             } label: {

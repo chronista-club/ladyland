@@ -2406,6 +2406,14 @@ final class AppState: ObservableObject {
 
     /// パニック（Esc）— 全スロットへ All Notes Off + キープの解除。
     /// **ライブの最後の砦**。原因が何であれ、音が残ったらこれで止められる
+    /// エディタモード中の Esc = エディタモードを閉じる（閉じたら true）。
+    /// Meta Focus と同じ作法 — 手前に出ている層を先に畳み、パニックは次の Esc で届く
+    func closeEditorModeOnEscape() -> Bool {
+        guard editorModeOn else { return false }
+        editorModeOn = false
+        return true
+    }
+
     func panic() {
         storyController.stop()
         router.panic()
