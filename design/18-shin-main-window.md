@@ -71,3 +71,4 @@ flowchart TB
 - 2026-12-14: Conception 合意に基づき `CUEdgeShell` × 左右 `CURail` 骨格（S5 `PR #84`）、`BottomStageDockView` & `LeftStagePeeksView`（S6 `PR #85`）を実装。
 - 2026-12-14: `Meta` モジュール（`MetaFocusModel` / `MetaLayerContainer` / `SettingsMetaView`、`PR #86`）と外周 `margin` (`0〜32 pt`) + `window.kdl` 移行（`PR #87`）を実装。
 - 2026-12-15: 上部 3 レンズ × 左 4 タブの 2 軸を廃止し、左 `CURail` を **`Compose / Play / Mix / Edit / Produce` の 5 動詞 1 軸** に一本化（`1 = B`）するとともに、旧 `Studio`（結線・3D 機材机）を **`Meta Focus` 第 2 サーフェス (`🔌` / `⌘J`)** へ昇格（`2 = 1`、`mem_1Ci285K7dtwxvvjPUQrbcq`）。
+- 2026-12-15: `設定 > 外観 > キーボードショートカットを表示する` トグル（`window.kdl` `show-keyboard-shortcuts`、既定 ON）と、枠線・背景なしのシルク刻印 `ShortcutHint`（地側モノスペース刻印）をショートカット付き UI 一式へ統一実装（`mem_1Ci285Y9U8acNWe52b7PFF`）。

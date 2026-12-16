@@ -352,7 +352,8 @@ struct ContentView: View {
                     .font(LadylandFont.deskHeading)
                 Spacer()
                 if appState.roto.connected && tab == .strip {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 3) {
+                        ShortcutHint("⌥←")
                         Button { appState.roto.stepSmartPage(-1) } label: {
                             Image(systemName: "chevron.left")
                         }
@@ -366,6 +367,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderless)
                         .disabled(appState.rotoPage >= RotoPageLayout.smartPageCount - 1)
+                        ShortcutHint("⌥→")
                     }
                 }
                 if let pane = tab.paneID {
@@ -586,7 +588,11 @@ struct ContentView: View {
                                 dragEnded(value)
                             },
                             compact: true,
-                            isPerformanceLocked: shellState.isDestructiveEditLocked
+                            isPerformanceLocked: shellState.isDestructiveEditLocked,
+                            shortcutKey: ShortcutHintModel.activeBankDigitKey(
+                                slotIndex: slot.index,
+                                bankStart: appState.rack.bankStart
+                            )
                         )
                         .scaleEffect(drag?.sourceIndex == slot.index ? 1.04 : 1)
                         .shadow(
@@ -981,6 +987,7 @@ struct SlotView: View {
     /// R Area から届く — タイル上の複製を削る）
     var compact = false
     var isPerformanceLocked = false
+    var shortcutKey: String? = nil
 
     /// billboard（規則的に並ぶタイルの面 — mako 命名 2026-08-01）の 1 枚。
     /// 幅はフルスクリーン 13" に 8 列 + ドラム列 + R Area が収まる上限から逆算
@@ -1030,6 +1037,10 @@ struct SlotView: View {
                         .onChanged(onDragChanged)
                         .onEnded(onDragEnded)
                 )
+
+                if let shortcutKey {
+                    ShortcutHint(shortcutKey, leadingSystemImage: "keyboard")
+                }
 
                 Spacer(minLength: 0)
 

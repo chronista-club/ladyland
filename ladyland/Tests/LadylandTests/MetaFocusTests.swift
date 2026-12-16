@@ -238,6 +238,7 @@ struct MetaFocusTests {
         prefs.assignSidebarWidth = 388
         prefs.leftPeekWidth = 304
         prefs.metaFocusMargin = 10
+        prefs.showKeyboardShortcuts = false
         prefs.stageLens = .produce
         prefs.stagePostures = [
             "compose": StageLensPosture(

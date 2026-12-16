@@ -99,6 +99,7 @@ struct AppearanceSettingsView: View {
     @Environment(\.creoTheme) private var theme
     @ObservedObject private var store = ThemeStore.shared
     @ObservedObject private var languageStore = LanguageStore.shared
+    @ObservedObject private var shortcutDisplayStore = ShortcutDisplayStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
@@ -165,6 +166,35 @@ struct AppearanceSettingsView: View {
                 "Theme changes apply immediately and are restored at launch. Dark is the default for stage use. Meter colors follow the theme, with the same dB thresholds.",
                 "テーマは即座に切り替わり、次回起動時に復元されます。舞台向けの既定はダークです。メーターの色はテーマに従い、dB のしきい値は共通です。",
                 "Das Thema wechselt sofort und wird beim Start wiederhergestellt. Dunkel ist der Standard für die Bühne. Die Pegelfarben folgen dem Thema bei gleichen dB-Schwellen."
+            ))
+            .font(LadylandFont.deskCaption)
+            .foregroundColor(theme.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            Text(language.text(
+                "Keyboard Shortcuts",
+                "キーボードショートカット",
+                "Tastaturkurzbefehle"
+            ))
+            .font(LadylandFont.deskHeading)
+            .foregroundColor(theme.textPrimary)
+
+            Toggle(
+                language.text(
+                    "Show Keyboard Shortcuts",
+                    "キーボードショートカットを表示する",
+                    "Tastaturkurzbefehle anzeigen"
+                ),
+                isOn: $shortcutDisplayStore.showKeyboardShortcuts
+            )
+            .toggleStyle(.switch)
+
+            Text(language.text(
+                "Subtly displays shortcut hints alongside controls that have keyboard shortcuts (such as Esc, Tab, 1–8, ⌥←/→, ⌘J, and ⌘,). Saved in window.kdl.",
+                "ショートカットがある UI の傍らに、キー刻印（Esc・Tab・1–8・⌥←/→・⌘J・⌘, など）を控えめに添えて表示します（window.kdl に保存）。",
+                "Blendet dezente Tastenkürzel-Hinweise neben Bedienelementen mit Kurzbefehlen ein (z. B. Esc, Tab, 1–8, ⌥←/→, ⌘J und ⌘,; gespeichert in window.kdl)."
             ))
             .font(LadylandFont.deskCaption)
             .foregroundColor(theme.textTertiary)

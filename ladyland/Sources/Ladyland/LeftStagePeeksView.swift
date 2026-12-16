@@ -273,14 +273,19 @@ struct LeftDraftsPeekView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if !slot.drafts.isEmpty && !isPerformanceLocked {
-                    Button(language.text("Promote (⌘⏎)", "昇格 (⌘⏎)", "Hochstufen (⌘⏎)")) {
+                    Button {
                         appState.promoteDraft()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(language.text("Promote", "昇格", "Hochstufen"))
+                            ShortcutHint("⌘⏎")
+                        }
                     }
                     .controlSize(.small)
                     .help(language.text(
-                        "Move current Track sound to the next empty Track and recall the latest draft",
-                        "現在の音色を空きトラックへ昇格し、最新のドラフトを呼び戻す",
-                        "Aktuellen Sound auf einen freien Track verschieben"
+                        "Move current Track sound to the next empty Track and recall the latest draft (⌘⏎)",
+                        "現在の音色を空きトラックへ昇格し、最新のドラフトを呼び戻す（⌘⏎）",
+                        "Aktuellen Sound auf einen freien Track verschieben (⌘⏎)"
                     ))
                 }
             }

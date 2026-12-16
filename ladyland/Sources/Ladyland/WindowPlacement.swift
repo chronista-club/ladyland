@@ -303,6 +303,9 @@ struct WindowPreferences: Codable, Equatable {
     /// `Meta Focus` カード外周のマージン（0〜32 pt、nil = 8 pt）
     var metaFocusMargin: Double?
 
+    /// UI 上にキーボードショートカット刻印を表示するか（nil = true）
+    var showKeyboardShortcuts: Bool?
+
     /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
     var stageLens: CUStageLens?
 
@@ -552,6 +555,9 @@ extension WindowPreferences {
         if let metaFocusMargin, metaFocusMargin.isFinite {
             props["meta-focus-margin"] = .double(metaFocusMargin)
         }
+        if let showKeyboardShortcuts {
+            props["show-keyboard-shortcuts"] = .bool(showKeyboardShortcuts)
+        }
         if let stageLens { props["stage-lens"] = .string(stageLens.rawValue) }
 
         var children: [KDLNode] = []
@@ -651,6 +657,7 @@ extension WindowPreferences {
         prefs.assignSidebarWidth = root["assign-sidebar-width"]?.doubleValue
         prefs.leftPeekWidth = root["left-peek-width"]?.doubleValue
         prefs.metaFocusMargin = root["meta-focus-margin"]?.doubleValue
+        prefs.showKeyboardShortcuts = root["show-keyboard-shortcuts"]?.boolValue
         if let raw = root["stage-lens"]?.stringValue {
             prefs.stageLens = CUStageLens(rawValue: raw)
         }
@@ -896,10 +903,27 @@ final class WindowPlacementController: ObservableObject {
     private var prefs: WindowPreferences
     private let languageStore: LanguageStore
     private var languageObservation: AnyCancellable?
+    private let shortcutDisplayStore: ShortcutDisplayStore
+    private var shortcutObservation: AnyCancellable?
 
     var language: AppLanguage {
         get { prefs.language ?? .en }
         set { languageStore.language = newValue }
+    }
+
+    /// UI 上のキーボードショートカット刻印表示（未保存時の既定は ON = `true`、`window.kdl` に永続化）
+    var showKeyboardShortcuts: Bool {
+        get { prefs.showKeyboardShortcuts ?? true }
+        set {
+            if prefs.showKeyboardShortcuts != newValue {
+                objectWillChange.send()
+                prefs.showKeyboardShortcuts = newValue
+                flush()
+            }
+            if shortcutDisplayStore.showKeyboardShortcuts != newValue {
+                shortcutDisplayStore.showKeyboardShortcuts = newValue
+            }
+        }
     }
     private let storeURL: URL
 
@@ -912,8 +936,13 @@ final class WindowPlacementController: ObservableObject {
     /// ウィンドウのタイトル（WindowGroup("ladyland") と対）
     private let windowTitle = "ladyland"
 
-    init(storeURL: URL = WindowStore.url, languageStore: LanguageStore? = nil) {
+    init(
+        storeURL: URL = WindowStore.url,
+        languageStore: LanguageStore? = nil,
+        shortcutDisplayStore: ShortcutDisplayStore? = nil
+    ) {
         self.languageStore = languageStore ?? LanguageStore()
+        self.shortcutDisplayStore = shortcutDisplayStore ?? ShortcutDisplayStore()
         self.storeURL = storeURL
         let existsAtTarget = FileManager.default.fileExists(atPath: storeURL.path)
         let loaded = WindowStore.load(from: storeURL)
@@ -954,6 +983,14 @@ final class WindowPlacementController: ObservableObject {
             guard let self, self.prefs.language != language else { return }
             self.objectWillChange.send()
             self.prefs.language = language
+            self.flush()
+        }
+
+        self.shortcutDisplayStore.showKeyboardShortcuts = showKeyboardShortcuts
+        shortcutObservation = self.shortcutDisplayStore.$showKeyboardShortcuts.dropFirst().sink { [weak self] show in
+            guard let self, self.prefs.showKeyboardShortcuts != show else { return }
+            self.objectWillChange.send()
+            self.prefs.showKeyboardShortcuts = show
             self.flush()
         }
     }
