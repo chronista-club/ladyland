@@ -82,15 +82,7 @@ struct StudioMetaView: View {
                 "Studio in eigenem Fenster öffnen"
             ))
 
-            Text("Esc")
-                .font(LadylandFont.captionNumber)
-                .foregroundColor(theme.textTertiary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(theme.surfaceBgSubtle)
-                )
+            ShortcutHint("Esc")
 
             Button(action: onClose) {
                 Image(systemName: "xmark")

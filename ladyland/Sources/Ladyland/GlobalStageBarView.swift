@@ -90,7 +90,7 @@ struct GlobalStageBarView: View {
             transportButton("play.fill", emphasized: appState.isTransportPlaying, help: language.text("Play / Downbeat", "再生・小節頭宣言", "Wiedergabe")) {
                 appState.transport(.play)
             }
-            transportButton("stop.fill", help: language.text("Stop & Panic", "停止・全消音", "Stopp")) {
+            transportButton("stop.fill", shortcut: "Esc", help: language.text("Stop & Panic (Esc)", "停止・全消音（Esc）", "Stopp (Esc)")) {
                 appState.transport(.stop)
             }
             Button {
@@ -125,17 +125,29 @@ struct GlobalStageBarView: View {
         }
     }
 
-    private func transportButton(_ icon: String, emphasized: Bool = false, help: String, action: @escaping () -> Void) -> some View {
+    private func transportButton(
+        _ icon: String,
+        emphasized: Bool = false,
+        shortcut: String? = nil,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(emphasized ? theme.brandPrimary : theme.textSecondary)
-                .frame(width: 24, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(emphasized ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(emphasized ? theme.brandPrimary : theme.textSecondary)
+                if let shortcut {
+                    ShortcutHint(shortcut)
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(emphasized ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
         }
         .buttonStyle(.plain)
         .help(help)
@@ -343,10 +355,11 @@ struct GlobalStageBarView: View {
             HStack(spacing: 4) {
                 Image(systemName: "pianokeys")
                     .font(.system(size: 11))
-                Text(appState.playModeOn
-                    ? "C\(appState.keyPlay.octave)"
-                    : "Tab")
-                    .font(LadylandFont.captionNumber)
+                if appState.playModeOn {
+                    Text("C\(appState.keyPlay.octave)")
+                        .font(LadylandFont.captionNumber)
+                }
+                ShortcutHint("Tab")
             }
             .foregroundColor(appState.playModeOn ? theme.brandPrimary : theme.textTertiary)
             .padding(.horizontal, 7)
@@ -502,8 +515,11 @@ struct GlobalStageBarView: View {
             Button {
                 appState.editorModeOn.toggle()
             } label: {
-                Image(systemName: "slider.horizontal.2.square")
-                    .foregroundColor(appState.editorModeOn ? theme.brandPrimary : theme.textSecondary)
+                HStack(spacing: 2.5) {
+                    Image(systemName: "slider.horizontal.2.square")
+                        .foregroundColor(appState.editorModeOn ? theme.brandPrimary : theme.textSecondary)
+                    ShortcutHint("⌘E")
+                }
             }
             .buttonStyle(.borderless)
             .keyboardShortcut("e", modifiers: .command)
@@ -514,8 +530,11 @@ struct GlobalStageBarView: View {
             ))
 
             Button(action: { appState.openDebug() }) {
-                Image(systemName: "ladybug")
-                    .foregroundColor(theme.textSecondary)
+                HStack(spacing: 2.5) {
+                    Image(systemName: "ladybug")
+                        .foregroundColor(theme.textSecondary)
+                    ShortcutHint("⌘D")
+                }
             }
             .buttonStyle(.borderless)
             .keyboardShortcut("d", modifiers: .command)
@@ -559,15 +578,19 @@ struct GlobalStageBarView: View {
 
             let studioFocused = appState.metaFocus.activeSurface == .studio
             Button(action: { appState.toggleStudio() }) {
-                Image(systemName: "cable.connector")
-                    .font(.system(size: 12, weight: studioFocused ? .semibold : .regular))
-                    .foregroundColor(studioFocused ? theme.brandPrimary : theme.textSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                            .fill(studioFocused ? theme.brandPrimarySubtle : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                HStack(spacing: 3) {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 12, weight: studioFocused ? .semibold : .regular))
+                        .foregroundColor(studioFocused ? theme.brandPrimary : theme.textSecondary)
+                    ShortcutHint("⌘J")
+                }
+                .padding(.horizontal, 5)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .fill(studioFocused ? theme.brandPrimarySubtle : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
             }
             .buttonStyle(.plain)
             .help(language.text(
@@ -578,15 +601,19 @@ struct GlobalStageBarView: View {
 
             let settingsFocused = appState.metaFocus.activeSurface == .settings
             Button(action: { appState.toggleSettings() }) {
-                Image(systemName: settingsFocused ? "gearshape.fill" : "gearshape")
-                    .font(.system(size: 12, weight: settingsFocused ? .semibold : .regular))
-                    .foregroundColor(settingsFocused ? theme.brandPrimary : theme.textSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                            .fill(settingsFocused ? theme.brandPrimarySubtle : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                HStack(spacing: 3) {
+                    Image(systemName: settingsFocused ? "gearshape.fill" : "gearshape")
+                        .font(.system(size: 12, weight: settingsFocused ? .semibold : .regular))
+                        .foregroundColor(settingsFocused ? theme.brandPrimary : theme.textSecondary)
+                    ShortcutHint("⌘,")
+                }
+                .padding(.horizontal, 5)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .fill(settingsFocused ? theme.brandPrimarySubtle : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
             }
             .buttonStyle(.plain)
             .help(language.text(

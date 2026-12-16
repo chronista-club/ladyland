@@ -116,6 +116,7 @@ struct LadylandApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState(
         languageStore: LanguageStore.shared,
+        shortcutDisplayStore: ShortcutDisplayStore.shared,
         automaticallyLoadsStarterSet: true)
     @ObservedObject private var languageStore = LanguageStore.shared
     @State private var confirmsStarterSet = false

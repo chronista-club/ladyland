@@ -350,6 +350,7 @@ final class AppState: ObservableObject {
 
     init(
         languageStore: LanguageStore? = nil,
+        shortcutDisplayStore: ShortcutDisplayStore? = nil,
         automaticallyLoadsStarterSet: Bool = false,
         supportDirectory: URL = StoryStore.defaultURL.deletingLastPathComponent()
     ) {
@@ -361,7 +362,8 @@ final class AppState: ObservableObject {
             url: supportDirectory.appendingPathComponent(StoryStore.defaultURL.lastPathComponent)))
         windowPlacement = WindowPlacementController(
             storeURL: supportDirectory.appendingPathComponent(WindowStore.url.lastPathComponent),
-            languageStore: languageStore)
+            languageStore: languageStore,
+            shortcutDisplayStore: shortcutDisplayStore)
         applyTempoToInstruments()
         storyController.loop = storyController.document == StarterSet.story
         configureStory()

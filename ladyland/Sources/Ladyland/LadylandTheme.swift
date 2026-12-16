@@ -113,6 +113,7 @@ final class ThemeStore: ObservableObject {
 struct ThemedRoot<Content: View>: View {
     @ObservedObject private var store = ThemeStore.shared
     @ObservedObject private var languageStore = LanguageStore.shared
+    @ObservedObject private var shortcutDisplayStore = ShortcutDisplayStore.shared
     private let content: Content
 
     init(@ViewBuilder content: () -> Content) { self.content = content() }
@@ -121,6 +122,7 @@ struct ThemedRoot<Content: View>: View {
         themedContent
             .environment(\.appLanguage, languageStore.language)
             .environment(\.locale, languageStore.language.locale)
+            .environment(\.showKeyboardShortcuts, shortcutDisplayStore.showKeyboardShortcuts)
     }
 
     @ViewBuilder
