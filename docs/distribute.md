@@ -64,10 +64,7 @@ App Store Connect の処理が完了したら TestFlight でビルドを選び�
 
 ### Sandbox と AU の実機確認
 
-`fieldd` は通常版も含めて `Contents/Helpers/fieldd` に配置する。MAS では
-`app-sandbox` + `inherit` だけで子プロセスを署名し、親の権限を継承する。
-ログは通常 `/tmp/fieldd.log`、Sandbox 内または従来パスが書込不可なら
-`FileManager.default.temporaryDirectory/fieldd.log` へ出す。
+Field 常駐サーバは外部の `club-field` プロセスに分離されており、`Ladyland.app` 内にヘルパーバイナリは同梱しない。
 
 初回は `temporary-exception.audio-unit-host` を付けて外部 AU をホストする。
 例外なしで検証するビルドは以下。署名から例外を取り除き、Info.plist に外部 AU の
@@ -82,7 +79,7 @@ LADYLAND_AU_OUT_OF_PROCESS=1 scripts/build-app.sh --mas
 MAS には `disable-library-validation` を入れない。
 
 自動検査は Sparkle 非同梱・非リンク、SU キー無し、Resources 内の Mach-O 不在、署名と Sandbox 権限を確認する。
-TestFlight インストール後の外部 AU・内蔵音源の発音、USB/serial/MIDI、QUIC、fieldd の起動とログ、
+TestFlight インストール後の外部 AU・内蔵音源の発音、USB/serial/MIDI、QUIC（`lnx` / `club-field` / `floor-burst`）、
 ファイル選択による `.kdl` / `.wav` の読み書き・再起動後の再アクセスは別途実機確認が必要。
 審査の受理・AU 例外の承認は、このローカル検査では確認できない。
 

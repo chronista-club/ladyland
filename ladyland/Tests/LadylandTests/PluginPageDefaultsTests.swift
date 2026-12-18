@@ -88,19 +88,3 @@ struct PluginPageDefaultsTests {
         #expect(PluginPageDefaults.load(from: missing) == PluginPageDefaults())
     }
 }
-
-/// fieldd の版握手 — --version 出力（「名前 版」）から素の版を取り出す。
-/// プレフィクス差で同版を「別版」と誤判定し、30 秒ごとの Shutdown → spawn
-/// ループになった実例（2026-08-15）の回帰
-@Suite("fieldd の版パース")
-struct FieldVersionParseTests {
-    @Test func 名前つき出力から版だけ取り出す() {
-        #expect(FieldLink.parseVersionOutput("fieldd 0.1.0+1786765142\n") == "0.1.0+1786765142")
-    }
-    @Test func 素の版はそのまま() {
-        #expect(FieldLink.parseVersionOutput("0.1.0+1786765142") == "0.1.0+1786765142")
-    }
-    @Test func 空は失敗() {
-        #expect(FieldLink.parseVersionOutput("  \n") == nil)
-    }
-}

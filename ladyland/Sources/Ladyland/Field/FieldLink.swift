@@ -1,228 +1,185 @@
-//! Field への接続 — **クライアント①「楽器の供給者」**（design/07 §1）。
-//!
-//! fieldd（Rust、[::1]:7879）へ UnisonClient で繋ぎ、role=instruments で
-//! Join して 64 スロットの姿（名前・色・選択・peak）を 10Hz で流す。
-//!
-//! **機材と同じ扱い**: fieldd が居なければ黙って 5 秒ごとに再接続を試みる
-//! （初回失敗だけログ）。ladyland の音は field と無関係に鳴り続ける —
-//! field は増設された景色であって、依存ではない。
-//! `LADYLAND_FIELD=0` で丸ごと切れる（会場の退避路流儀）。
+// Action: mem_1Ci8fp2w8X3KR1aG2bWehK (Epic: mem_1Ci8fi2Qxccmv5pxCt61hn)
+// club-field への純粋な Slave 参加（design/07）。
+//
+// 常駐 club-field は外部プロセスに分離し、Ladyland は `ConnectedSlave` で同じ Field
+// （既定 `[::1]:7879` / `#studio`、または `@<owner>#<name>`）に入る。
+// 変化した slot だけを `Set` で送り、同じ Field に入った DarkNight 等からの slot 更新を `remoteSlots` に自動合流する。
+// club-field が未起動でも Ladyland の音には一切影響せず、5 秒間隔で静かに再試行する。
 
 import Foundation
 import UnisonClient
 
 @MainActor
 final class FieldLink: ObservableObject {
-    @Published private(set) var connected = false
+    struct Supply: Sendable {
+        var tracks: [FieldEntity]
+        var pulse: FloorBurstPulse
+        var energy: FloorBurstEnergy?
+    }
 
-    /// 現在の姿を供給するクロージャ（AppState が rack から写して渡す）
-    private var supply: (() -> [FieldEntity])?
+    @Published private(set) var connected = false
+    @Published private(set) var fieldInfo: ClubFieldInfo?
+    /// 手元の Slave に合流した全 slot の最新状態（DarkNight の `camera` / `ceiling` / `floor` 等もここに入る）。
+    @Published private(set) var remoteSlots: [String: SlotState] = [:]
+
+    let config: ClubFieldConfig
+
+    private var supply: (() -> Supply)?
     private var runner: Task<Void, Never>?
-    /// 「fieldd が居ない」ログは接続試行の連打で洪水になるので初回だけ
+    private var activeSlave: Slave?
+    private var planner = ClubFieldOutboundPlanner()
     private var loggedUnreachable = false
 
-    static var enabled: Bool {
-        ProcessInfo.processInfo.environment["LADYLAND_FIELD"] != "0"
+    init(config: ClubFieldConfig = ClubFieldConfig.resolve()) {
+        self.config = config
     }
 
-    /// fieldd の spawn / 自動入れ替え（mako 要望 2026-08-15「launchd は開発中
-    /// めんどくさい」— 居なければ同梱バイナリを起こし、版違いは退かせて
-    /// 入れ替える。=0 で手動運用・別 PC 構成へ）
-    static var spawnEnabled: Bool {
-        ProcessInfo.processInfo.environment["LADYLAND_FIELD_SPAWN"] != "0"
-    }
-
-    /// fieldd の場所（fieldd 側 DEFAULT_ADDR と対。台帳の block 取得は宿題）
-    static let port: UInt16 = 7879
-
-    /// アプリ同梱の fieldd（build-app.sh が Helpers へ入れる。
-    /// swift run の開発起動には無い — その場合 spawn はしない = 手動 cargo run）
-    private static let bundledFieldd: URL? = {
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/fieldd")
-        if FileManager.default.isExecutableFile(atPath: helper.path) { return helper }
-        // 旧バンドルとの互換。
-        return Bundle.main.url(forResource: "fieldd", withExtension: nil)
-    }()
-
-    /// 同梱 fieldd の版（`fieldd --version` を 1 回だけ叩いて控える）
-    private static let bundledVersion: String? = {
-        guard let binary = bundledFieldd else { return nil }
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = ["--version"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return nil
-        }
-        let output = String(
-            decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return parseVersionOutput(output)
-    }()
-
-    /// `fieldd 0.1.0+1786765142` → `0.1.0+1786765142`。
-    /// ⚠️ --version は慣例の「名前 版」形式、Join の server_version は素の版 —
-    /// **プレフィクス差で完全一致が永遠に失敗し、同版なのに 30 秒ごとに
-    /// Shutdown → spawn を繰り返した**（実例 2026-08-15。fieldd が消えたり
-    /// 再起動したりの正体 + VP 接続不能の巻き添え）。版は最後のトークン
-    nonisolated static func parseVersionOutput(_ output: String) -> String? {
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return trimmed.split(separator: " ").last.map(String.init)
-    }
-
-    /// 直近の spawn 時刻（接続失敗のたびに起こすと多重 spawn の泡が立つ —
-    /// ポート衝突で自然死するとはいえログが汚れるのでデバウンス）
-    private var lastSpawn: Date?
-
-    func start(supply: @escaping () -> [FieldEntity]) {
-        guard Self.enabled else {
+    /// トラック・Pulse・Energy を供給して club-field 同期を開始する。
+    func startSupply(_ supply: @escaping () -> Supply) {
+        guard config.enabled else {
             NSLog("field: 切ってある（LADYLAND_FIELD=0）")
             return
         }
-        // start は再接続ではなく「供給元の差し替え」でも呼ばれる。
-        // 以前の runner を残すと二本が同じ fieldd を更新し、停止不能な
-        // Task と古いクロージャが残る。
         runner?.cancel()
         runner = nil
+        activeSlave = nil
         self.supply = supply
         runner = Task { [weak self] in
             while let self, !Task.isCancelled {
                 await self.session()
+                self.activeSlave = nil
                 self.connected = false
+                self.fieldInfo = nil
+                self.remoteSlots = [:]
+                if Task.isCancelled { break }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
     }
 
-    func stop() {
+    /// 接続を閉じて Field から退室し、QUIC close 完了まで待機する。
+    func stop() async {
+        let task = runner
         runner?.cancel()
         runner = nil
+        activeSlave = nil
+        await task?.value
         connected = false
+        fieldInfo = nil
+        remoteSlots = [:]
     }
 
-    /// 接続 1 回ぶん（Join → 10Hz 供給。切れたら戻って再接続へ）。
-    /// ⚠️ **request は全部タイムアウトで包む** — 応答が消えると await が
-    /// 永遠に固まり、エラーも再試行も起きない（実例 2026-08-15: Join の
-    /// 応答待ちで沈黙し、供給ゼロのまま気づけなかった）
+    /// 演者の離散 Cue（Drop / Break / Blackout / Downbeat）を接続中の Field へ即時送出する。
+    /// 未接続時の過去 Cue は溜め込まず破棄し、再接続後に古い Cue が誤発火するのを防ぐ。
+    func sendCue(_ kind: String, label: String? = nil) {
+        guard config.enabled, connected, let slave = activeSlave else { return }
+        let item = planner.planCue(kind: kind, label: label)
+        Task {
+            _ = try? await Self.timeout(seconds: 2) {
+                try await slave.setBytes(item.slot, item.json)
+            }
+        }
+    }
+
     private func session() async {
+        var connection: Connection?
+        var connectedSlave: ConnectedSlave?
+        var watchTask: Task<Void, Never>?
+
         do {
-            // ローカル開発 — fieldd は dev cert なので検証はスキップ
-            let connection = try await Self.timeout(seconds: 5) {
-                try await UnisonClient.connect(
-                    to: .localDaemon(port: Self.port), trust: .skipVerify)
+            let conn = try await Self.timeout(seconds: 5) { [address = config.address] in
+                try await UnisonClient.connect(to: address.unison, trust: .skipVerify)
             }
-            defer { Task { await connection.disconnect() } }
-            let channel = try await Self.timeout(seconds: 3) {
-                try await connection.openChannel(FieldPresenceChannel())
+            connection = conn
+
+            let (info, joinedSlave) = try await Self.timeout(seconds: 5) { [target = config.target] in
+                try await ClubFieldProtocol.join(connection: conn, target: target)
             }
-            let snapshot = try await Self.timeout(seconds: 3) {
-                try await channel.request(FieldJoin(role: "instruments"))
-            }
-            // 版の握手 — 同梱と不一致なら退かせて入れ替える（自動アプデ。
-            // 判定は完全一致のみ: 旧 fieldd は server_version 無し = nil で
-            // 自然に入れ替え対象になる）
-            if let bundled = Self.bundledVersion, snapshot.serverVersion != bundled,
-               Self.spawnEnabled {
-                NSLog(
-                    "field: fieldd が別版（%@ ≠ 同梱 %@）— 入れ替える",
-                    snapshot.serverVersion ?? "旧版", bundled)
-                _ = try? await Self.timeout(seconds: 2) {
-                    try await channel.request(FieldShutdown())
-                }
-                lastSpawn = nil  // すぐ spawn できるように
-                throw CancellationError()  // session を畳む → 失敗経路 → spawn
-            } else if let bundled = Self.bundledVersion,
-                      snapshot.serverVersion != bundled {
-                // 手動運用（SPAWN=0）の fieldd は所有者が別にいるため、
-                // Shutdown を送らず、そのまま接続を維持する。
-                NSLog(
-                    "field: fieldd は別版（%@ ≠ 同梱 %@）だが自動入れ替え無効 — 継続",
-                    snapshot.serverVersion ?? "旧版", bundled)
-            }
+            connectedSlave = joinedSlave
+
+            let slave = joinedSlave.slave
+            let initialSnapshot = await slave.snapshot()
+            planner.reset()
+            activeSlave = slave
+            fieldInfo = info
+            remoteSlots = initialSnapshot.slots
             connected = true
             loggedUnreachable = false
-            NSLog("field: 接続 — 楽器の供給を開始（10Hz、fieldd %@）",
-                snapshot.serverVersion ?? "?")
+            NSLog(
+                "field: club-field 接続（%@ @ %@:%d, life=%llu）",
+                config.target.canonical,
+                config.address.host,
+                Int(config.address.port),
+                info.life
+            )
+
+            // 裏で Slave の変動通知（他メンバーからの Set 含む）を remoteSlots へ反映し続ける
+            let watcher = Task { @MainActor [weak self] in
+                while !Task.isCancelled, let updates = await slave.changed() {
+                    guard let self else { break }
+                    for update in updates {
+                        self.remoteSlots[update.slot] = SlotState(rev: update.rev, payload: update.payload)
+                    }
+                }
+            }
+            watchTask = watcher
+
             while !Task.isCancelled {
-                let entities = supply?() ?? []
-                _ = try await Self.timeout(seconds: 2) {
-                    try await channel.request(FieldUpdateEntities(entities: entities))
+                if await slave.isClosed {
+                    throw SyncError.closed
+                }
+                if let current = supply?() {
+                    let outbound = planner.plan(
+                        tracks: current.tracks,
+                        pulse: current.pulse,
+                        energy: current.energy
+                    )
+                    for item in outbound {
+                        _ = try await Self.timeout(seconds: 3) {
+                            try await slave.setBytes(item.slot, item.json)
+                        }
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(100))
             }
+        } catch is CancellationError {
+            // stop() による正常終了
         } catch {
             if connected {
                 NSLog("field: 切断 — 再接続へ（%@）", String(describing: error))
             } else if !loggedUnreachable {
-                NSLog("field: fieldd に届かない — 5 秒ごとに静かに再試行（%@）",
-                    String(describing: error))
+                NSLog(
+                    "field: club-field（%@ @ %@:%d）に届かない — 5 秒ごとに静かに再試行（%@）",
+                    config.target.canonical,
+                    config.address.host,
+                    Int(config.address.port),
+                    String(describing: error)
+                )
                 loggedUnreachable = true
             }
-            spawnFielddIfNeeded()
+        }
+
+        // ⚠️ 非構造化 Task の defer にしない: stop() が返る前に必ず順序通り退室・切断を完了させる
+        watchTask?.cancel()
+        if let connectedSlave {
+            await connectedSlave.leave()
+        }
+        if let connection {
+            await connection.disconnect()
         }
     }
 
-    /// fieldd を同梱バイナリから起こす（detached — Ladyland を落としても
-    /// fieldd は残る = 「ladyland が落ちても field は生きる」design/07 §1）。
-    /// 接続失敗時にだけ呼ばれ、30 秒デバウンス。ポートが既に取られていれば
-    /// 新プロセスは bind 失敗で自然死するので多重常駐にはならない
-    private func spawnFielddIfNeeded() {
-        guard Self.spawnEnabled, let binary = Self.bundledFieldd else { return }
-        if let last = lastSpawn, Date().timeIntervalSince(last) < 30 { return }
-        lastSpawn = Date()
-        let process = Process()
-        process.executableURL = binary
-        // 通常は手動運用と揃え、Sandbox ではコンテナの一時領域へ。
-        if let log = try? FileHandle(
-            forWritingTo: Self.preparedLogURL()) {
-            log.seekToEndOfFile()
-            process.standardOutput = log
-            process.standardError = log
-        }
-        do {
-            try process.run()
-            NSLog("field: fieldd を起動（同梱 %@）", Self.bundledVersion ?? "?")
-        } catch {
-            NSLog("field: fieldd の起動に失敗 — %@", String(describing: error))
-        }
-    }
-
-    private static func preparedLogURL() -> URL {
-        let fm = FileManager.default
-        let legacyPath = "/tmp/fieldd.log"
-        let url = logURL(environment: ProcessInfo.processInfo.environment,
-                         temporaryDirectory: fm.temporaryDirectory,
-                         legacyWritable: fm.isWritableFile(atPath: fm.fileExists(atPath: legacyPath) ? legacyPath : "/tmp"))
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil)
-        }
-        return url
-    }
-
-    nonisolated static func logURL(
-        environment: [String: String], temporaryDirectory: URL, legacyWritable: Bool
-    ) -> URL {
-        if environment["APP_SANDBOX_CONTAINER_ID"] != nil || !legacyWritable {
-            return temporaryDirectory.appendingPathComponent("fieldd.log")
-        }
-        return URL(fileURLWithPath: "/tmp/fieldd.log")
-    }
-
-    /// 期限つき await（超えたら CancellationError — session が仕切り直す）
     private static func timeout<T: Sendable>(
-        seconds: Double, _ operation: @escaping @Sendable () async throws -> T
+        seconds: Double,
+        _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await operation() }
             group.addTask {
                 try await Task.sleep(for: .seconds(seconds))
-                throw CancellationError()
+                throw UnisonError.timeout
             }
-            guard let first = try await group.next() else { throw CancellationError() }
+            guard let first = try await group.next() else { throw UnisonError.timeout }
             group.cancelAll()
             return first
         }

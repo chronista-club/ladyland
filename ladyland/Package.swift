@@ -19,8 +19,8 @@ let package = Package(
         // GitHub URL 参照はルートに Package.swift が無いため未対応 — 艦隊の
         // 「path 依存で共有」パターン（cortex ↔ lnx-gear と同型）
         .package(path: "../../creo-ui/packages/swift"),
-        // Field と LnxClient は同じ Unison package identity / version を使う。
-        .package(url: "https://github.com/chronista-club/club-unison.git", from: "2.5.0"),
+        // Field (UnisonSync) と LnxClient が共有する club-unison（v2.6.0 タグ発行までは PR #153 マージ commit を指定）。
+        .package(url: "https://github.com/chronista-club/club-unison.git", revision: "a0f4e929317c38b82ba52f96b9acffb909c05945"),
         // 永続化の SSOT（mako 裁定 2026-08-02「GRDB 導入しよう。ここが SSOT」）。
         // SQLite ツールキット — 接続を直接触らせない設計（DatabaseQueue が
         // 書き込みを直列化）なので、競合を「解決」せず存在させない構造に載る

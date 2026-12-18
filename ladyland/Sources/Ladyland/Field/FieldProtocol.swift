@@ -1,64 +1,92 @@
-//! Field プロトコルの Swift channel meta（field/schemas/field.kdl の写し。
-//! KDL→Swift codegen は club-unison の将来項目なので当面手書き —
-//! swift-client-api.md §5 の作法どおり）。
-//!
-//! ⚠️ **wire の形は schemas/field.kdl が正**。ここがズレると fieldd と
-//! 話が通じない。vision/（visionOS）も同じ型を使う — v0 はコピーで開始し、
-//! 育ったら FieldKit として共有パッケージへ抜く。
+// Action: mem_1Ci8fp2w8X3KR1aG2bWehK (Epic: mem_1Ci8fi2Qxccmv5pxCt61hn)
+// club-field (namespace: club.chronista.field) の Swift クライアント入場契約とエンティティ型。
+// wire 正本: club-field/schemas/field.kdl および club-unison/proto/sync.proto
 
 import Foundation
 import UnisonClient
 
-/// field のエンティティ（v0 = ladyland のスロットの写し）
+/// ladyland.tracks slot に載せる各トラックの姿（1-64）。
 struct FieldEntity: Codable, Sendable, Equatable {
     /// トラック番号（1-64）
     var id: Int
     var name: String
-    /// トラックカラー "#RRGGBB"（nil = 未設定。ROTO の palette index は
-    /// ladyland 内部の語 — wire は見た目に必要な形で運ぶ）
+    /// トラックカラー "#RRGGBB"（nil = 未設定）
     var color: String?
     var selected: Bool
     /// 出音 peak 0.0-1.0
     var level: Float
 }
 
-/// presence チャネル（Join / UpdateEntities / FieldTick）
-struct FieldPresenceChannel: StreamChannelMeta {
-    static let name = "presence"
-    typealias Event = FieldTick
+/// 入場した club-field の名札と代（club-field `FieldInfo` 対応）。
+struct ClubFieldInfo: Codable, Sendable, Equatable {
+    var owner: String
+    var name: String
+    /// "local" | "cloud"
+    var place: String
+    /// 何代めか（起動時刻ミリ秒）
+    var life: UInt64
 }
 
-/// field → 購読者: 場の鼓動
-struct FieldTick: Decodable, Sendable {
-    var entities: [FieldEntity]
-}
+/// `club.chronista.field` プロトコル（presence + feed）の入場ヘルパー。
+enum ClubFieldProtocol {
+    static let presenceChannel = "presence"
+    static let feedChannel = "feed"
 
-/// 降り立つ / 楽器を供給する（role で同格クライアントを見分ける）
-struct FieldJoin: UnisonRequest {
-    static let method = "Join"
-    var role: String
-    struct Response: Decodable, Sendable {
-        var entities: [FieldEntity]
-        /// fieldd の版（pkg+ビルド時刻。同梱版との**完全一致**で同一性判定 —
-        /// 旧 fieldd は nil = 不一致扱いで入れ替え対象）
-        var serverVersion: String?
+    private struct JoinPayload: Encodable {
+        let owner: String
+        let name: String
+    }
 
-        enum CodingKeys: String, CodingKey {
-            case entities
-            case serverVersion = "server_version"
+    private struct RefusalProbe: Decodable {
+        let error: String?
+    }
+
+    static func encodeJoinRequest(target: ClubFieldTarget) throws -> Data {
+        try JSONEncoder().encode(JoinPayload(owner: target.owner, name: target.name))
+    }
+
+    static func decodeJoinReply(_ data: Data) throws -> (info: ClubFieldInfo, snapshot: Snapshot) {
+        if let refusal = try? JSONDecoder().decode(RefusalProbe.self, from: data),
+           let reason = refusal.error, !reason.isEmpty
+        {
+            throw SyncError.refused(reason)
+        }
+        let info: ClubFieldInfo
+        do {
+            info = try JSONDecoder().decode(ClubFieldInfo.self, from: data)
+        } catch {
+            throw UnisonError.codec("ClubFieldInfo decode 失敗: \(error)")
+        }
+        let snapshot = try Snapshot(jsonData: data)
+        return (info, snapshot)
+    }
+
+    /// club-field に Join し、手元の自動同期 `ConnectedSlave` を組み立てる（Rust `FieldSlave::join` と同手順）。
+    /// ⚠️ `Join` 応答より先にサーバから `feed` stream が開かれるため、必ず `FeedAcceptor.register` を先行させる。
+    static func join(
+        connection: Connection,
+        target: ClubFieldTarget,
+        feedPatience: Duration = UnisonSync.feedPatience
+    ) async throws -> (info: ClubFieldInfo, slave: ConnectedSlave) {
+        let acceptor = await FeedAcceptor.register(on: connection, channel: feedChannel)
+        let presence = try await connection.openRawChannel(presenceChannel)
+        do {
+            let requestData = try encodeJoinRequest(target: target)
+            let replyData = try await presence.requestRaw(
+                method: UnisonSync.joinMethod,
+                payload: requestData
+            )
+            let (info, snapshot) = try decodeJoinReply(replyData)
+            let feed = try await acceptor.wait(timeout: feedPatience)
+            let connected = ConnectedSlave.attach(
+                snapshot: snapshot,
+                controlChannel: presence,
+                feedStream: feed
+            )
+            return (info, connected)
+        } catch {
+            await presence.close()
+            throw error
         }
     }
-}
-
-/// 入れ替えのための退場（自動アプデ — 版違いの fieldd に退いてもらう）
-struct FieldShutdown: UnisonRequest {
-    static let method = "Shutdown"
-    struct Response: Decodable, Sendable {}
-}
-
-/// ladyland → field: スロットの姿
-struct FieldUpdateEntities: UnisonRequest {
-    static let method = "UpdateEntities"
-    var entities: [FieldEntity]
-    struct Response: Decodable, Sendable {}
 }

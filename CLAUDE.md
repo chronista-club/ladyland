@@ -199,11 +199,9 @@ LADYLAND_RENDER_STATS=0 swift run -c release Ladyland
 # 逆に、render の実測値を毎回見たい（リハで数字を残す）
 LADYLAND_RENDER_STATS_ALL=1 swift run -c release Ladyland
 
-# Field（Vision Pro）が怪しい → field 接続ごと切る（音は field と無関係に鳴る）
+# Field（club-field）連携を切りたい → field 接続ごと切る（音は field と無関係に鳴る）
+# 接続先・入場先の変更は LADYLAND_FIELD_ADDR=[::1]:7879 LADYLAND_FIELD_TARGET=#studio（または @owner#name）
 LADYLAND_FIELD=0 swift run -c release Ladyland
-
-# fieldd の自動起動・自動入れ替えを止める（手動運用 / 別 PC 構成のとき）
-LADYLAND_FIELD_SPAWN=0 swift run -c release Ladyland
 ```
 
 ⚠️ **ライブ当日は CI runner も止める**（render に割り込ませない）:

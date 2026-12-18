@@ -5,18 +5,6 @@ import Testing
 @testable import Ladyland
 
 struct AppStoreTests {
-    @Test("fieldd のログは Sandbox または /tmp 書込不可時だけコンテナへ", arguments: [false, true])
-    func fieldLog(sandboxed: Bool) {
-        let temporary = URL(fileURLWithPath: "/container/tmp")
-        let environment = sandboxed ? ["APP_SANDBOX_CONTAINER_ID": "tech.anycreative.ladyland"] : [:]
-        for writable in [false, true] {
-            let expected = sandboxed || !writable ? temporary.appendingPathComponent("fieldd.log")
-                : URL(fileURLWithPath: "/tmp/fieldd.log")
-            #expect(FieldLink.logURL(environment: environment, temporaryDirectory: temporary,
-                                     legacyWritable: writable) == expected)
-        }
-    }
-
     @Test("外部 AU だけを opt-in で別プロセスへ")
     func externalAudioUnit() {
         let external = AudioComponentDescription(componentType: kAudioUnitType_MusicDevice,

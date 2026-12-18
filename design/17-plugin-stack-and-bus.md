@@ -54,7 +54,7 @@ flowchart LR
   - Solo 解決（純粋計算 `SoloResolution`）は、Solo 中のストリップから Output または有効 Send（`> 0`）で到達する下流 Bus を開いたまま保ち、Solo 中の Track が Bus 経由でも無音にならないことを保証する。
 - **Master スタックと WAV バウンス (`MasterAudioRecorder`)**:
   - `mainMixerNode` 後段を固定 `masterLimiter` 1 台から汎用 Audio FX スタックへ一般化し、未設定の初期状態では Apple `PeakLimiter` 1 台を積む。
-  - Master スタック終端の常設 `masterStrip.outputMixer` (bus 0) には単一の出力 Tap を張り、① `OSAllocatedUnfairLock` 越しに動的差し替え可能な `FloorBurstLink.Tap` 送出（`fieldd` 再接続時も稼働中 tap を剥がさず無瞬断維持）、② `MasterAudioRecorder`（`Synchronization.Atomic` ロックフリー SPSC リングバッファ + `DispatchSourceUserDataAdd` ゼロ確保起床 + 専用 `writerQueue` による 24-bit PCM / 32-bit Float WAV 書き出し・サンプルレート変化時の破損防止停止）、③ `MasterStrip` のレベル / `peakHold` / `clipped` 計測の 3 消費者を多重化する（二重 `installTap` 例外を構造的に防ぐ）。手動オフライン描画 (`renderOffline`) 時は `masterStrip` 計測と `MasterAudioRecorder` へ確定的にバッファを供給する。
+  - Master スタック終端の常設 `masterStrip.outputMixer` (bus 0) には単一の出力 Tap を張り、① `OSAllocatedUnfairLock` 越しに動的差し替え可能な `FloorBurstLink.Tap` 送出（`floor-burst` 再接続時も稼働中 tap を剥がさず無瞬断維持）、② `MasterAudioRecorder`（`Synchronization.Atomic` ロックフリー SPSC リングバッファ + `DispatchSourceUserDataAdd` ゼロ確保起床 + 専用 `writerQueue` による 24-bit PCM / 32-bit Float WAV 書き出し・サンプルレート変化時の破損防止停止）、③ `MasterStrip` のレベル / `peakHold` / `clipped` 計測の 3 消費者を多重化する（二重 `installTap` 例外を構造的に防ぐ）。手動オフライン描画 (`renderOffline`) 時は `masterStrip` 計測と `MasterAudioRecorder` へ確定的にバッファを供給する。
   - Track / Drum / Bus 1〜8 / Master 全ストリップが共通の純粋計算 `AudioMeterMath` に基づく `peakHold` と `clipped`（`>= 0.999` ラッチ）および一括リセット `resetAllPeakHolds()` を持つ。
 
 ### 3. 画面管理と操作面（Step 1 → Step 2）
