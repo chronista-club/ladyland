@@ -61,8 +61,8 @@ class AppBundleTests(unittest.TestCase):
         commands = subprocess.check_output(["otool", "-l", binary], text=True)
         self.assertIn("path @executable_path/../Frameworks", commands)
 
-    def test_helper_is_nested_code(self):
-        self.assertTrue(os.access(self.contents / "Helpers" / "fieldd", os.X_OK))
+    def test_no_bundled_fieldd_helper(self):
+        self.assertFalse((self.contents / "Helpers" / "fieldd").exists())
         self.assertFalse((self.contents / "Resources" / "fieldd").exists())
 
     def test_store_has_no_sparkle_framework_metadata_or_link(self):
@@ -94,12 +94,10 @@ class AppBundleTests(unittest.TestCase):
             return plistlib.loads(subprocess.check_output(
                 ["codesign", "-d", "--entitlements", ":-", str(path)], stderr=subprocess.DEVNULL))
         app = entitlements(APP)
-        helper = entitlements(self.contents / "Helpers" / "fieldd")
         for key in ("app-sandbox", "network.client", "network.server", "device.audio-input",
                     "device.usb", "device.serial", "files.user-selected.read-write"):
             self.assertIs(app.get("com.apple.security." + key), True, key)
         self.assertNotIn("com.apple.security.cs.disable-library-validation", app)
-        self.assertEqual(helper, {"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True})
         if self.info.get("LadylandAUOutOfProcess"):
             self.assertNotIn("com.apple.security.temporary-exception.audio-unit-host", app)
         else:

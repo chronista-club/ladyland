@@ -141,8 +141,7 @@ extension CreoThemeFamily {
         switch self {
         case .mint: return "Mint（既定）"
         case .contrast: return "Contrast（高コントラスト）"
-        case .oldschool: return "Oldschool"
-        case .sora: return "Sora"
+        default: return rawValue.capitalized
         }
     }
 
@@ -150,7 +149,7 @@ extension CreoThemeFamily {
         switch self {
         case .mint: language.text("Mint (Default)", label, "Mint (Standard)")
         case .contrast: language.text("Contrast (High Contrast)", label, "Contrast (hoher Kontrast)")
-        case .oldschool, .sora: label
+        default: label
         }
     }
 

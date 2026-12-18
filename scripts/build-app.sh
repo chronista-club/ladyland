@@ -171,21 +171,14 @@ if [ "$PUBLISH" = "1" ]; then
     }
 fi
 
-echo "==> fieldd を release ビルド（Field 常駐サーバ — アプリに同梱して
-#    Ladyland が spawn / 版違いは自動入れ替え。design/07）"
-cargo build --release --manifest-path "$REPO_ROOT/field/Cargo.toml"
-FIELDD="$REPO_ROOT/field/target/release/fieldd"
-test -x "$FIELDD" || { echo "fieldd が見つかりません: $FIELDD" >&2; exit 1; }
-
 echo "==> バンドルを組む"
 rm -rf "$APP"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks" "$CONTENTS/Helpers"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks"
 cp "$BINARY" "$CONTENTS/MacOS/Ladyland"
 if [ "$MAS" = "0" ]; then
     ditto "$BIN_DIR/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/Ladyland"
 fi
-cp "$FIELDD" "$CONTENTS/Helpers/fieldd"
 
 echo "==> AppIcon を生成"
 ICONSET="$(mktemp -d)/Ladyland.iconset"
@@ -264,8 +257,6 @@ if [ "$MAS" = "1" ]; then
         cp "$MAS_PROFILE" "$CONTENTS/embedded.provisionprofile"
     fi
     echo "==> MAS 署名: $IDENTITY"
-    codesign --force --sign "$IDENTITY" \
-        --entitlements "$REPO_ROOT/scripts/fieldd-mas.entitlements" "$CONTENTS/Helpers/fieldd"
     codesign --force --sign "$IDENTITY" --entitlements "$MAS_TEMP/app.entitlements" "$APP"
     codesign --verify --deep --strict --verbose=1 "$APP"
     python3 "$REPO_ROOT/scripts/test-app-bundle.py" --mas
@@ -304,9 +295,6 @@ if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPK/Autoupdate"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPK/Updater.app"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$CONTENTS/Frameworks/Sparkle.framework"
-    # 同梱 fieldd（ネスト実行ファイル）も個別に署名 — 公証はこれが無いと弾く
-    codesign --force --options runtime \
-        --sign "$IDENTITY" "$CONTENTS/Helpers/fieldd"
     codesign --force --options runtime \
         --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
         --sign "$IDENTITY" "$CONTENTS/MacOS/Ladyland"

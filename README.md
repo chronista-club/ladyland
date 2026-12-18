@@ -5,14 +5,13 @@
 
 - **AU ホスト** — KORG Gadget などの AudioUnit 音源をラックに載せて演奏する
 - **機材統合** — ROTO-CONTROL / KORG Keystage / AKAI LPD8 mk2 をひとつの操作面にまとめる
-- **Field** — Vision Pro 上に楽器たちを浮かべる 3D フィールド（`field/`、Rust の常駐サーバ `fieldd` + visionOS アプリ）
+- **Field** — 常駐 Field 基盤 `club-field`（`#<name>` / `@<owner>#<name>`）へ Slave として参加し、DarkNight / Vision Pro と状態を同期する
 
 ## 構成
 
 | ディレクトリ | 中身 |
 |---|---|
 | `ladyland/` | Swift アプリ本体（`Ladyland`）と機材ベンチ（`RigBench`）、SysEx 純粋層（`Lpd8Kit` / `RotoKit` / `KeystageKit`） |
-| `field/` | `fieldd`（Rust）と visionOS アプリ |
 | `design/` `spec/` | 設計書・仕様書 |
 | `docs/` | 機材ごとの実測ノート、CI、配布手順 |
 | `src/` `crates/` | cortex — 旧世代の Rust オーディオ・ビジュアルエンジン（保守のみ） |
@@ -22,7 +21,6 @@
 
 - macOS 15 以降、Apple Silicon
 - Xcode 26（Swift 6 ツールチェーン）
-- Rust（`fieldd` のビルド）
 - 音源として KORG Gadget などの AU プラグイン（無くても起動はする）
 
 ## ビルド

@@ -1,6 +1,6 @@
 # 08. Field — `club-field` への参加と双方向状態同期
 
-> **Status**: Draft（Phase 1 ローカル開通・`club-field` 一本化）
+> **Status**: Active（Phase 1 ローカル開通・`club-field` 一本化）
 > **Related**: `mem_1Ci8fi2Qxccmv5pxCt61hn`（Epic / 裁定）、`mem_1Ci8fp2w8X3KR1aG2bWehK`（Step 3 アクション）、`mem_1CdXiVM8pgKHpQRD9JbDGG`（原風景）、[design/07-field-architecture.md](../design/07-field-architecture.md)
 > **対象**: `ladyland/Sources/Ladyland/Field/`, `ladyland/Sources/Ladyland/AppState.swift`
 

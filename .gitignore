@@ -45,7 +45,6 @@ npm-debug.log*
 *.bin
 *.dmg
 .claude/worktrees/
-field/vision/LadylandField.xcodeproj/
 
 # Blender automatic backups and Python caches
 *.blend[0-9]*

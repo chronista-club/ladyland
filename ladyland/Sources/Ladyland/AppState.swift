@@ -62,7 +62,7 @@ final class AppState: ObservableObject {
     let roto = RotoService()
     /// Keystage の ARP / CHORD 設定を送り込む常駐（push 型。docs/keystage/README.md）
     let keystage = KeystageService()
-    /// Field への供給（design/07 クライアント① — fieldd が居なくても音は無関係）
+    /// club-field への Slave 同期（design/07 — club-field が未起動でも音は無関係）
     let fieldLink = FieldLink()
     let floorBurst = FloorBurstLink()
     let lpd8Editor = Lpd8EditorModel()
@@ -770,14 +770,16 @@ final class AppState: ObservableObject {
     }
 
     private func startFieldProjection() {
-        // Field への供給を開始（fieldd が居なければ静かに再試行 —
-        // 楽器のアイデンティティ + 出音 peak を 10Hz で写す。design/07 §4-2）
-        fieldLink.start { [weak self] in
-            guard let self else { return [] }
-            // 全 64 体（~6KB — Rust server が 2KB 超を zstd 圧縮する。Swift
-            // クライアントの展開未実装で一度死んだ実例 2026-08-15 —
-            // club-unison の fix(swift): zstd 展開 で根治済み）
-            return self.rack.slots.map { slot in
+        // club-field への Slave 参加を開始（未起動なら静かに再試行 — design/07）
+        fieldLink.startSupply { [weak self] in
+            guard let self else {
+                return .init(
+                    tracks: [],
+                    pulse: .init(bpm: nil, playing: false, storyBeat: nil),
+                    energy: nil
+                )
+            }
+            let tracks = self.rack.slots.map { slot in
                 FieldEntity(
                     id: slot.index + 1,
                     name: slot.trackName ?? "T\(slot.index + 1)",
@@ -787,6 +789,36 @@ final class AppState: ObservableObject {
                     selected: slot.index == self.rack.selected,
                     level: slot.level)
             }
+            let storyPlaying = self.storyController.isPlaying
+            let pulse = FloorBurstPulse(
+                bpm: self.rack.hostTempo.bpm ?? (storyPlaying ? (self.clockBPM ?? FloorBurstTimeline.defaultBPM) : nil),
+                playing: storyPlaying || (self.rack.hostTempo.running && self.rack.hostTempo.positionSeconds != nil),
+                storyBeat: storyPlaying ? self.storyController.currentBeat : nil
+            )
+            let activeTracks: [FloorBurstEnergy.Track] = (self.rack.slots + [self.rack.drumSlot]).compactMap { slot in
+                guard slot.audioUnit != nil, slot.effectiveGain > 0 else { return nil }
+                let clamped = Double(max(0, min(1, slot.level)))
+                let quantized = (clamped * 200).rounded() / 200
+                return .init(
+                    track: slot.index + 1,
+                    name: slot.trackName ?? "T\(slot.index + 1)",
+                    level: quantized,
+                    color: slot.rotoColor.map { index in
+                        String(format: "#%06X", Roto.Color.palette[Int(index) % Roto.Color.palette.count])
+                    }
+                )
+            }
+            let peak = activeTracks.map(\.level).max() ?? 0
+            let meanSq = activeTracks.isEmpty
+                ? 0
+                : activeTracks.reduce(0.0) { $0 + ($1.level * $1.level) } / Double(activeTracks.count)
+            let energy = FloorBurstEnergy(
+                rms: (sqrt(meanSq) * 200).rounded() / 200,
+                peak: peak,
+                selectedTrack: self.rack.selected + 1,
+                activeTracks: activeTracks
+            )
+            return .init(tracks: tracks, pulse: pulse, energy: energy)
         }
     }
 
@@ -818,6 +850,7 @@ final class AppState: ObservableObject {
 
     func sendFloorBurstCue(_ kind: String, label: String? = nil) {
         floorBurst.sendCue(kind, label: label)
+        fieldLink.sendCue(kind, label: label)
     }
 
     private func observeOutputDevices() {
@@ -1733,6 +1766,7 @@ final class AppState: ObservableObject {
             rack.hostTempo.declareDownbeat()
             storyController.start()
             floorBurst.declareDownbeat()
+            fieldLink.sendCue("downbeat", label: "Downbeat")
             NSLog("transport: PLAY — 小節の頭を宣言")
         case .stop:
             rack.hostTempo.resetBeat()

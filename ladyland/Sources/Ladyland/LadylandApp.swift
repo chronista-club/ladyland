@@ -149,6 +149,7 @@ struct LadylandApp: App {
                     .onAppear {
                         appDelegate.prepareForTermination = {
                             appState.storyController.stop()
+                            await appState.fieldLink.stop()
                             await appState.floorBurst.stop()
                             await appState.midiUse.stop()
                         }

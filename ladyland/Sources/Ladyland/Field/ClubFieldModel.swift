@@ -90,8 +90,31 @@ struct ClubFieldConfig: Equatable, Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ClubFieldConfig {
         let enabled = environment["LADYLAND_FIELD"] != "0"
-        let address = environment["LADYLAND_FIELD_ADDR"].flatMap(ClubFieldAddress.init) ?? .defaultValue
-        let target = environment["LADYLAND_FIELD_TARGET"].flatMap(ClubFieldTarget.init) ?? .defaultStudio
+
+        let address: ClubFieldAddress
+        if let rawAddr = environment["LADYLAND_FIELD_ADDR"], !rawAddr.isEmpty {
+            if let parsed = ClubFieldAddress(rawAddr) {
+                address = parsed
+            } else {
+                NSLog("field: LADYLAND_FIELD_ADDR が不正（%@）— 既定 [::1]:7879 を使用", rawAddr)
+                address = .defaultValue
+            }
+        } else {
+            address = .defaultValue
+        }
+
+        let target: ClubFieldTarget
+        if let rawTarget = environment["LADYLAND_FIELD_TARGET"], !rawTarget.isEmpty {
+            if let parsed = ClubFieldTarget(rawTarget) {
+                target = parsed
+            } else {
+                NSLog("field: LADYLAND_FIELD_TARGET が不正（%@）— 既定 #studio を使用", rawTarget)
+                target = .defaultStudio
+            }
+        } else {
+            target = .defaultStudio
+        }
+
         return ClubFieldConfig(enabled: enabled, address: address, target: target)
     }
 }

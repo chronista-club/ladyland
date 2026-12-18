@@ -24,7 +24,7 @@ Ladyland メニューから新しい公開版を確認し、利用者が選ん�
   ダウンロード・適用・終了時インストールを許可しない。
 - Sparkle による再起動も通常のアプリ終了を通る。既存の `applicationShouldTerminate` による
   MIDI セッションの終了待ちと、`willTerminateNotification` での同期保存を維持する。
-  同梱 `fieldd` の扱いは既存の起動処理に従う。外部の `lnx-server`（旧 `midistaged`）を更新する機能は持たない。
+  外部の `lnx-server`（旧 `midistaged`）や `club-field` 常駐プロセスを更新・再起動する機能は持たない（終了時は `FieldLink.stop()` で退室のみ行う）。
 
 ## 配布
 
@@ -70,3 +70,4 @@ Ladyland メニューから新しい公開版を確認し、利用者が選ん�
   提出・実機の検証境界と証明書の準備は [配布手順](../docs/distribute.md) に記載。
 - 2026-12-06: App Bundle ID を `tech.anycreative.ladyland` に統一。内部の保存キーは維持する。
   Profile に App Group がある場合だけ署名へ引き継ぎ、未設定の Profile も受け付ける。
+- 2026-12-18: 同梱 `Contents/Helpers/fieldd` を廃止し、Field 常駐を外部 `club-field` へ分離（`mem_1Ci8fp2w8X3KR1aG2bWehK`）。
