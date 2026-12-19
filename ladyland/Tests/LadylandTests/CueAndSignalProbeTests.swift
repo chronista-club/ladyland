@@ -370,7 +370,7 @@ struct SignalProbeEngineTests {
         #expect(probe.attachedSourceCount == 0)
     }
 
-    @Test("高速に 200 回プローブ先を切り替えても二重 Tap 例外ゼロ・接続は常に高々 1 つ")
+    @Test("高速に 200 回プローブ先を切り替えても接続は常に高々 1 つ・グラフ変更中も落ちない（Probe は installTap を呼ばない）")
     func rapidSwitchingNeverDoubleAttaches() async throws {
         let (rack, fx1, fx2, busFX, masterFX) = try await makeChain()
         defer { rack.engine.stop() }
@@ -540,6 +540,76 @@ struct SignalProbeEngineTests {
             probe.isCueMonitoring = false
             #expect(fake.stopped)
         }
+    }
+
+    @Test("別デバイス指定の UID がいまの Main 出力と同じなら開かない（Main の Out 1–2 に Cue を重ねない）")
+    func separateDeviceEqualToMainIsRefused() async throws {
+        let (rack, _, _, _, _) = try await makeChain()
+        defer { rack.engine.stop() }
+        let probe = rack.signalProbe
+        var factoryCalls = 0
+        probe.deviceOutputFactory = { route, consumer in
+            factoryCalls += 1
+            return FakeCueDeviceOutput(route: route, consumer: consumer)
+        }
+        probe.currentDeviceUIDProvider = { "main-uid" }
+        probe.select(.trackInstrumentOutput(track: 0))
+        probe.setDestination(.separateDevice(uid: "main-uid"))
+        probe.isCueMonitoring = true
+        #expect(factoryCalls == 0)
+        #expect(probe.cueRouteStatus == .unavailable)
+        // Main を別デバイスへ切り替えたら開ける
+        probe.currentDeviceUIDProvider = { "other-uid" }
+        probe.revalidateRoute()
+        #expect(factoryCalls == 1)
+        #expect(probe.cueRouteStatus == .active)
+        // 逆に Main がその UID に来たら閉じる
+        probe.currentDeviceUIDProvider = { "main-uid" }
+        probe.revalidateRoute()
+        #expect(probe.cueRouteStatus == .unavailable)
+    }
+
+    @Test("WAV 録音の開始に失敗しても録音ガードが立ちっぱなしにならない")
+    func failedBounceStartReleasesRecordingGuard() async throws {
+        let (rack, _, _, _, _) = try await makeChain()
+        defer { rack.engine.stop() }
+        let probe = rack.signalProbe
+        probe.setDestination(.inPlaceMain)
+        probe.select(.trackInstrumentOutput(track: 0))
+        let blocker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-blocker-\(UUID().uuidString)")
+        try Data("x".utf8).write(to: blocker)  // ファイルをディレクトリ扱いさせて失敗させる
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        #expect(throws: (any Error).self) {
+            try rack.startMasterBounce(to: blocker.appendingPathComponent("x.wav"))
+        }
+        #expect(!rack.masterRecorder.isRecording)
+        probe.isCueMonitoring = true
+        #expect(probe.isCueMonitoring)
+    }
+
+    @Test("独立 Cue を OFF→即 ON しても古い出力は先に止まり、出力は常に 1 本")
+    func reopeningDeviceOutputStopsPending() async throws {
+        let (rack, _, _, _, _) = try await makeChain()
+        defer { rack.engine.stop() }
+        let probe = rack.signalProbe
+        var made: [FakeCueDeviceOutput] = []
+        probe.deviceOutputFactory = { route, consumer in
+            let fake = FakeCueDeviceOutput(route: route, consumer: consumer)
+            made.append(fake)
+            return fake
+        }
+        probe.currentDeviceUIDProvider = { "main-uid" }
+        probe.select(.trackInstrumentOutput(track: 0))
+        probe.setDestination(.separateDevice(uid: "cue-uid"))
+        probe.deferredStopForTesting = true  // 実時間と同じ遅延停止を強制
+        probe.isCueMonitoring = true
+        probe.isCueMonitoring = false
+        #expect(made.count == 1 && !made[0].stopped)  // フェード待ち
+        probe.isCueMonitoring = true
+        #expect(made.count == 2)
+        #expect(made[0].stopped)  // 再オープン前に古い方を止める
+        #expect(made.filter { !$0.stopped }.count == 1)
     }
 
     @Test("同一デバイスペア指定でデバイスの ch が足りない / 存在しない UID → Cue 無音で fail-open、Main は鳴り続ける")

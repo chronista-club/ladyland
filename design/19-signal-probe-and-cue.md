@@ -66,7 +66,7 @@ flowchart LR
 
 ## 検証の境界
 
-- **自動テスト**（`LadylandRhythmTests`, `CueAndSignalProbeTests`）: 拍割り・テンポ解決・クロスフェード上下限・曲線単調性・Reduce Motion／永続化文字列と `window.kdl` 往復／ステレオペア列挙とチャンネルマップ／SPSC リングの順序・満杯・NaN／リサンプラの周波数維持（192k→48k、44.1k→48k、等倍）・アンダーラン・比補正／クロスフェード単調性／オフラインエンジンでの Roving Probe 段別レベル・200 回高速切替・グラフ変更中の付け直し／MIDI エッジの粒／In-Place の切替と Play・録音ガード／独立 Cue 時の Main 出力・WAV・Master メーターのビット一致（偽 HAL を注入）／ch 不足・存在しない UID の fail-open。
+- **自動テスト**（`LadylandRhythmTests`, `CueAndSignalProbeTests`）: 拍割り・テンポ解決・クロスフェード上下限・曲線単調性・Reduce Motion／永続化文字列と `window.kdl` 往復／ステレオペア列挙とチャンネルマップ／SPSC リングの順序・満杯・NaN／リサンプラの周波数維持（192k→48k、44.1k→48k、等倍）・アンダーラン・比補正／クロスフェード単調性／オフラインエンジンでの Roving Probe 段別レベル・200 回高速切替・グラフ変更中の付け直し／MIDI エッジの粒／In-Place の切替と Play・録音ガード／独立 Cue 時の Main 出力・WAV・Master メーターのビット一致（偽 HAL を注入）／ch 不足・存在しない UID・Main と同一 UID の fail-open／録音開始失敗時のガード復帰／遅延停止中の再オープン。
 - **実機確認待ち**: AUHAL の `ChannelMap` による Zenith 2 / L6max の Out 3–4 出し分け、別デバイスでのクロック微差吸収の聴感、`outputNode` render notify による In-Place 切替の実時間挙動、サードパーティ AU（out-of-process 含む）への render notify。
 
 ## やってはいけない
@@ -78,6 +78,8 @@ flowchart LR
 - render notify / HAL render callback / Tap 分岐の中でヒープ確保・ロック・`@MainActor` への同期ホップをすること。
 - 外した直後に render notify の refCon（`ProbeRenderContext` 等）を解放すること（render スレッドが握っている可能性がある）。
 - Cue 出力デバイスを開けない・抜かれたときに Main の `AVAudioEngine` を止めたり再起動したりすること（fail-open）。
+- `.separateDevice` の UID がいまの Main 出力デバイスと同じなのに Cue 用 AUHAL を開くこと。CoreAudio は同一デバイスのクライアントを加算するので、Out 1–2（= PA）に Cue が重なる（`resolveDeviceRoute` で拒み `.unavailable` に倒す）。
+- 遅延停止中（フェード待ち）の旧 Cue 出力を残したまま新しい Cue 出力を開くこと（`CueStereoRing` の読み手が 2 つになる）。
 
 ## 既知の課題（Step 1 で発見、別対応）
 

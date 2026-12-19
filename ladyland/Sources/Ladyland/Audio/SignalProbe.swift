@@ -488,6 +488,10 @@ final class SignalProbeController: ObservableObject {
     private var inPlaceAttachment: (unit: AudioUnit, context: InPlaceRenderContext)?
     private var deviceOutput: CueDeviceOutput?
     private var deviceRoute: CueDeviceRoute?
+    /// フェード待ちで遅延停止中の旧出力（再オープン前に必ず止める — Cue リングの読み手は 1 つ）
+    private var pendingStop: (output: CueDeviceOutput, task: Task<Void, Never>)?
+    /// テスト用: 手動レンダリングでも実時間と同じ遅延停止を使う
+    var deferredStopForTesting = false
     private var switchTask: Task<Void, Never>?
     /// 外した refCon（期限まで生かす）
     private var retired: [(expires: UInt64, object: AnyObject)] = []
@@ -644,7 +648,7 @@ final class SignalProbeController: ObservableObject {
     private func applyRoute() {
         let audioPoint = activePoint.map { !$0.isMIDI } ?? false
         let wantCue = isCueMonitoring && cueAllowed && audioPoint && attachment != nil
-        let manual = host?.probeIsManualRendering ?? true
+        let manual = (host?.probeIsManualRendering ?? true) && !deferredStopForTesting
 
         // In-Place: Main 出力の render notify は Probe 中ずっと付けておき、ゲートでフェードさせる
         if destination == .inPlaceMain, activePoint != nil, !manual {
@@ -673,6 +677,7 @@ final class SignalProbeController: ObservableObject {
             }
             if deviceOutput == nil || deviceRoute != route {
                 stopDeviceOutput(immediately: true)
+                finishPendingStop()
                 sink.requestFlush()
                 if let output = deviceOutputFactory(route, CueDeviceConsumer(sink: sink)) {
                     deviceOutput = output
@@ -695,6 +700,8 @@ final class SignalProbeController: ObservableObject {
             else { return nil }
             return CueDeviceRoute(deviceUID: uid, startChannel: start)
         case .separateDevice(let uid):
+            // いまの Main 出力と同じデバイスなら開かない — Out 1–2 で Main に Cue が重なる
+            guard uid != currentDeviceUIDProvider() else { return nil }
             return CueDeviceRoute(deviceUID: uid, startChannel: 1)
         }
     }
@@ -707,12 +714,22 @@ final class SignalProbeController: ObservableObject {
         if immediately {
             output.stop()
         } else {
+            finishPendingStop()
             let fade = LadylandRhythm.audioCrossfadeSeconds(bpm: sink.tempoBPM)
-            Task { @MainActor in
+            let task = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(fade * 2))
-                output.stop()
+                guard !Task.isCancelled else { return }
+                self?.finishPendingStop()
             }
+            pendingStop = (output, task)
         }
+    }
+
+    private func finishPendingStop() {
+        guard let pending = pendingStop else { return }
+        pendingStop = nil
+        pending.task.cancel()
+        pending.output.stop()
     }
 
     private func installInPlaceIfNeeded() {

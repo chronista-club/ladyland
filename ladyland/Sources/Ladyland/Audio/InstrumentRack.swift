@@ -1042,11 +1042,17 @@ final class InstrumentRack: ObservableObject {
         )
         // In-Place Cue Monitor は録音開始の前に即解除（design/19）
         signalProbe.setRecording(true)
-        try masterRecorder.startRecording(
-            to: targetURL,
-            sampleRate: currentSampleRate,
-            bitDepth: bitDepth
-        )
+        do {
+            try masterRecorder.startRecording(
+                to: targetURL,
+                sampleRate: currentSampleRate,
+                bitDepth: bitDepth
+            )
+        } catch {
+            // 開始に失敗 → ガードを戻す（立ちっぱなしで In-Place が永久に拒まれないように）
+            signalProbe.setRecording(masterRecorder.isRecording)
+            throw error
+        }
         installFloorBurstTapIfReady()
         return targetURL
     }

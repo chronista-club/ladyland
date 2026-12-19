@@ -551,6 +551,15 @@ final class CueHALOutput: CueDeviceOutput {
         return true
     }
 
+    /// 呼び忘れの保険: HAL を止めてから refCon（`renderContext`）を手放す
+    deinit {
+        if let unit {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+    }
+
     func stop() {
         guard let unit else { return }
         AudioOutputUnitStop(unit)
