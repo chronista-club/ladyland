@@ -42,7 +42,7 @@ swift test                      # テスト
 ../scripts/build-app.sh --run   # .app として組んで起動（本番はこちら）
 ```
 
-機材ごとの退避路フラグや実機確認の手順は [CLAUDE.md](CLAUDE.md) に集約してある。
+機材ごとの退避路フラグや実機確認の手順は [AGENTS.md](AGENTS.md) に集約してある。
 
 cortex（`src/`, `crates/`）は `.cargo/config.toml` が Homebrew の FFmpeg を前提にしている。
 Apple Silicon の macOS 以外では調整が要る。

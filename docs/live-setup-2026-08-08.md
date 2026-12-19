@@ -32,7 +32,7 @@ scripts/build-app.sh --reinstall
 （**CLI 直起動（`swift run`）は本番では使わない** — ⌘Q も終了時保存も効かず、TERM 落ちで状態を失った実例がある。
 切り分けで使うときも **必ず `-c release Ladyland`** — `swift run` 単体は RigBench と曖昧でエラー、debug ビルドは負荷の余裕が別物）
 
-**退避路フラグ（CLAUDE.md の `LADYLAND_*=0`）を `.app` に渡すとき**は `launchctl setenv` してから起動する
+**退避路フラグ（AGENTS.md の `LADYLAND_*=0`）を `.app` に渡すとき**は `launchctl setenv` してから起動する
 （Finder / Spotlight 起動はシェルの環境変数を継承しない）:
 
 ```bash
