@@ -85,10 +85,10 @@ struct MetaFocusTests {
     }
 
     @MainActor
-    @Test("SettingsTab 全 7 カテゴリが一意の有効な SF Symbol アイコンと 3 言語タイトルを持つ")
+    @Test("SettingsTab 全 8 カテゴリが一意の有効な SF Symbol アイコンと 3 言語タイトルを持つ")
     func settingsTabsHaveValidIconsAndTitles() {
         let tabs = SettingsTab.allCases
-        #expect(tabs.count == 7)
+        #expect(tabs.count == 8)
         for tab in tabs {
             #expect(!tab.title(in: .en).isEmpty)
             #expect(!tab.title(in: .ja).isEmpty)

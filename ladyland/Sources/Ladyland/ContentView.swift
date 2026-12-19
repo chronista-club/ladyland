@@ -449,7 +449,10 @@ struct ContentView: View {
     @ViewBuilder
     private var workspaceContent: some View {
         switch shellState.workspaceTab {
-        case .compose, .play, .produce:
+        case .compose:
+            // 演者コンテナ Node Flow × 下段 FocusGroup（design/20）。Play / Produce は従来のまま
+            ComposeStageView(isPerformanceLocked: shellState.isDestructiveEditLocked)
+        case .play, .produce:
             playStageContent
         case .edit:
             embeddedPane(.story)

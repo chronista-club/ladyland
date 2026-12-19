@@ -17,7 +17,7 @@ Ladyland のメイン画面は `CreoUI` Principal Layout（5 領域 `upEdge` / `
 - **`leftEdge` 下段（Peek 棚）**:
   - **プラグインカタログ Peek（`/catalog`）**: `All / Inst / MIDI / FX` フィルタ＋メーカー/名前インクリメンタル検索＋ワンクリック挿入。
   - **ドラフト棚 Peek（`/drafts`）**: 選択トラックの直列スタック構成バッジ確認・ワンクリック試奏・`⌘⏎` 空き席昇格・既定音色の保存/復元。境界線のドラッグで幅を変えられます。
-- **`center`（中央ステージ — `Compose` / `Play` / `Produce`）**:
+- **`center`（中央ステージ — `Play` / `Produce`）**: ※ `Compose` の中央は演者コンテナの配線図と下段 Focus Group です（[Compose ガイド](compose-flow.md)）。
   - 上部ストリップ切替バーから **選択中 Track (`T1–T64`)**・**`Buses (1–8)`**・**`Master`** のいずれにもフォーカスできます（Bus や Master を編集中も、外部 MIDI 鍵盤の演奏先は選択 Track のまま維持されます）。
   - 直下のシグナルチェーンバー（`[+ MIDI FX] → [Instrument] → [+ Audio FX] → [Output]`）では、チップのクリックでその AU プラグイン画面を中央 `FocusPane` に表示し、左端ランプで Bypass、窓アイコンで別ウィンドウ展開、右クリックメニューから **`この前に挿入…` / `この後に挿入…`**・前後の順序移動・削除を行えます。
 - **`rightEdge`（右レール）**:

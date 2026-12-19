@@ -14,7 +14,7 @@ import CreoUI
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
-    case midiGear, audioOutput, lpd8, keyScale, appearance, window, snapshots
+    case midiGear, audioOutput, lpd8, keyScale, appearance, workspace, window, snapshots
 
     var id: String { rawValue }
 
@@ -25,6 +25,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .lpd8: return "square.grid.3x2.fill"
         case .keyScale: return "music.note"
         case .appearance: return "paintpalette"
+        case .workspace: return "rectangle.3.group"
         case .window: return "macwindow"
         case .snapshots: return "square.and.arrow.up.on.square"
         }
@@ -37,6 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .lpd8: language.text("LPD8", "LPD8", "LPD8")
         case .keyScale: language.text("Key & Scale", "キー・スケール", "Tonart & Skala")
         case .appearance: language.text("Appearance", "外観", "Darstellung")
+        case .workspace: language.text("Workspace", "操作画面", "Arbeitsbereich")
         case .window: language.text("Window", "ウィンドウ", "Fenster")
         case .snapshots: language.text("Snapshots", "スナップショット", "Snapshots")
         }
@@ -521,5 +523,53 @@ struct KeyScaleSettingsView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// `設定 > 操作画面`（design/20）— 操作画面の Style 属性群。
+/// 第 1 属性 = Compose の音の出口（右列 MASTER）の縦位置。`window.kdl`（マシン固有）に保存
+struct WorkspaceSettingsView: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @EnvironmentObject private var appState: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
+            Text("Style")
+                .font(LadylandFont.deskHeading)
+                .foregroundColor(theme.textPrimary)
+
+            Text(language.text(
+                "Compose: Sound Exit Position",
+                "Compose 音の出口位置",
+                "Compose: Position des Klangausgangs"
+            ))
+            .font(LadylandFont.deskBody.weight(.semibold))
+            .foregroundColor(theme.textSecondary)
+
+            Picker(
+                language.text("Compose: Sound Exit Position", "Compose 音の出口位置", "Compose: Position des Klangausgangs"),
+                selection: Binding(
+                    get: { appState.windowPlacement.composeDestinationAnchor },
+                    set: { appState.windowPlacement.composeDestinationAnchor = $0 }
+                )
+            ) {
+                ForEach(ComposeDestinationAnchor.allCases, id: \.self) { anchor in
+                    Text(anchor.title(in: language)).tag(anchor)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+
+            Text(language.text(
+                "Where MASTER sits in the right column of the Compose node flow. Signals always flow left to right; only the vertical position of the exit changes. Saved per machine.",
+                "Compose の Node Flow 右列で MASTER（音の出口）を置く高さ。信号は常に左 → 右へ流れ、変わるのは出口の縦位置だけです。マシンごとに保存されます。",
+                "Wo MASTER in der rechten Spalte des Compose-Knotenflusses sitzt. Signale fließen immer von links nach rechts; nur die vertikale Position des Ausgangs ändert sich. Wird pro Rechner gespeichert."
+            ))
+            .font(LadylandFont.deskCaption)
+            .foregroundColor(theme.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
