@@ -106,9 +106,11 @@ final class PaneWindowController: ObservableObject {
 private struct PaneContent: View {
     let pane: PaneID
     @Environment(\.creoTheme) private var theme
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         SurfaceContent(pane: pane)
+            .environment(\.ladylandRhythm, LadylandRhythm(bpm: appState.playbackBPM))
             .foregroundStyle(theme.textPrimary)
             .padding(CreoUITokens.spacingM)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

@@ -108,11 +108,20 @@ final class MIDIDeliveryTarget: @unchecked Sendable, Equatable {
     let identityToken: AnyHashable
     private let midiStages: [MIDIFXStageBox]
     private let sinks: [Sink]
+    /// Roving Probe の MIDI 観測口（design/19）と、各有効段の観測範囲（元 index）
+    private let probe: MIDIProbeTap?
+    private let probeRanges: (input: Range<Int>, after: [Range<Int>])
 
-    init(identityToken: AnyHashable, midiStages: [MIDIFXStageBox], sinks: [Sink]) {
+    init(
+        identityToken: AnyHashable, midiStages: [MIDIFXStageBox], sinks: [Sink],
+        probe: MIDIProbeTap? = nil,
+        probeRanges: (input: Range<Int>, after: [Range<Int>])? = nil
+    ) {
         self.identityToken = identityToken
         self.midiStages = midiStages
         self.sinks = sinks
+        self.probe = probe
+        self.probeRanges = probeRanges ?? (0..<0, [])
     }
 
     /// 単一 `AVAudioUnitMIDIInstrument` 互換初期化（既存 MIDIRouterTests 用）
@@ -136,10 +145,15 @@ final class MIDIDeliveryTarget: @unchecked Sendable, Equatable {
 
     func sendMIDIEvent(_ status: UInt8, data1: UInt8, data2: UInt8) {
         var events: [[UInt8]] = [Self.messageBytes(status: status, data1: data1, data2: data2)]
-        for stage in midiStages {
+        probe?.observe(events, input: true, stages: probeRanges.input)
+        for (k, stage) in midiStages.enumerated() {
             events = stage.processImmediate(events)
+            if let probe, k < probeRanges.after.count {
+                probe.observe(events, input: false, stages: probeRanges.after[k])
+            }
             if events.isEmpty { return }
         }
+        probe?.observeInstrumentInput(events)
         for ev in events {
             for sink in sinks { sink.deliver(ev) }
         }
@@ -358,6 +372,9 @@ final class BusStrip: ObservableObject, Identifiable {
     let outputMixer = AVAudioMixerNode()
     var sendMixers: [Int: AVAudioMixerNode] = [:]
     private weak var tappedNode: AVAudioNode?
+    /// Roving Probe 用: Post-Fader 再現のフェーダー値と、メーター Tap からの分岐（design/19）
+    let probeGain = ProbeGainCell()
+    var probeBranch: ProbeTapBranch?
 
     init(index: Int) {
         self.index = index
@@ -395,6 +412,7 @@ final class BusStrip: ObservableObject, Identifiable {
     }
 
     func applyMix() {
+        probeGain.value = effectiveGain
         outputMixer.outputVolume = 1.0
         let upstream: AVAudioNode = audioFXNodes.last?.avAudioUnit ?? inputMixer
         if upstream !== inputMixer {
@@ -434,7 +452,10 @@ final class BusStrip: ObservableObject, Identifiable {
         guard install else { return }
         let target: AVAudioNode = audioFXNodes.last?.avAudioUnit ?? inputMixer
         guard target.engine != nil else { return }
+        let branch = probeBranch
         target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+            // Probe は二重 Tap を張らず、このメーター Tap から分岐する（FX 無し Bus の Post-Fader）
+            branch?.forward(buffer)
             let peak = AudioMeterMath.peakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 guard let self else { return }

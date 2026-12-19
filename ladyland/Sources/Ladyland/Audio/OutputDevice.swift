@@ -15,6 +15,11 @@ struct AudioOutputDeviceInfo: Identifiable, Equatable {
     let id: AudioDeviceID
     let uid: String
     let name: String
+    /// 総出力チャンネル数（`kAudioDevicePropertyStreamConfiguration` の Output scope 合計）
+    var outputChannels: Int = 2
+
+    /// Cue に使える同一デバイスのステレオペア先頭（1-origin、Main 1–2 を除く）
+    var cueStereoPairStarts: [Int] { OutputDevice.cueStereoPairStarts(channelCount: outputChannels) }
 }
 
 enum OutputDevice {
@@ -40,7 +45,8 @@ enum OutputDevice {
             guard hasOutput(id), let name = name(of: id), let uid = uid(of: id) else {
                 return nil
             }
-            return AudioOutputDeviceInfo(id: id, uid: uid, name: name)
+            return AudioOutputDeviceInfo(
+                id: id, uid: uid, name: name, outputChannels: outputChannelCount(of: id))
         }
     }
 
@@ -108,7 +114,8 @@ enum OutputDevice {
     static func currentInfo(engine: AVAudioEngine) -> AudioOutputDeviceInfo? {
         guard let id = currentDevice(engine: engine),
               let name = name(of: id), let uid = uid(of: id) else { return nil }
-        return AudioOutputDeviceInfo(id: id, uid: uid, name: name)
+        return AudioOutputDeviceInfo(
+            id: id, uid: uid, name: name, outputChannels: outputChannelCount(of: id))
     }
 
     /// リグの正規出力か（mako 裁定 2026-08-01: Zenith 2 / L6max 以外に
@@ -128,6 +135,33 @@ enum OutputDevice {
         AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &address, .main
         ) { _, _ in handler() }
+    }
+
+    /// デバイスの総出力チャンネル数（Output scope の全ストリームの ch 合計）。
+    /// 読めなければ 0（呼び手は Cue を無音で fail-open させる）
+    static func outputChannelCount(of id: AudioDeviceID) -> Int {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr,
+              size >= UInt32(MemoryLayout<AudioBufferList>.size)
+        else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        let list = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, list) == noErr else { return 0 }
+        return UnsafeMutableAudioBufferListPointer(list).reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    /// Cue に使えるステレオペアの先頭 ch（1-origin）。Main（1–2）を除き 3–4, 5–6 …。
+    /// 奇数 ch の端（ペアにならない 1 本）は捨てる
+    static func cueStereoPairStarts(channelCount: Int) -> [Int] {
+        guard channelCount >= 4 else { return [] }
+        return Array(stride(from: 3, through: channelCount - 1, by: 2))
     }
 
     // MARK: - 内部

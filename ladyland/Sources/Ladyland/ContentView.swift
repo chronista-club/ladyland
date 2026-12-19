@@ -20,6 +20,10 @@ struct ContentView: View {
     @Environment(\.appLanguage) private var language
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var appDelegate: AppDelegate
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 全アプリ拍同期（design/19）: いま鳴っているテンポで UI の呼吸を決める
+    private var rhythm: LadylandRhythm { LadylandRhythm(bpm: appState.playbackBPM) }
 
     /// ↑↓ 一回あたりの音量ステップ
     private let gainStep: Float = 0.05
@@ -135,6 +139,7 @@ struct ContentView: View {
                 NSApp?.keyWindow?.makeFirstResponder(nil)
             }
         }
+        .environment(\.ladylandRhythm, rhythm)
         .onAppear {
             appState.start()
             installKeyMonitor()
@@ -599,7 +604,7 @@ struct ContentView: View {
                             color: .black.opacity(drag?.sourceIndex == slot.index ? 0.3 : 0),
                             radius: 8, y: 4)
                         .animation(
-                            .spring(duration: 0.15),
+                            rhythm.animation(.micro, reduceMotion: reduceMotion),
                             value: drag?.sourceIndex == slot.index)
                         .offset(tileOffset(for: slot.index))
                     }
@@ -685,7 +690,7 @@ struct ContentView: View {
                 }
             }
             .offset(x: offset)
-            .animation(.spring(duration: 0.25), value: appState.rack.selected)
+            .animation(rhythm.animation(.interaction, reduceMotion: reduceMotion), value: appState.rack.selected)
             .frame(width: visible, alignment: .leading)
             .clipped()
         }
@@ -762,7 +767,10 @@ struct ContentView: View {
         if let target, target != source {
             // 着地: 双方のタイルを相手のセルへ滑らせ、完了と同時に中身を交換して
             // offset を 0 へ即時リセット — 画面上は同じ絵なので繋ぎ目が見えない
-            withAnimation(.spring(duration: 0.25), completionCriteria: .logicallyComplete) {
+            withAnimation(
+                rhythm.animation(.interaction, reduceMotion: reduceMotion),
+                completionCriteria: .logicallyComplete
+            ) {
                 settle = (source: source, target: target)
                 self.drag = nil
             } completion: {
@@ -771,7 +779,7 @@ struct ContentView: View {
             }
         } else {
             // 枠外 or 元のセルでリリース: 元位置へ戻すだけ（スワップなし）
-            withAnimation(.spring(duration: 0.25)) {
+            withAnimation(rhythm.animation(.interaction, entering: false, reduceMotion: reduceMotion)) {
                 self.drag = nil
             }
         }
