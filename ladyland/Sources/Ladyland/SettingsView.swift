@@ -80,9 +80,85 @@ struct AudioOutputSettingsView: View {
                 .foregroundColor(theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Divider()
+
+            CueOutputSettingsSection()
+
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Cue 出力先（design/19）— Roving Probe の検聴を耳元のどこへ出すか。
+/// 選択肢: ① 現在のモニター（In-Place・既定）② 現在の出力デバイスが 4ch 以上なら同一デバイスの
+/// Out 3–4 … ③ 他に接続されている出力デバイス。選択は `window.kdl` に保存（マシン固有）
+struct CueOutputSettingsSection: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @EnvironmentObject private var appState: AppState
+
+    private var options: [(CueOutputDestination, String)] {
+        let current = appState.currentOutputInfo
+        var list: [(CueOutputDestination, String)] = [
+            (.inPlaceMain, CueOutputDestination.inPlaceMain.localizedTitle(in: language))
+        ]
+        for start in current?.cueStereoPairStarts ?? [] {
+            let dest = CueOutputDestination.sameDevicePair(startChannel: start)
+            list.append((dest, dest.localizedTitle(in: language)))
+        }
+        for device in appState.outputDevices where device.uid != current?.uid {
+            let dest = CueOutputDestination.separateDevice(uid: device.uid)
+            list.append((dest, dest.localizedTitle(in: language, deviceName: device.name)))
+        }
+        // 保存済みの行き先が今は無い（デバイス不在・ch 不足）ときも、選択として残して見せる
+        let saved = appState.rack.signalProbe.destination
+        if !list.contains(where: { $0.0 == saved }) {
+            let unavailable = language.text("unavailable", "接続なし", "nicht verfügbar")
+            list.append((saved, saved.localizedTitle(in: language) + " (\(unavailable))"))
+        }
+        return list
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
+            Text(language.text("Cue Output", "Cue 出力先", "Cue-Ausgang"))
+                .font(LadylandFont.deskHeading)
+                .foregroundColor(theme.textPrimary)
+
+            Picker(language.text("Cue Output", "Cue 出力先", "Cue-Ausgang"), selection: Binding(
+                get: { appState.rack.signalProbe.destination },
+                set: { appState.setCueOutputDestination($0) }
+            )) {
+                ForEach(options, id: \.0) { option in
+                    Text(option.1).tag(option.0)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+
+            if appState.rack.signalProbe.cueRouteStatus == .unavailable {
+                Label(
+                    language.text(
+                        "Cue output is unavailable — the probe stays silent while the main output keeps playing.",
+                        "Cue 出力先を開けません — 検聴は無音のまま、メイン出力はそのまま鳴り続けます。",
+                        "Cue-Ausgang nicht verfügbar — die Probe bleibt stumm, der Hauptausgang spielt weiter."
+                    ),
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(LadylandFont.deskCaption)
+                .foregroundColor(theme.semanticWarningText)
+            }
+
+            Text(language.text(
+                "In-Place briefly crossfades your current monitors to the probed signal, and turns off automatically on the Play stage or while bouncing. Out 3–4 on the same interface, or a separate device, keeps the main mix untouched. Saved in window.kdl.",
+                "In-Place は現在のモニターを拍クロスフェードで検聴信号へ切り替えます（Play ステージ・WAV バウンス中は自動解除）。同一 IF の Out 3–4 や別デバイスを選ぶと、メインミックスに一切触れずに検聴できます（window.kdl に保存）。",
+                "In-Place blendet die aktuellen Monitore im Takt auf das geprobte Signal über und schaltet sich auf der Play-Bühne oder beim Bouncen automatisch ab. Out 3–4 desselben Interfaces oder ein separates Gerät lassen den Hauptmix unberührt (gespeichert in window.kdl)."
+            ))
+                .font(LadylandFont.deskCaption)
+                .foregroundColor(theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

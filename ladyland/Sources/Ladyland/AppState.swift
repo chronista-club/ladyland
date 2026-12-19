@@ -365,6 +365,7 @@ final class AppState: ObservableObject {
             languageStore: languageStore,
             shortcutDisplayStore: shortcutDisplayStore)
         applyTempoToInstruments()
+        bindSignalProbe()
         storyController.loop = storyController.document == StarterSet.story
         configureStory()
         // 入れ子 ObservableObject の変更転送: rack.selected 等の変更を
@@ -860,6 +861,10 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.outputDevices = OutputDevice.all()
+                // 独立 Cue の行き先が抜き差しされた → 開き直す（不在なら無音で fail-open）
+                if self.rack.signalProbe.destination != .inPlaceMain {
+                    self.rack.signalProbe.revalidateRoute()
+                }
                 // 保存していた出力デバイスが**後から現れたら**切り替える
                 // （AirPods 等 — 起動時に不在で「現状維持」になった分の回収。
                 // wanted は復元/切替の失敗時にだけ立つので、平時の挿抜で
@@ -2592,6 +2597,26 @@ final class AppState: ObservableObject {
     /// @Published が引き金になる
     var currentOutputInfo: AudioOutputDeviceInfo? {
         OutputDevice.currentInfo(engine: rack.engine)
+    }
+
+    /// Cue 出力先を選ぶ（設定 UI から）。`window.kdl` に保存し、Probe へ即反映（design/19）
+    func setCueOutputDestination(_ destination: CueOutputDestination) {
+        windowPlacement.cueOutputDestination = destination
+        rack.signalProbe.setDestination(destination)
+    }
+
+    /// Roving Probe の配線: 保存済み Cue 出力先の復元と、Play ステージの自動解除ガード
+    private func bindSignalProbe() {
+        let probe = rack.signalProbe
+        probe.setDestination(windowPlacement.cueOutputDestination)
+        windowPlacement.$stageShell
+            .map(\.isDestructiveEditLocked)
+            .removeDuplicates()
+            .sink { [weak probe] locked in probe?.setPerformanceLocked(locked) }
+            .store(in: &cancellables)
+        probe.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     /// 出力デバイスを切り替える（空 UID = 既定へ戻す）。設定 UI から呼ばれる

@@ -11,6 +11,7 @@ struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ladylandRhythm) private var rhythm
 
     let focus: MetaFocusState
     var margin: CGFloat = MetaFocusState.defaultMargin
@@ -18,10 +19,10 @@ struct MetaLayerContainer<StageContent: View, MetaContent: View>: View {
     @ViewBuilder let stageContent: () -> StageContent
     @ViewBuilder let metaContent: () -> MetaContent
 
-    private var motionAnimation: Animation {
-        reduceMotion
-            ? .easeOut(duration: 0.12)
-            : .spring(response: 0.34, dampingFraction: 0.86)
+    /// 拍同期（design/19）。Meta Focus は手で開閉する応答なので interaction（入り 0.5 拍 / 抜け 0.25 拍）。
+    /// presence（3.25 拍）は 82.7 BPM で 2.4 秒になり、開閉の応答としては重すぎる
+    private var motionAnimation: Animation? {
+        rhythm.animation(.interaction, entering: focus.isFocused, reduceMotion: reduceMotion)
     }
 
     var body: some View {

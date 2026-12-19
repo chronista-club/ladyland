@@ -131,7 +131,7 @@ LADYLAND_KEYSTAGE_RELEASE=0 LADYLAND_FLOOR_BURST=0 LADYLAND_FIELD=0 \
 
 ## 6. ドキュメント索引
 
-- 設計: [design/06 アプリ本体](design/06-ladyland-app.md) ／ [07 field](design/07-field-architecture.md) ／ [11 host transport](design/11-host-transport.md) ／ [13 アプリ更新](design/13-app-updates.md) ／ [17 プラグインスタックと Bus](design/17-plugin-stack-and-bus.md) ／ [18 シン・Main Window](design/18-shin-main-window.md)（全一覧は `design/`）
+- 設計: [design/06 アプリ本体](design/06-ladyland-app.md) ／ [07 field](design/07-field-architecture.md) ／ [11 host transport](design/11-host-transport.md) ／ [13 アプリ更新](design/13-app-updates.md) ／ [17 プラグインスタックと Bus](design/17-plugin-stack-and-bus.md) ／ [18 シン・Main Window](design/18-shin-main-window.md) ／ [19 拍同期・Roving Probe・3 モード Cue](design/19-signal-probe-and-cue.md)（全一覧は `design/`）
 - 仕様: `spec/`（[05 永続化 SSOT](spec/05-persistence-ssot.md)・[08 field](spec/08-field.md)・[09 jack](spec/09-jack.md) など）
 - 運用: [docs/ci.md](docs/ci.md) ／ [docs/distribute.md](docs/distribute.md) ／ [docs/live-setup-2026-08-08.md](docs/live-setup-2026-08-08.md) ／ 機材: `docs/roto-control/`・`docs/keystage/`・`docs/xtouch/`・`docs/l6max/`
 - 利用者向け: [docs/guide/](docs/guide/) ／ [README.md](README.md)

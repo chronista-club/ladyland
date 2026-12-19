@@ -140,6 +140,9 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     fileprivate var sendMixers: [Int: AVAudioMixerNode] = [:]
     fileprivate weak var lastSamplerEffect: AVAudioNode?
     private weak var tappedNode: AVAudioNode?
+    /// Roving Probe 用: Post-Fader 再現のフェーダー値（席の属性）と MIDI 観測口（design/19）
+    let probeGain = ProbeGainCell()
+    var midiProbe: MIDIProbeTap?
     private var preRenderObserverToken: Int?
     private weak var observedInstrumentAU: AUAudioUnit?
 
@@ -212,6 +215,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
                     instrument: fx.avAudioUnit as? AVAudioUnitMIDIInstrument))
         }
         let activeMIDINodes = midiFXNodes.filter { !$0.bypassed && $0.midiStage != nil }
+        let activeIndices = midiFXNodes.indices.filter { !midiFXNodes[$0].bypassed && midiFXNodes[$0].midiStage != nil }
         guard !sinks.isEmpty || !activeMIDINodes.isEmpty else { return nil }
         let token = MIDITargetToken(
             slotIndex: index,
@@ -221,7 +225,9 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         return MIDIDeliveryTarget(
             identityToken: AnyHashable(token),
             midiStages: activeMIDINodes.compactMap(\.midiStage),
-            sinks: sinks)
+            sinks: sinks,
+            probe: midiProbe,
+            probeRanges: MIDIProbeTap.stageRanges(activeIndices: activeIndices, totalStages: midiFXNodes.count))
     }
 
     /// 時間駆動型 `aumi`（アルペジエータ等）がレンダー量子ごとにクロック進行できるよう、
@@ -239,6 +245,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             guard !node.bypassed, node.description.componentType == kAudioUnitType_MusicEffect else { return nil }
             return node.auAudioUnit.scheduleMIDIEventBlock
         }
+        let probe = midiProbe
         let token = instAU.token { actionFlags, timestamp, frameCount, _ in
             guard actionFlags.contains(.unitRenderAction_PreRender) else { return }
             var generated: [[UInt8]] = []
@@ -250,6 +257,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
                     inputs: inputs, timestamp: timestamp, frameCount: frameCount)
             }
             guard !generated.isEmpty else { return }
+            probe?.observeInstrumentInput(generated)
             for ev in generated where !ev.isEmpty {
                 ev.withUnsafeBufferPointer { ptr in
                     downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
@@ -410,6 +418,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     }
 
     fileprivate func applyGain() {
+        probeGain.value = effectiveGain
         if outputMixer.engine != nil {
             outputMixer.outputVolume = 1.0
             let upstream = upstreamBeforeOutputMixer()
@@ -442,11 +451,25 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         guard instrumentNode != nil || !midiFXNodes.isEmpty else { return }
 
         var events: [[UInt8]] = [bytes]
+        // Roving Probe（design/19）: 監視中だけ段の範囲を組む。平時は原子読み 1 回
+        let probe = midiProbe?.isArmed == true ? midiProbe : nil
+        let ranges = probe.map { _ in
+            MIDIProbeTap.stageRanges(
+                activeIndices: midiFXNodes.indices.filter { !midiFXNodes[$0].bypassed && midiFXNodes[$0].midiStage != nil },
+                totalStages: midiFXNodes.count)
+        }
+        if let probe, let ranges { probe.observe(events, input: true, stages: ranges.input) }
+        var activeStep = 0
         for node in midiFXNodes where !node.bypassed {
             guard let stage = node.midiStage else { continue }
             events = stage.processImmediate(events)
+            if let probe, let ranges, activeStep < ranges.after.count {
+                probe.observe(events, input: false, stages: ranges.after[activeStep])
+            }
+            activeStep += 1
             if events.isEmpty { return }
         }
+        probe?.observeInstrumentInput(events)
         for ev in events where !ev.isEmpty {
             deliverMIDIDirectlyToAudioNodes(ev)
         }
@@ -823,9 +846,19 @@ final class InstrumentRack: ObservableObject {
     }
 
     /// **ホストのテンポ**（全プラグインで 1 つ）
-    let hostTempo = HostTempo()
+    let hostTempo: HostTempo
+
+    /// 単一 Roving Signal Probe ＋ 3 モード独立 Cue（design/19）
+    let signalProbe: SignalProbeController
+    /// Master 出口 Tap からの Probe 分岐（二重 Tap を張らない）
+    let masterProbeBranch: ProbeTapBranch
+    private var probeCancellables = Set<AnyCancellable>()
 
     init() {
+        let tempo = HostTempo()
+        hostTempo = tempo
+        signalProbe = SignalProbeController(hostTempo: tempo)
+        masterProbeBranch = ProbeTapBranch(sink: signalProbe.sink)
         slots = (0..<Self.trackCount).map(InstrumentSlot.init)
         drumSlot = InstrumentSlot(index: Self.trackCount)
         buses = (0..<Self.busCount).map(BusStrip.init)
@@ -848,7 +881,12 @@ final class InstrumentRack: ObservableObject {
         }
         for bus in buses {
             bus.onSoloChanged = { [weak self] in self?.refreshSolos() }
+            bus.probeBranch = ProbeTapBranch(sink: signalProbe.sink, gain: bus.probeGain)
         }
+        for slot in slots + [drumSlot] {
+            slot.midiProbe = MIDIProbeTap(ring: signalProbe.sink.midi)
+        }
+        configureSignalProbe()
 
         let found = catalog.contains { $0.name == LadySynth.displayName }
         NSLog(
@@ -917,6 +955,7 @@ final class InstrumentRack: ObservableObject {
         refreshAllLevelTaps()
         installFloorBurstTapIfReady()
         logMixerFormat(at: "起動")
+        signalProbe.refresh()
     }
 
     /// オフライン手動レンダリングでエンジンを開始する（決定論的オーディオ検証用）
@@ -940,6 +979,7 @@ final class InstrumentRack: ObservableObject {
         reconnectAllLoadedTracks(format: format)
         try engine.start()
         hostTempo.running = true
+        signalProbe.refresh()
     }
 
     /// オフライン手動レンダリングで 1 ブロックを描画する
@@ -959,6 +999,12 @@ final class InstrumentRack: ObservableObject {
         let peak = AudioMeterMath.peakAmplitude(of: buffer)
         masterStrip.ingestSampledPeak(peak)
         masterRecorder.captureBuffer(buffer)
+        masterProbeBranch.forward(buffer)
+        // In-Place Cue は Main の消費者（メーター / WAV / Probe）の**後ろ** = 出力境界でだけ差し替える
+        if signalProbe.destination == .inPlaceMain {
+            signalProbe.inPlaceMonitor.process(
+                buffer.mutableAudioBufferList, frames: Int(buffer.frameLength), sampleRate: format.sampleRate)
+        }
         return buffer
     }
 
@@ -994,6 +1040,8 @@ final class InstrumentRack: ObservableObject {
         let targetURL = url ?? MasterAudioRecorder.makeTimestampedWAVURL(
             in: MasterAudioRecorder.defaultBounceDirectory()
         )
+        // In-Place Cue Monitor は録音開始の前に即解除（design/19）
+        signalProbe.setRecording(true)
         try masterRecorder.startRecording(
             to: targetURL,
             sampleRate: currentSampleRate,
@@ -1006,7 +1054,9 @@ final class InstrumentRack: ObservableObject {
     /// Master WAV 録音／バウンスを停止して WAV ヘッダを確定し、保存された URL を返す。
     @discardableResult
     func stopMasterBounce() async -> URL? {
-        await masterRecorder.stopRecording()
+        let url = await masterRecorder.stopRecording()
+        signalProbe.setRecording(masterRecorder.isRecording)
+        return url
     }
 
     private func attachPermanentNodes() {
@@ -1070,6 +1120,7 @@ final class InstrumentRack: ObservableObject {
             refreshAllLevelTaps()
             installFloorBurstTapIfReady()
         }
+        signalProbe.refresh()
     }
 
     private func rewireTrackChain(_ slot: InstrumentSlot, format: AVAudioFormat?) {
@@ -1233,6 +1284,7 @@ final class InstrumentRack: ObservableObject {
         defer {
             refreshAllLevelTaps()
             installFloorBurstTapIfReady()
+            signalProbe.refresh()
         }
         NSLog(
             "mixer: 合流点が %.0f Hz のまま — %.0f Hz へ揃え直す",
@@ -1278,10 +1330,12 @@ final class InstrumentRack: ObservableObject {
               format.sampleRate > 0, format.channelCount > 0 else { return }
         let floorBox = floorBurstTapBox
         let recorder = masterRecorder
+        let probeBranch = masterProbeBranch
         masterStrip.outputMixer.installTap(onBus: 0, bufferSize: 512, format: nil) { [weak self] buffer, time in
             let floorHandler = floorBox.withLock { $0 }
             floorHandler?(buffer, time)
             recorder.captureBuffer(buffer)
+            probeBranch.forward(buffer)
             let peak = AudioMeterMath.peakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 self?.masterStrip.ingestSampledPeak(peak)
@@ -1367,6 +1421,8 @@ final class InstrumentRack: ObservableObject {
         guard OutputDevice.select(id: device.id, engine: engine) else { return false }
         outputDeviceUID = uid
         followOutputRate()
+        signalProbe.refresh()
+        signalProbe.revalidateRoute()
         return true
     }
 
@@ -1473,6 +1529,7 @@ final class InstrumentRack: ObservableObject {
         defer {
             refreshAllLevelTaps()
             installFloorBurstTapIfReady()
+            signalProbe.refresh()
         }
 
         let wasRunning = engine.isRunning
@@ -1594,6 +1651,8 @@ final class InstrumentRack: ObservableObject {
             _ = OutputDevice.select(id: def, engine: engine)
         }
         followOutputRate()
+        signalProbe.refresh()
+        signalProbe.revalidateRoute()
     }
 
     func installDebugRMSTap() {
@@ -1646,6 +1705,7 @@ final class InstrumentRack: ObservableObject {
         } else if activeStrip == .track(b) {
             activeStrip = .track(a)
         }
+        signalProbe.refresh()
     }
 
     func setMusicalTempo(_ bpm: Double?) {
@@ -1784,6 +1844,7 @@ final class InstrumentRack: ObservableObject {
         list.insert(node, at: pos)
         slot.setMIDIFXNodes(list)
         slot.focusedNodeID = node.id
+        signalProbe.refresh()
         return node
     }
 
@@ -1794,6 +1855,7 @@ final class InstrumentRack: ObservableObject {
         let target = min(max(destination, 0), list.count)
         list.insert(item, at: target)
         slot.setMIDIFXNodes(list)
+        signalProbe.refresh()
     }
 
     /// Track 後段へ Audio FX（`aufx` / `aumf`）を挿入する（`at: nil` は末尾追加、任意位置への前後挿入対応）
@@ -1957,6 +2019,7 @@ final class InstrumentRack: ObservableObject {
             }
             slot.setMIDIFXNodes(list)
             removed.tearDownMIDIRenderResourcesIfNeeded()
+            signalProbe.refresh()
             return
         }
         if slot.instrumentNode?.id == nodeID {
@@ -2346,6 +2409,7 @@ final class InstrumentRack: ObservableObject {
         slots[target].adoptContents(contents, installTap: installTap && contents.instrumentNode != nil)
         selected = target
         activeStrip = .track(target)
+        signalProbe.refresh()
 
         if let next = source.popLatestDraft() {
             do {
@@ -2552,6 +2616,7 @@ final class InstrumentRack: ObservableObject {
             }
         }
         NSLog("restore: %d slots restored", snapshot.slots.count)
+        signalProbe.refresh()
     }
 
     func routeKeyboard(_ bytes: [UInt8]) {
@@ -2560,5 +2625,88 @@ final class InstrumentRack: ObservableObject {
 
     func routeDrums(_ bytes: [UInt8]) {
         drumSlot.sendMIDI(bytes)
+    }
+}
+
+// MARK: - Roving Signal Probe の観測点解決（design/19）
+
+extension InstrumentRack: SignalProbeHost {
+    private func probeSlot(_ track: Int) -> InstrumentSlot? {
+        if track == Self.trackCount { return drumSlot }
+        return slots.indices.contains(track) ? slots[track] : nil
+    }
+
+    func probeSource(for point: SignalProbePoint) -> SignalProbeSource {
+        switch point {
+        case .trackMIDIInput(let track):
+            guard let tap = probeSlot(track)?.midiProbe else { return .unavailable }
+            return .midi(tap, code: MIDIProbeTap.input)
+        case .trackMIDIFXOutput(let track, let node):
+            guard let slot = probeSlot(track), let tap = slot.midiProbe,
+                  let index = slot.midiFXNodes.firstIndex(where: { $0.id == node })
+            else { return .unavailable }
+            return .midi(tap, code: MIDIProbeTap.afterStage(index))
+        case .trackInstrumentMIDIInput(let track):
+            guard let tap = probeSlot(track)?.midiProbe else { return .unavailable }
+            return .midi(tap, code: MIDIProbeTap.instrumentInput)
+        case .trackInstrumentOutput(let track):
+            guard let unit = probeSlot(track)?.instrumentNode?.avAudioUnit else { return .unavailable }
+            return .renderNotify(unit, gain: nil)
+        case .trackAudioFXOutput(let track, let node):
+            guard let unit = probeSlot(track)?.audioFXNodes.first(where: { $0.id == node })?.avAudioUnit
+            else { return .unavailable }
+            return .renderNotify(unit, gain: nil)
+        case .trackPostFader(let track):
+            guard let slot = probeSlot(track),
+                  let unit = slot.upstreamBeforeOutputMixer() as? AVAudioUnit
+            else { return .unavailable }
+            return .renderNotify(unit, gain: slot.probeGain)
+        case .busAudioFXOutput(let bus, let node):
+            guard buses.indices.contains(bus),
+                  let unit = buses[bus].audioFXNodes.first(where: { $0.id == node })?.avAudioUnit
+            else { return .unavailable }
+            return .renderNotify(unit, gain: nil)
+        case .busPostFader(let bus):
+            guard buses.indices.contains(bus) else { return .unavailable }
+            let strip = buses[bus]
+            if let unit = strip.audioFXNodes.last?.avAudioUnit {
+                return .renderNotify(unit, gain: strip.probeGain)
+            }
+            // FX 無し Bus はメーター Tap（inputMixer）からの分岐（実時間のみ）
+            guard let branch = strip.probeBranch else { return .unavailable }
+            return .branch(branch)
+        case .masterAudioFXOutput(let node):
+            guard let unit = masterStrip.audioFXNodes.first(where: { $0.id == node })?.avAudioUnit
+            else { return .unavailable }
+            return .renderNotify(unit, gain: nil)
+        case .masterOutput:
+            return .branch(masterProbeBranch)
+        }
+    }
+
+    var probeMainOutputUnit: (unit: AudioUnit, sampleRate: Double)? {
+        guard !engine.isInManualRenderingMode, let unit = engine.outputNode.audioUnit else { return nil }
+        let rate = engine.outputNode.inputFormat(forBus: 0).sampleRate
+        guard rate > 0 else { return nil }
+        return (unit, rate)
+    }
+
+    var probeIsManualRendering: Bool { engine.isInManualRenderingMode }
+
+    fileprivate func configureSignalProbe() {
+        signalProbe.host = self
+        signalProbe.deviceChannelCountProvider = { [weak self] in
+            guard let self else { return 0 }
+            return OutputDevice.currentInfo(engine: self.engine)?.outputChannels ?? 0
+        }
+        signalProbe.currentDeviceUIDProvider = { [weak self] in
+            guard let self else { return nil }
+            return OutputDevice.currentInfo(engine: self.engine)?.uid
+        }
+        // 録音が自分で止まった（レート変化の保護停止など）ときもガードを戻す
+        masterRecorder.$isRecording
+            .removeDuplicates()
+            .sink { [weak self] recording in self?.signalProbe.setRecording(recording) }
+            .store(in: &probeCancellables)
     }
 }

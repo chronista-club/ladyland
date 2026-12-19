@@ -306,6 +306,9 @@ struct WindowPreferences: Codable, Equatable {
     /// UI 上にキーボードショートカット刻印を表示するか（nil = true）
     var showKeyboardShortcuts: Bool?
 
+    /// Cue 出力先（nil = In-Place。マシン固有 = 会場の IF 構成ごと。design/19）
+    var cueOutput: CueOutputDestination?
+
     /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
     var stageLens: CUStageLens?
 
@@ -558,6 +561,9 @@ extension WindowPreferences {
         if let showKeyboardShortcuts {
             props["show-keyboard-shortcuts"] = .bool(showKeyboardShortcuts)
         }
+        if let cueOutput {
+            props["cue-output"] = .string(cueOutput.persistedString)
+        }
         if let stageLens { props["stage-lens"] = .string(stageLens.rawValue) }
 
         var children: [KDLNode] = []
@@ -658,6 +664,7 @@ extension WindowPreferences {
         prefs.leftPeekWidth = root["left-peek-width"]?.doubleValue
         prefs.metaFocusMargin = root["meta-focus-margin"]?.doubleValue
         prefs.showKeyboardShortcuts = root["show-keyboard-shortcuts"]?.boolValue
+        prefs.cueOutput = CueOutputDestination(persistedString: root["cue-output"]?.stringValue)
         if let raw = root["stage-lens"]?.stringValue {
             prefs.stageLens = CUStageLens(rawValue: raw)
         }
@@ -925,6 +932,18 @@ final class WindowPlacementController: ObservableObject {
             }
         }
     }
+    /// Cue 出力先（`Settings > オーディオ出力`、`window.kdl` の `cue-output`。未保存は In-Place）
+    var cueOutputDestination: CueOutputDestination {
+        get { prefs.cueOutput ?? .default }
+        set {
+            let stored: CueOutputDestination? = newValue == .default ? nil : newValue
+            guard stored != prefs.cueOutput else { return }
+            objectWillChange.send()
+            prefs.cueOutput = stored
+            scheduleSave()
+        }
+    }
+
     private let storeURL: URL
 
     /// 直近に書いた内容（変化が無ければ書かない — rack 側の dedup と同じ作法）
