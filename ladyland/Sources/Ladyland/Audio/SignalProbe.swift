@@ -609,6 +609,7 @@ final class SignalProbeController: ObservableObject {
     // MARK: Cue 出力先とガード
 
     func setDestination(_ destination: CueOutputDestination) {
+        finishPendingStop()  // フェード待ちの旧出力を残したまま別経路で Cue を読ませない
         guard destination != self.destination else {
             applyRoute()
             return
