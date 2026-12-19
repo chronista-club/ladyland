@@ -71,6 +71,9 @@ jobs:
       - name: MAS build contracts
         run: python3 scripts/test-mas-build.py
 
+      - name: VP chain contracts
+        run: python3 scripts/test-field-chains.py
+
       - name: MAS tests (Sparkle excluded)
         env:
           LADYLAND_APP_STORE: "1"

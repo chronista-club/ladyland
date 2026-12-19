@@ -2,7 +2,7 @@
 
 > **Status**: Active（Phase 1: `club-field` Slave クライアント移行）
 > **Related**: [spec/08-field.md](../spec/08-field.md)、`mem_1Ci8fi2Qxccmv5pxCt61hn`（Epic）、`mem_1Ci8fp2w8X3KR1aG2bWehK`（Step 3 アクション）、`mem_1Ci8fosNue4Byi8ZyTqdqq`（Step 1 Swift `UnisonClient` Slave）
-> **対象**: `ladyland/Sources/Ladyland/Field/ClubFieldModel.swift`, `ladyland/Sources/Ladyland/Field/FieldProtocol.swift`, `ladyland/Sources/Ladyland/Field/FieldLink.swift`, `scripts/build-app.sh`
+> **対象**: `ladyland/Sources/Ladyland/Field/ClubFieldModel.swift`, `ladyland/Sources/Ladyland/Field/FieldProtocol.swift`, `ladyland/Sources/Ladyland/Field/FieldLink.swift`, `scripts/build-app.sh`, `.vp.kdl`, `scripts/chains/`
 
 ## Abstract
 
@@ -41,6 +41,12 @@ flowchart LR
 - **アドレス構文 (`ClubFieldTarget`)**:
   - `#<name>` → `owner = ""`, `name = "<name>"`（未ログイン・手元既定）
   - `@<owner>#<name>` → `owner = "<owner>"`, `name = "<name>"`（例: `@anycreative#anycreative-hq`）
+- **ローカル常駐操作（Compose 風 CLI & VP Chains）**:
+  - `.vp.kdl` と `scripts/chains/field-{up,ps,down,remove}.luau`（すべて共通 `slot = "club-field"`、ワンショット実行で VP の常時 60fps 再描画負荷を起こさない）から `#studio` を操作する：
+    - `field:up` (`field up -d`): `~/.local/share/club-field/bin/field`（初回不在時のみ `../club-field` から release ビルド）をユーザー `LaunchAgent` として起動し疎通確認して即 `Succeeded`
+    - `field:ps` (`field ps`): 稼働状態・PID・`life`・ログパスを表示
+    - `field:down` (`field down`): プロセス停止（退避バイナリは残すため次回 `field:up` が即復帰）
+    - `field:remove` (`field remove`): 停止 ＋ `LaunchAgent` plist・退避バイナリ・ログの完全撤去
 
 ### 2. 同期 Slot と変動駆動プランナ (`ClubFieldOutboundPlanner`)
 
@@ -67,3 +73,4 @@ flowchart LR
 
 - 2026-08-14: v0 設計作成（同梱 `fieldd` + 2 クライアント構成）。
 - 2026-12-18: `club-field` 一本化に伴い、リポジトリ直下の旧 `field/` 同梱廃止・`#<name>` / `@<owner>#<name>` 正規アドレス・変動駆動 `ClubFieldOutboundPlanner`・構造化退室待機設計へ刷新（Draft、`mem_1Ci8fp2w8X3KR1aG2bWehK`）。
+- 2026-12-20: ローカル `#studio` 常駐操作用のワンショット VP Chains（`field:up` / `field:ps` / `field:down` / `field:remove`）を追加（`mem_1CiBSrEA7kCo1p6HrqM4G8`）。

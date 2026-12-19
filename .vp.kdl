@@ -1,2 +1,8 @@
 name "Ladyland"
 icon "assets/brand/app-icon.png"
+
+// ローカル常駐 Field (#studio @ [::1]:7879) ライフサイクル（ワンショット実行 — VP 常時描画負荷ゼロ）
+chain "scripts/chains/field-up.luau"
+chain "scripts/chains/field-ps.luau"
+chain "scripts/chains/field-down.luau"
+chain "scripts/chains/field-remove.luau"
