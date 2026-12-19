@@ -202,6 +202,8 @@ struct FocusPaneNodeView: View {
     let thumbnail: NSImage?
     var recededForMetaFocus: Bool = false
     var recededSnapshot: NSImage? = nil
+    /// 枠の角。既定は従来どおり `radiusM`。Compose 下段（区画）は直角 0pt を渡す（design/20）
+    var cornerRadius: CGFloat = CreoUITokens.radiusM
     let onOpenWindow: () -> Void
 
     private var mode: FocusPaneMode {
@@ -215,12 +217,12 @@ struct FocusPaneNodeView: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: CreoUITokens.radiusM)
+            RoundedRectangle(cornerRadius: cornerRadius)
                 .fill(theme.surfaceSurface)
                 // 枠は背景側で描く。ペイン全体への overlay は、ヒットテストを
                 // 無効にしても AUv3 の WebView 入力を妨げる（MediSynth 実機確認）。
                 .overlay(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusM)
+                    RoundedRectangle(cornerRadius: cornerRadius)
                         .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                         .allowsHitTesting(false)
                 )

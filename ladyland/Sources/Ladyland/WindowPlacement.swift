@@ -309,6 +309,18 @@ struct WindowPreferences: Codable, Equatable {
     /// Cue 出力先（nil = In-Place。マシン固有 = 会場の IF 構成ごと。design/19）
     var cueOutput: CueOutputDestination?
 
+    /// `設定 > 操作画面 > Style`: Compose の音の出口（MASTER）の縦位置（nil = middle。design/20）
+    var composeDestination: ComposeDestinationAnchor?
+
+    /// Compose の上下分割比率（上段 Node Flow の高さ / 全体。nil = 既定）
+    var composeSplit: Double?
+
+    /// Compose 下段 FocusGroup の 0pt 折りたたみ（nil = 展開）
+    var composeFocusCollapsed: Bool?
+
+    /// Compose 下段 FocusGroup のピン留めタブ（`PluginNode.id`。nil = タブなし）
+    var composeFocusTabs: CUPinnableTabState<UUID>?
+
     /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
     var stageLens: CUStageLens?
 
@@ -567,6 +579,25 @@ extension WindowPreferences {
         if let stageLens { props["stage-lens"] = .string(stageLens.rawValue) }
 
         var children: [KDLNode] = []
+        // 操作画面の Style 属性群（design/20）。属性を足すときは style ノードの prop を増やす
+        if let composeDestination {
+            children.append(KDLNode(name: "style", props: ["compose-destination": .string(composeDestination.rawValue)]))
+        }
+        if composeSplit != nil || composeFocusCollapsed != nil || composeFocusTabs != nil {
+            var composeProps: [String: KDLValue] = [:]
+            if let composeSplit, composeSplit.isFinite { composeProps["split"] = .double(composeSplit) }
+            if let composeFocusCollapsed { composeProps["focus-collapsed"] = .bool(composeFocusCollapsed) }
+            var composeChildren: [KDLNode] = []
+            if let tabs = composeFocusTabs, !tabs.orderedIDs.isEmpty {
+                var tabProps: [String: KDLValue] = [:]
+                if let active = tabs.activeID { tabProps["active"] = .string(active.uuidString) }
+                if let preview = tabs.previewID { tabProps["preview"] = .string(preview.uuidString) }
+                composeChildren.append(KDLNode(
+                    name: "focus-tabs", props: tabProps,
+                    children: tabs.pinnedIDs.map { KDLNode(name: "pin", args: [.string($0.uuidString)]) }))
+            }
+            children.append(KDLNode(name: "compose", props: composeProps, children: composeChildren))
+        }
         if let frame, frame.allSatisfy(\.isFinite) {
             children.append(KDLNode(name: "frame", args: frame.map(KDLValue.double)))
         }
@@ -667,6 +698,24 @@ extension WindowPreferences {
         prefs.cueOutput = CueOutputDestination(persistedString: root["cue-output"]?.stringValue)
         if let raw = root["stage-lens"]?.stringValue {
             prefs.stageLens = CUStageLens(rawValue: raw)
+        }
+
+        // 操作画面（design/20）— 未知の値・壊れた UUID は捨てて読み続ける（fail-open）
+        if let style = root.child(named: "style"), let raw = style["compose-destination"]?.stringValue {
+            prefs.composeDestination = ComposeDestinationAnchor(rawValue: raw)
+        }
+        if let compose = root.child(named: "compose") {
+            prefs.composeSplit = compose["split"]?.doubleValue.flatMap { $0.isFinite ? $0 : nil }
+            prefs.composeFocusCollapsed = compose["focus-collapsed"]?.boolValue
+            if let tabsNode = compose.child(named: "focus-tabs") {
+                let pinned = tabsNode.children(named: "pin").compactMap {
+                    $0.args.first?.stringValue.flatMap(UUID.init(uuidString:))
+                }
+                let preview = tabsNode["preview"]?.stringValue.flatMap(UUID.init(uuidString:))
+                let active = tabsNode["active"]?.stringValue.flatMap(UUID.init(uuidString:))
+                let tabs = CUPinnableTabState(pinnedIDs: pinned, previewID: preview, activeID: active)
+                prefs.composeFocusTabs = tabs.orderedIDs.isEmpty ? nil : tabs
+            }
         }
 
         if let frameNode = root.child(named: "frame") {
@@ -940,6 +989,66 @@ final class WindowPlacementController: ObservableObject {
             guard stored != prefs.cueOutput else { return }
             objectWillChange.send()
             prefs.cueOutput = stored
+            scheduleSave()
+        }
+    }
+
+    // MARK: - Compose（design/20。すべて window.kdl = マシン固有）
+
+    /// `設定 > 操作画面 > Style`: Compose の音の出口（MASTER）の縦位置。既定 middle は書かない
+    var composeDestinationAnchor: ComposeDestinationAnchor {
+        get { prefs.composeDestination ?? .default }
+        set {
+            let stored: ComposeDestinationAnchor? = newValue == .default ? nil : newValue
+            guard stored != prefs.composeDestination else { return }
+            objectWillChange.send()
+            prefs.composeDestination = stored
+            scheduleSave()
+        }
+    }
+
+    static let defaultComposeSplit: Double = 0.58
+    static let minComposeSplit: Double = 0.2
+    static let maxComposeSplit: Double = 0.85
+
+    /// Compose 上段（Node Flow）の高さの比率。ドラッグを**離したとき**だけ書く（sidebar 幅と同じ作法）
+    var composeSplitRatio: Double {
+        get { Self.clampComposeSplit(prefs.composeSplit ?? Self.defaultComposeSplit) }
+        set {
+            let clamped = Self.clampComposeSplit(newValue)
+            let stored: Double? = clamped == Self.defaultComposeSplit ? nil : clamped  // 既定は書かない
+            guard stored != prefs.composeSplit else { return }
+            objectWillChange.send()
+            prefs.composeSplit = stored
+            scheduleSave()
+        }
+    }
+
+    static func clampComposeSplit(_ value: Double) -> Double {
+        guard value.isFinite else { return minComposeSplit }
+        return min(max(value, minComposeSplit), maxComposeSplit)
+    }
+
+    /// Compose 下段 FocusGroup の 0pt 折りたたみ
+    var composeFocusCollapsed: Bool {
+        get { prefs.composeFocusCollapsed ?? false }
+        set {
+            let stored: Bool? = newValue ? true : nil
+            guard stored != prefs.composeFocusCollapsed else { return }
+            objectWillChange.send()
+            prefs.composeFocusCollapsed = stored
+            scheduleSave()
+        }
+    }
+
+    /// Compose 下段 FocusGroup のピン留めタブ
+    var composeFocusTabs: CUPinnableTabState<UUID> {
+        get { prefs.composeFocusTabs ?? CUPinnableTabState() }
+        set {
+            let stored: CUPinnableTabState<UUID>? = newValue.orderedIDs.isEmpty ? nil : newValue
+            guard stored != prefs.composeFocusTabs else { return }
+            objectWillChange.send()
+            prefs.composeFocusTabs = stored
             scheduleSave()
         }
     }

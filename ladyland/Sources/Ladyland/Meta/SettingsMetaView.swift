@@ -157,6 +157,11 @@ struct SettingsMetaView: View {
                 AppearanceSettingsView()
                     .padding(CreoUITokens.spacingL)
             }
+        case .workspace:
+            ScrollView {
+                WorkspaceSettingsView()
+                    .padding(CreoUITokens.spacingL)
+            }
         case .window:
             ScrollView {
                 WindowSettingsView()

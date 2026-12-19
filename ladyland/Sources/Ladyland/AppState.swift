@@ -7,6 +7,7 @@
 
 import AVFoundation
 import Combine
+import CreoUI
 import KeystageKit
 import Lpd8Kit
 import RotoKit
@@ -339,7 +340,7 @@ final class AppState: ObservableObject {
     @Published var isMasterStripFocused: Bool = false
 
     /// focus pane が担当中のプラグイン個体 ID（切替時に前の借用を返す）
-    private var focusPaneNodeID: UUID?
+    private(set) var focusPaneNodeID: UUID?
 
     /// 選択スクラブ（VALUE エンコーダー連打）中に VC 取得を蹴りまくらない
     /// ためのデバウンス
@@ -366,6 +367,7 @@ final class AppState: ObservableObject {
             shortcutDisplayStore: shortcutDisplayStore)
         applyTempoToInstruments()
         bindSignalProbe()
+        bindComposeFocus()
         storyController.loop = storyController.document == StarterSet.story
         configureStory()
         // 入れ子 ObservableObject の変更転送: rack.selected 等の変更を
@@ -1191,6 +1193,8 @@ final class AppState: ObservableObject {
                 // 中途半端なラックを書いて構成を壊さない
                 autosaveReady = true
                 canLoadStarterSet = true
+                pruneComposeFocusTabs()
+                refreshFocusPane(afterDebounce: false)
             }
             return restoreTask
         } else if automaticallyLoadsStarterSet {
@@ -1273,6 +1277,7 @@ final class AppState: ObservableObject {
             updateRouting()
             autosaveReady = true
             saveRack(refresh: .all, synchronous: true)
+            pruneComposeFocusTabs()
         } catch is CancellationError {
             return
         } catch {
@@ -1454,6 +1459,7 @@ final class AppState: ObservableObject {
                     )
                 }
                 updateRouting()
+                pruneComposeFocusTabs()  // 差し替えで消えた旧音源のタブを掃除
                 if let newInst = slot.instrumentNode {
                     slot.focusedNodeID = newInst.id
                     editors.refreshThumbnail(for: newInst, slotIndex: slot.index)
@@ -1484,6 +1490,7 @@ final class AppState: ObservableObject {
         }
         rack.unload(slot)
         updateRouting()  // 割当が消える = 横取り集合も変わる
+        pruneComposeFocusTabs()
         scheduleAutosave()  // [常時保存 29] 席を空にする
     }
 
@@ -1518,6 +1525,7 @@ final class AppState: ObservableObject {
             }
             await rack.loadDefault(on: slot)
             updateRouting()  // 割当が変わる = 横取り集合も変わる
+            pruneComposeFocusTabs()
             editors.refreshThumbnail(for: slot)
             if slot.index == rack.selected {
                 refreshFocusPane(afterDebounce: false)
@@ -1538,6 +1546,7 @@ final class AppState: ObservableObject {
             }
             await rack.activateDraft(withID: draft.id, on: slot)
             updateRouting()
+            pruneComposeFocusTabs()
             editors.refreshThumbnail(for: slot)
             if slot.index == rack.selected {
                 refreshFocusPane(afterDebounce: false)
@@ -1631,6 +1640,7 @@ final class AppState: ObservableObject {
         }
         rack.clearMasterAudioFX()
         objectWillChange.send()
+        pruneComposeFocusTabs()
         scheduleAutosave()
     }
 
@@ -2218,6 +2228,7 @@ final class AppState: ObservableObject {
             refreshFocusPane(afterDebounce: false)
         }
         objectWillChange.send()
+        pruneComposeFocusTabs()
         scheduleAutosave()
     }
 
@@ -2233,6 +2244,7 @@ final class AppState: ObservableObject {
             refreshFocusPane(afterDebounce: false)
         }
         objectWillChange.send()
+        pruneComposeFocusTabs()
         scheduleAutosave()
     }
 
@@ -2247,6 +2259,7 @@ final class AppState: ObservableObject {
             refreshFocusPane(afterDebounce: false)
         }
         objectWillChange.send()
+        pruneComposeFocusTabs()
         scheduleAutosave()
     }
 
@@ -2311,6 +2324,7 @@ final class AppState: ObservableObject {
     }
 
     private func activeFocusedPluginNode() -> PluginNode? {
+        if let resolved = composeCustodyNode() { return resolved }
         if isMasterStripFocused {
             return rack.masterStrip.focusedNode
         }
@@ -2325,6 +2339,9 @@ final class AppState: ObservableObject {
     private func applyFocusPane() {
         let targetNode = activeFocusedPluginNode()
         let slotIndex: Int? = {
+            if case .composeTab(let id) = composeFocusCustody {
+                return rack.slots.first { slot in slot.allNodes.contains { $0.id == id } }?.index
+            }
             if !isMasterStripFocused, case .track(let index) = rack.activeStrip { return index }
             return nil
         }()
@@ -2341,6 +2358,130 @@ final class AppState: ObservableObject {
         if view !== focusPaneView {
             focusPaneView = view
         }
+    }
+
+    // MARK: - Compose 下段 FocusGroup（design/20 §6）
+
+    /// いま AU GUI を貸すノードの決定（Compose 下段は `rack.selected` を奪わない）
+    var composeFocusCustody: ComposeFocusCustody.Target {
+        let tabs = windowPlacement.composeFocusTabs
+        return ComposeFocusCustody.resolve(
+            workspaceTab: incomingWorkspaceTab ?? windowPlacement.workspaceTab,
+            focusGroupCollapsed: windowPlacement.composeFocusCollapsed,
+            activeID: tabs.activeID,
+            isLive: { [weak self] in self?.pluginNode(withID: $0) != nil })
+    }
+
+    var composeFocusTabState: CUPinnableTabState<UUID> { windowPlacement.composeFocusTabs }
+
+    /// ステージ切替の通知中だけ立つ「切替先」— `$stageShell` は値の格納前に流れるため、
+    /// 切替先で custody を解決して同期的に付け替える（1 フレームでも旧ノードの view を別ステージに映さない）
+    private var incomingWorkspaceTab: WorkspaceTab?
+
+    /// Compose の custody を通した上での「いま AU GUI を貸すノード」。nil = Compose 以外（従来の解決へ）
+    private func composeCustodyNode() -> PluginNode?? {
+        switch composeFocusCustody {
+        case .composeTab(let id): return .some(pluginNode(withID: id))
+        case .composeEmpty: return .some(nil)
+        case .legacy: return nil
+        }
+    }
+
+    /// ラック全体（Track 0..<64 / Drum / Bus 1–8 / Master）から個体を引く
+    func pluginNode(withID id: UUID) -> PluginNode? {
+        for slot in rack.slots + [rack.drumSlot] {
+            if let node = slot.allNodes.first(where: { $0.id == id }) { return node }
+        }
+        for bus in rack.buses {
+            if let node = bus.audioFXNodes.first(where: { $0.id == id }) { return node }
+        }
+        return rack.masterStrip.audioFXNodes.first { $0.id == id }
+    }
+
+    /// ノードの所属（タブの subtitle 用: パート名 / Bus 名 / Master）
+    func composeOwnerTitle(of id: UUID) -> String? {
+        for slot in rack.slots where slot.allNodes.contains(where: { $0.id == id }) {
+            return slot.customName ?? "T\(slot.index + 1)"
+        }
+        if rack.drumSlot.allNodes.contains(where: { $0.id == id }) {
+            return rack.drumSlot.customName ?? "Drum"
+        }
+        if let bus = rack.buses.first(where: { $0.audioFXNodes.contains { $0.id == id } }) {
+            return bus.busName
+        }
+        if rack.masterStrip.audioFXNodes.contains(where: { $0.id == id }) { return "Master" }
+        return nil
+    }
+
+    var liveComposeNodeIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        for slot in rack.slots + [rack.drumSlot] { ids.formUnion(slot.allNodes.map(\.id)) }
+        for bus in rack.buses { ids.formUnion(bus.audioFXNodes.map(\.id)) }
+        ids.formUnion(rack.masterStrip.audioFXNodes.map(\.id))
+        return ids
+    }
+
+    private func updateComposeFocusTabs(_ change: (inout CUPinnableTabState<UUID>) -> Void) {
+        var tabs = windowPlacement.composeFocusTabs
+        change(&tabs)
+        guard tabs != windowPlacement.composeFocusTabs else { return }
+        windowPlacement.composeFocusTabs = tabs
+        refreshFocusPane(afterDebounce: false)
+    }
+
+    /// シングルクリック: 下段のプレビュー枠へ追従（ピン留め済みならそのタブを表示）
+    func composeFocus(_ id: UUID) {
+        updateComposeFocusTabs { $0.focus(id) }
+    }
+
+    /// ダブルクリック / ピンアイコン: 下段にピン留め
+    func composePin(_ id: UUID) {
+        updateComposeFocusTabs { $0.pin(id) }
+    }
+
+    func composeTogglePin(_ id: UUID) {
+        updateComposeFocusTabs { $0.togglePin(id) }
+    }
+
+    func composeCloseTab(_ id: UUID) {
+        updateComposeFocusTabs { $0.close(id) }
+    }
+
+    func setComposeFocusCollapsed(_ collapsed: Bool) {
+        guard windowPlacement.composeFocusCollapsed != collapsed else { return }
+        windowPlacement.composeFocusCollapsed = collapsed
+        refreshFocusPane(afterDebounce: false)
+    }
+
+    /// 削除・アンロード・復元で消えたノードのタブを掃除する。
+    /// ⚠️ 復元が終わるまでは呼ばない（途中のラックで全部消してしまう）
+    func pruneComposeFocusTabs() {
+        guard autosaveReady else { return }
+        let next = ComposeFocusCustody.pruned(windowPlacement.composeFocusTabs, liveIDs: liveComposeNodeIDs)
+        guard next != windowPlacement.composeFocusTabs else { return }
+        windowPlacement.composeFocusTabs = next
+        // 表示中のタブが消えて隣へ寄った — 新しい activeID のノードを借り直す
+        refreshFocusPane(afterDebounce: false)
+    }
+
+    /// 現在の物理操作面（ROTO / Keystage の現ページ）に割り当てのあるノード → その席。
+    /// Compose のモジュールカードはこれで常時 `+Z` に浮上する（寸法は不変）
+    func composeKnobBindings() -> [UUID: [ComposeKnobBinding]] {
+        let page = activeKnobPage ?? rotoPage
+        let seats = KnobPages.page(page)
+        let strip = rack.activeKnobStrip
+        var result: [UUID: [ComposeKnobBinding]] = [:]
+        for mapping in strip.knobMappings where seats.contains(mapping.knob) {
+            guard let nodeID = mapping.nodeID ?? strip.defaultMacroNodeID else { continue }
+            let parameter = strip.parameter(for: mapping)
+            let label = KnobLabel.resolve(
+                alias: mapping.alias, live: parameter?.displayName, remembered: mapping.name)
+                ?? FaceKnobAssignment.ctrlLabel(mapping.knob)
+            result[nodeID, default: []].append(ComposeKnobBinding(
+                position: KnobPages.index(forCC: mapping.knob) ?? 0, address: mapping.address,
+                label: label, parameter: parameter))
+        }
+        return result.mapValues { $0.sorted { $0.position < $1.position } }
     }
 
     // MARK: - lldata スナップショット（持ち出す姿。mako 要望 2026-08-02）
@@ -2439,6 +2580,7 @@ final class AppState: ObservableObject {
             updateRouting()
             pushBaseColors()
             saveRack(refresh: .all)  // 入れた音色を SSOT にも書く
+            pruneComposeFocusTabs()
             NSLog("lldata applied: %d slots", partial.slots.count)
         }
     }
@@ -2544,6 +2686,7 @@ final class AppState: ObservableObject {
     }
 
     private var currentFocusedPluginNode: PluginNode? {
+        if let resolved = composeCustodyNode() { return resolved }
         if isMasterStripFocused {
             return rack.masterStrip.focusedNode
         }
@@ -2603,6 +2746,21 @@ final class AppState: ObservableObject {
     func setCueOutputDestination(_ destination: CueOutputDestination) {
         windowPlacement.cueOutputDestination = destination
         rack.signalProbe.setDestination(destination)
+    }
+
+    /// Compose ⇄ 他ステージの切替で、AU GUI の貸出先（下段 FocusGroup / 従来の focus pane）を付け替える
+    private func bindComposeFocus() {
+        windowPlacement.$stageShell
+            .map(\.workspaceTab)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] tab in
+                guard let self else { return }
+                incomingWorkspaceTab = tab
+                refreshFocusPane(afterDebounce: false)
+                incomingWorkspaceTab = nil
+            }
+            .store(in: &cancellables)
     }
 
     /// Roving Probe の配線: 保存済み Cue 出力先の復元と、Play ステージの自動解除ガード
