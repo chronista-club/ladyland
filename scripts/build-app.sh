@@ -22,13 +22,23 @@
 #   scripts/build-app.sh --mas-pkg    # 提出用 pkg 必須（署名・profile 不足なら失敗）
 #   scripts/build-app.sh --dist       # 配布物を作る（公証 + staple + DMG）
 #   scripts/build-app.sh --publish    # --dist + その tag の Release へ DMG と署名付き appcast を添付
-#   scripts/build-app.sh --reinstall  # 開発の輪: 終了 → ビルド → 差し替え → 起動
+#   scripts/build-app.sh --reinstall  # 開発の輪: ビルド → 検証 → 終了 → 差し替え → 起動
+#
+#   scripts/build-app.sh --phase <build|verify|swap|launch|preflight-dist|dist>
+#     1 段だけ実行する（VP Chains app:build / app:swap / app:dist が段ごとに呼ぶ）。
+#     他のモード引数とは併用できない。
+#
+# 隔離テスト用の差し替え先（scripts/test-app-chains.py が使う）:
+#   LADYLAND_DIST_DIR          既定 ./dist
+#   LADYLAND_INSTALL_APP_PATH  既定 /Applications/Ladyland.app
 #
 # --publish は **HEAD が tag の上にあるとき**だけ通す（`git describe --exact-match`）。
 # tag の無いビルドを tag の名前で配ると「どの版か」が追えなくなる。Release が
 # 無ければ作る（`-` を含む tag は pre-release）。既存の asset は --clobber で差し替え。
 #
 # --reinstall は「今動いているのを正しく終わらせてから入れ替える」ための道。
+# 止めるのは**ビルドと検証が済んだ後**（swap 段）だけ — 無音は最後の数秒に収める。
+# 壊れた / 未ビルドの dist では、稼働中のアプリに quit すら送らない。
 # ⚠️ kill ではなく **AppleScript quit** を使う — willTerminate が走らないと
 # 終了時保存（ラック構成・音色・ウィンドウ配置）が落ちる（design/06 §8）。
 # プロセスが消えるのを待ってから置き換える（走っている .app を rm すると壊す）。
@@ -49,15 +59,22 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PACKAGE_DIR="$REPO_ROOT/ladyland"
-DIST="$REPO_ROOT/dist"
-APP="$DIST/Ladyland.app"
-CONTENTS="$APP/Contents"
+DIST="${LADYLAND_DIST_DIR:-$REPO_ROOT/dist}"
+case "$DIST" in /*) ;; *) DIST="$PWD/$DIST" ;; esac
+INSTALL_APP="${LADYLAND_INSTALL_APP_PATH:-/Applications/Ladyland.app}"
 NOTARY_PROFILE="${LADYLAND_NOTARY_PROFILE:-ladyland}"
 SPARKLE_BIN="$PACKAGE_DIR/.build/artifacts/sparkle/Sparkle/bin"
 SPARKLE_ACCOUNT="ladyland"
 # 秘密鍵の正本は 1Password（Engineering）。ビルド Mac は login Keychain に取り込む。
 SPARKLE_PUBLIC_KEY="ZZoBmytC4vFPIV5Od+PLOFVX0bdp5pBOVTGVsDbxkvc="
 FEED_URL="https://github.com/chronista-club/ladyland/releases/latest/download/appcast.xml"
+
+# dist の実パス（ps が返すのは symlink を解いたパス — dist で走るアプリの照合に使う）
+set_dist_paths() {
+    if [ -d "$DIST" ]; then DIST="$(cd -P "$DIST" && pwd)"; fi
+    APP="$DIST/Ladyland.app"
+}
+set_dist_paths
 
 INSTALL=0
 RUN=0
@@ -66,8 +83,9 @@ PUBLISH=0
 REINSTALL=0
 MAS=0
 MAS_PKG=0
-for arg in "$@"; do
-    case "$arg" in
+PHASE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
         --mas) MAS=1 ;;
         --mas-pkg) MAS=1; MAS_PKG=1 ;;
         --install) INSTALL=1 ;;
@@ -75,9 +93,24 @@ for arg in "$@"; do
         --dist) MAKE_DIST=1 ;;
         --publish) PUBLISH=1; MAKE_DIST=1 ;;
         --reinstall) REINSTALL=1; INSTALL=1 ;;
-        *) echo "不明な引数: $arg" >&2; exit 2 ;;
+        --phase)
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "--phase には段の名前が要ります" >&2; exit 2; }
+            PHASE="$2"; shift ;;
+        *) echo "不明な引数: $1" >&2; exit 2 ;;
     esac
+    shift
 done
+
+if [ -n "$PHASE" ]; then
+    if [ "$MAS" = "1" ] || [ "$MAKE_DIST" = "1" ] || [ "$INSTALL" = "1" ] || [ "$RUN" = "1" ]; then
+        echo "--phase は --reinstall / --install / --run / --dist / --publish / --mas / --mas-pkg と併用できません" >&2
+        exit 2
+    fi
+    case "$PHASE" in
+        build|verify|swap|launch|preflight-dist|dist) ;;
+        *) echo "不明な --phase: $PHASE（build / verify / swap / launch / preflight-dist / dist）" >&2; exit 2 ;;
+    esac
+fi
 
 if [ "$MAS" = "1" ] && { [ "$MAKE_DIST" = "1" ] || [ "$INSTALL" = "1" ] || [ "$RUN" = "1" ]; }; then
     echo "--mas / --mas-pkg は --dist / --publish / --install / --reinstall / --run と併用できません" >&2
@@ -120,72 +153,112 @@ if [ "$PUBLISH" = "1" ]; then
     fi
 fi
 
-# --reinstall: ビルドの前に、走っているアプリを**正しく**終わらせる。
+# --------------------------------------------------------------------------
+# 共通部品
+# --------------------------------------------------------------------------
+
+# 走っている Ladyland の .app パスを 1 行ずつ。$1 を渡すとそのバンドルだけ
+running_bundles() {
+    local only="${1:-}" pid bundle
+    { pgrep -x Ladyland || true; } | while read -r pid; do
+        bundle=$(ps -p "$pid" -o command= | sed 's|/Contents/MacOS/Ladyland$||')
+        [ -n "$bundle" ] || continue
+        if [ -z "$only" ] || [ "$bundle" = "$only" ]; then echo "$bundle"; fi
+    done
+}
+
+# 走っている Ladyland を**正しく**終わらせる（$1 を渡すとそのバンドルだけ）。
 # ⚠️ dist と /Applications の同名バンドルが併存すると、名前指定の quit は
 # **片方にしか届かない**（二重起動の実例 2026-08-12 — MIDI とシリアルを
 # 取り合う）。プロセスごとにバンドルパスへ向けて quit する
-if [ "$REINSTALL" = "1" ]; then
-    if pgrep -x Ladyland >/dev/null; then
-        echo "==> 動いている Ladyland を終了（終了時保存を走らせる）"
-        pgrep -x Ladyland | while read -r pid; do
-            bundle=$(ps -p "$pid" -o command= | sed 's|/Contents/MacOS/Ladyland$||')
-            if [ -n "$bundle" ]; then
-                osascript -e "tell application \"$bundle\" to quit" 2>/dev/null || true
-            fi
-        done
-        # 保存が要るので気長に待つ。ただし無限には待たない
-        for _ in $(seq 1 40); do
-            pgrep -x Ladyland >/dev/null || break
-            sleep 0.5
-        done
-        if pgrep -x Ladyland >/dev/null; then
-            echo "⚠️ 20 秒待っても終了しません。走っている .app を置き換えると壊れるので中止します。" >&2
-            echo "   手で ⌘Q してから、もう一度実行してください。" >&2
-            exit 1
-        fi
-        echo "    終了を確認"
+quit_ladyland() {
+    local only="${1:-}" bundles bundle
+    bundles="$(running_bundles "$only")"
+    [ -n "$bundles" ] || return 0
+    echo "==> 動いている Ladyland を終了（終了時保存を走らせる）"
+    while read -r bundle; do
+        osascript -e "tell application \"$bundle\" to quit" 2>/dev/null || true
+    done <<< "$bundles"
+    # 保存が要るので気長に待つ。ただし無限には待たない
+    for _ in $(seq 1 40); do
+        [ -n "$(running_bundles "$only")" ] || break
+        sleep 0.5
+    done
+    if [ -n "$(running_bundles "$only")" ]; then
+        echo "⚠️ 20 秒待っても終了しません。走っている .app を置き換えると壊れるので中止します。" >&2
+        echo "   手で ⌘Q してから、もう一度実行してください。" >&2
+        exit 1
     fi
-fi
+    echo "    終了を確認"
+}
+
+# 中身の揃ったバンドルか（未ビルド / 組みかけの dist を先へ流さない）
+require_bundle() {
+    if [ ! -f "$1/Contents/Info.plist" ] || [ ! -x "$1/Contents/MacOS/Ladyland" ]; then
+        echo "バンドルがありません（未ビルドか組みかけ）: $1" >&2
+        echo "  先に scripts/build-app.sh --phase build を実行してください" >&2
+        exit 1
+    fi
+}
 
 # バージョンは git から採る（タグが無ければコミット数 + 短縮ハッシュ）
-cd "$REPO_ROOT"
-SHORT_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo "0.1.0")"
-# Sparkle の版比較には単調増加する整数を使う。commit は別のキーへ。
-BUILD_VERSION="$(git rev-list --count HEAD)"
-BUILD_COMMIT="$(git rev-parse --short HEAD)"
+compute_version() {
+    SHORT_VERSION="$(git -C "$REPO_ROOT" describe --tags --abbrev=0 2>/dev/null || echo "0.1.0")"
+    # Sparkle の版比較には単調増加する整数を使う。commit は別のキーへ。
+    BUILD_VERSION="$(git -C "$REPO_ROOT" rev-list --count HEAD)"
+    BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+}
 
-echo "==> release ビルド"
-cd "$PACKAGE_DIR"
-swift build -c release --product Ladyland
-BIN_DIR="$(swift build -c release --product Ladyland --show-bin-path)"
-BINARY="$BIN_DIR/Ladyland"
-test -x "$BINARY" || { echo "バイナリが見つかりません: $BINARY" >&2; exit 1; }
-if [ "$MAS" = "0" ]; then
-    test -d "$BIN_DIR/Sparkle.framework" || { echo "Sparkle.framework がありません" >&2; exit 1; }
-fi
-if [ "$PUBLISH" = "1" ]; then
-    SIGNING_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p)"
-    [ "$SIGNING_PUBLIC_KEY" = "$SPARKLE_PUBLIC_KEY" ] || {
-        echo "Sparkle の署名鍵がアプリの公開鍵と一致しません。docs/distribute.md を確認してください" >&2
-        exit 1
-    }
-fi
+resolve_identity() {
+    IDENTITY="${LADYLAND_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -nE '/"Developer ID Application:/s/.*"(.*)"/\1/p' | head -1)}"
+}
 
-echo "==> バンドルを組む"
-rm -rf "$APP"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks"
-cp "$BINARY" "$CONTENTS/MacOS/Ladyland"
-if [ "$MAS" = "0" ]; then
-    ditto "$BIN_DIR/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
-    install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/Ladyland"
-fi
+# --------------------------------------------------------------------------
+# 段: build — dist/Ladyland.app を組んで署名する（/Applications の方には触れない）
+# --------------------------------------------------------------------------
+phase_build() {
+    compute_version
+    echo "==> release ビルド"
+    cd "$PACKAGE_DIR"
+    swift build -c release --product Ladyland
+    BIN_DIR="$(swift build -c release --product Ladyland --show-bin-path)"
+    BINARY="$BIN_DIR/Ladyland"
+    test -x "$BINARY" || { echo "バイナリが見つかりません: $BINARY" >&2; exit 1; }
+    if [ "$MAS" = "0" ]; then
+        test -d "$BIN_DIR/Sparkle.framework" || { echo "Sparkle.framework がありません" >&2; exit 1; }
+    fi
+    if [ "$PUBLISH" = "1" ]; then
+        SIGNING_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p)"
+        [ "$SIGNING_PUBLIC_KEY" = "$SPARKLE_PUBLIC_KEY" ] || {
+            echo "Sparkle の署名鍵がアプリの公開鍵と一致しません。docs/distribute.md を確認してください" >&2
+            exit 1
+        }
+    fi
 
-echo "==> AppIcon を生成"
-ICONSET="$(mktemp -d)/Ladyland.iconset"
-swift "$REPO_ROOT/scripts/make-appicon.swift" "$ICONSET" "$REPO_ROOT/assets/brand/source.svg" >/dev/null
-iconutil -c icns "$ICONSET" -o "$CONTENTS/Resources/AppIcon.icns"
+    # 組み立てと署名はステージングで行い、仕上がってから dist へ入れ替える
+    # （途中で落ちても前回の dist/Ladyland.app は壊れない）
+    mkdir -p "$DIST"
+    set_dist_paths
+    local staging="$DIST/.staging"
+    local stage_app="$staging/Ladyland.app"
+    local contents="$stage_app/Contents"
+    echo "==> バンドルを組む"
+    rm -rf "$staging"
+    mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
+    cp "$BINARY" "$contents/MacOS/Ladyland"
+    if [ "$MAS" = "0" ]; then
+        ditto "$BIN_DIR/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
+        install_name_tool -add_rpath "@executable_path/../Frameworks" "$contents/MacOS/Ladyland"
+    fi
 
-cat > "$CONTENTS/Info.plist" <<PLIST
+    echo "==> AppIcon を生成"
+    local iconset
+    iconset="$(mktemp -d)/Ladyland.iconset"
+    swift "$REPO_ROOT/scripts/make-appicon.swift" "$iconset" "$REPO_ROOT/assets/brand/source.svg" >/dev/null
+    iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
+
+    cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -211,55 +284,97 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
-if [ "$MAS" = "1" ]; then
-    /usr/libexec/PlistBuddy -c 'Add :ITSAppUsesNonExemptEncryption bool false' "$CONTENTS/Info.plist"
-    AU_OUT_OF_PROCESS=false
-    if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then AU_OUT_OF_PROCESS=true; fi
-    /usr/libexec/PlistBuddy -c "Add :LadylandAUOutOfProcess bool $AU_OUT_OF_PROCESS" "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Ladyland uses audio input for live performance.' "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :NSLocalNetworkUsageDescription string Ladyland connects to your local MIDI and performance services.' "$CONTENTS/Info.plist"
-else
-    /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $FEED_URL" "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :SUEnableAutomaticChecks bool true' "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :SUScheduledCheckInterval integer 86400' "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :SUAllowsAutomaticUpdates bool false' "$CONTENTS/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Add :SUAutomaticallyUpdate bool false' "$CONTENTS/Info.plist"
-fi
+    if [ "$MAS" = "1" ]; then
+        /usr/libexec/PlistBuddy -c 'Add :ITSAppUsesNonExemptEncryption bool false' "$contents/Info.plist"
+        AU_OUT_OF_PROCESS=false
+        if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then AU_OUT_OF_PROCESS=true; fi
+        /usr/libexec/PlistBuddy -c "Add :LadylandAUOutOfProcess bool $AU_OUT_OF_PROCESS" "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Ladyland uses audio input for live performance.' "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :NSLocalNetworkUsageDescription string Ladyland connects to your local MIDI and performance services.' "$contents/Info.plist"
+    else
+        /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $FEED_URL" "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :SUEnableAutomaticChecks bool true' "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :SUScheduledCheckInterval integer 86400' "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :SUAllowsAutomaticUpdates bool false' "$contents/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Add :SUAutomaticallyUpdate bool false' "$contents/Info.plist"
+    fi
 
-# 署名: Developer ID があればそれを使い、無ければ ad-hoc に落ちる。
-#
-# Developer ID + Hardened Runtime にすると**公証に出せる** = 他の Mac へ
-# 配れる（AirDrop / ダウンロードで付く quarantine を Gatekeeper が通す）。
-# 自分の Mac でビルドして自分で使うだけなら ad-hoc で足りる。
-#
-# ⚠️ Hardened Runtime は既定で library validation を効かせ、**別 Team の
-# dylib（= 第三者 AU プラグイン）の読み込みを拒否する**。ladyland は AU ホスト
-# なので Ladyland.entitlements で明示的に外す（DAW が軒並みそうしているのと同じ）。
-if [ "$MAS" = "1" ]; then
-    # find-identity の検索結果が 0 件でも set -e / pipefail で終了しない。
-    IDENTITY="${LADYLAND_MAS_APP_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
-        | sed -nE '/"(3rd Party Mac Developer Application|Apple Distribution):/s/.*"(.*)"/\1/p' | head -1)}"
-    IDENTITY="${IDENTITY:--}"
-    MAS_PROFILE="${LADYLAND_MAS_PROFILE:-$HOME/.config/ladyland/mas.provisionprofile}"
-    if [ -n "${LADYLAND_MAS_PROFILE:-}" ] && [ ! -f "$MAS_PROFILE" ]; then
-        echo "LADYLAND_MAS_PROFILE が見つかりません: $MAS_PROFILE" >&2
-        exit 1
+    # 署名: Developer ID があればそれを使い、無ければ ad-hoc に落ちる。
+    #
+    # Developer ID + Hardened Runtime にすると**公証に出せる** = 他の Mac へ
+    # 配れる（AirDrop / ダウンロードで付く quarantine を Gatekeeper が通す）。
+    # 自分の Mac でビルドして自分で使うだけなら ad-hoc で足りる。
+    #
+    # ⚠️ Hardened Runtime は既定で library validation を効かせ、**別 Team の
+    # dylib（= 第三者 AU プラグイン）の読み込みを拒否する**。ladyland は AU ホスト
+    # なので Ladyland.entitlements で明示的に外す（DAW が軒並みそうしているのと同じ）。
+    if [ "$MAS" = "1" ]; then
+        # find-identity の検索結果が 0 件でも set -e / pipefail で終了しない。
+        IDENTITY="${LADYLAND_MAS_APP_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+            | sed -nE '/"(3rd Party Mac Developer Application|Apple Distribution):/s/.*"(.*)"/\1/p' | head -1)}"
+        IDENTITY="${IDENTITY:--}"
+        MAS_PROFILE="${LADYLAND_MAS_PROFILE:-$HOME/.config/ladyland/mas.provisionprofile}"
+        if [ -n "${LADYLAND_MAS_PROFILE:-}" ] && [ ! -f "$MAS_PROFILE" ]; then
+            echo "LADYLAND_MAS_PROFILE が見つかりません: $MAS_PROFILE" >&2
+            exit 1
+        fi
+        cp "$REPO_ROOT/scripts/Ladyland-mas.entitlements" "$MAS_TEMP/app.entitlements"
+        if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then
+            /usr/libexec/PlistBuddy -c 'Delete :com.apple.security.temporary-exception.audio-unit-host' "$MAS_TEMP/app.entitlements"
+        fi
+        if [ -f "$MAS_PROFILE" ]; then
+            # profile の App ID / Team ID を署名へ引き継ぐ（TestFlight の識別に必要）。
+            security cms -D -i "$MAS_PROFILE" > "$MAS_TEMP/profile.plist"
+            python3 "$REPO_ROOT/scripts/mas-profile.py" "$MAS_TEMP/profile.plist" "$MAS_TEMP/app.entitlements"
+            cp "$MAS_PROFILE" "$contents/embedded.provisionprofile"
+        fi
+        echo "==> MAS 署名: $IDENTITY"
+        codesign --force --sign "$IDENTITY" --entitlements "$MAS_TEMP/app.entitlements" "$stage_app"
+    else
+        resolve_identity
+        if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
+            echo "==> Developer ID で署名 + Hardened Runtime"
+            echo "    $IDENTITY"
+            # Sparkle のネストした実行ファイルを内側から署名。Downloader の entitlements は保持。
+            local spk="$contents/Frameworks/Sparkle.framework/Versions/B"
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$spk/XPCServices/Installer.xpc"
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" --preserve-metadata=entitlements "$spk/XPCServices/Downloader.xpc"
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$spk/Autoupdate"
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$spk/Updater.app"
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$contents/Frameworks/Sparkle.framework"
+            codesign --force --options runtime \
+                --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
+                --sign "$IDENTITY" "$contents/MacOS/Ladyland"
+            codesign --force --options runtime \
+                --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
+                --sign "$IDENTITY" "$stage_app"
+        else
+            echo "==> ad-hoc 署名（Developer ID 未指定、または LADYLAND_SIGN_IDENTITY=-）"
+            codesign --force --deep --sign - "$stage_app" 2>/dev/null
+        fi
     fi
-    cp "$REPO_ROOT/scripts/Ladyland-mas.entitlements" "$MAS_TEMP/app.entitlements"
-    if [ "${LADYLAND_AU_OUT_OF_PROCESS:-0}" = "1" ]; then
-        /usr/libexec/PlistBuddy -c 'Delete :com.apple.security.temporary-exception.audio-unit-host' "$MAS_TEMP/app.entitlements"
+
+    # dist の方が過去の --run で走っていたら、それだけ終わらせてから入れ替える
+    # （走っている .app を rm すると壊す）。/Applications の方は止めない
+    quit_ladyland "$APP"
+    rm -rf "$APP"
+    mv "$stage_app" "$APP"
+    rmdir "$staging"
+    # Finder / Dock にアイコンを認識させる（キャッシュが古いままだと白いまま）
+    touch "$APP"
+    codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
+
+    if [ "$MAS" = "1" ]; then
+        build_mas_pkg
     fi
-    if [ -f "$MAS_PROFILE" ]; then
-        # profile の App ID / Team ID を署名へ引き継ぐ（TestFlight の識別に必要）。
-        security cms -D -i "$MAS_PROFILE" > "$MAS_TEMP/profile.plist"
-        python3 "$REPO_ROOT/scripts/mas-profile.py" "$MAS_TEMP/profile.plist" "$MAS_TEMP/app.entitlements"
-        cp "$MAS_PROFILE" "$CONTENTS/embedded.provisionprofile"
-    fi
-    echo "==> MAS 署名: $IDENTITY"
-    codesign --force --sign "$IDENTITY" --entitlements "$MAS_TEMP/app.entitlements" "$APP"
-    codesign --verify --deep --strict --verbose=1 "$APP"
-    python3 "$REPO_ROOT/scripts/test-app-bundle.py" --mas
+
+    echo "==> できました: $APP"
+    echo "    version ${SHORT_VERSION} (${BUILD_VERSION}.${BUILD_COMMIT})"
+}
+
+build_mas_pkg() {
+    python3 "$REPO_ROOT/scripts/test-app-bundle.py" --mas --app "$APP"
     INSTALLER_IDENTITY="${LADYLAND_MAS_INSTALLER_IDENTITY:-$(security find-identity -v 2>/dev/null \
         | sed -nE '/"3rd Party Mac Developer Installer:/s/.*"(.*)"/\1/p' | head -1)}"
     PKG="$DIST/Ladyland-${SHORT_VERSION}-mas.pkg"
@@ -281,44 +396,68 @@ Transporter に pkg を追加して検証・デリバリ、または xcrun altoo
 GUIDE
         if [ "$MAS_PKG" = "1" ]; then exit 1; fi
     fi
-else
-IDENTITY="${LADYLAND_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -nE '/"Developer ID Application:/s/.*"(.*)"/\1/p' | head -1)}"
+}
 
-if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
-    echo "==> Developer ID で署名 + Hardened Runtime"
-    echo "    $IDENTITY"
-    # Sparkle のネストした実行ファイルを内側から署名。Downloader の entitlements は保持。
-    SPK="$CONTENTS/Frameworks/Sparkle.framework/Versions/B"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPK/XPCServices/Installer.xpc"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPK/Autoupdate"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPK/Updater.app"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$CONTENTS/Frameworks/Sparkle.framework"
-    codesign --force --options runtime \
-        --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
-        --sign "$IDENTITY" "$CONTENTS/MacOS/Ladyland"
-    codesign --force --options runtime \
-        --entitlements "$REPO_ROOT/scripts/Ladyland.entitlements" \
-        --sign "$IDENTITY" "$APP"
+# --------------------------------------------------------------------------
+# 段: verify — 組んだバンドルの署名と更新ポリシー（アプリは起動しない）
+# --------------------------------------------------------------------------
+phase_verify() {
+    require_bundle "$APP"
+    echo "==> バンドル検証: $APP"
     codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
-else
-    echo "==> ad-hoc 署名（Developer ID 未指定、または LADYLAND_SIGN_IDENTITY=-）"
-    codesign --force --deep --sign - "$APP" 2>/dev/null
-fi
-
-fi # MAS / Developer ID 署名
-
-# Finder / Dock にアイコンを認識させる（キャッシュが古いままだと白いまま）
-touch "$APP"
-
-echo "==> できました: $APP"
-echo "    version ${SHORT_VERSION} (${BUILD_VERSION}.${BUILD_COMMIT})"
+    python3 "$REPO_ROOT/scripts/test-app-bundle.py" --app "$APP"
+}
 
 # --------------------------------------------------------------------------
-# 配布物（公証 + staple + DMG）
+# 段: swap — 検証済みの dist を確かめてから初めて止め、配置先を差し替える
 # --------------------------------------------------------------------------
-if [ "$MAKE_DIST" = "1" ]; then
+phase_swap() {
+    # ⚠️ 稼働中のアプリに触れる前に dist を確かめる。壊れた dist で道連れにしない
+    require_bundle "$APP"
+    if ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
+        echo "署名の検証に失敗: $APP — 差し替えを中止します（稼働中のアプリには触れていません）" >&2
+        exit 1
+    fi
+    # 先に配置先の隣へ複製しておく（止めている時間を短くし、複製の失敗で配置先を失わない）
+    SWAP_INCOMING="$(dirname "$INSTALL_APP")/.$(basename "$INSTALL_APP").incoming"
+    mkdir -p "$(dirname "$INSTALL_APP")"
+    rm -rf "$SWAP_INCOMING"
+    trap 'rm -rf "$SWAP_INCOMING"' EXIT
+    cp -R "$APP" "$SWAP_INCOMING"
+
+    quit_ladyland
+
+    echo "==> 配置: $INSTALL_APP"
+    # 旧版は消す前に横へ退く（中断されても配置先が空にならない — 戻すのは mv 1 回）
+    local previous
+    previous="$(dirname "$INSTALL_APP")/.$(basename "$INSTALL_APP").previous"
+    rm -rf "$previous"
+    if [ -e "$INSTALL_APP" ]; then mv "$INSTALL_APP" "$previous"; fi
+    mv "$SWAP_INCOMING" "$INSTALL_APP"
+    trap - EXIT
+    rm -rf "$previous"
+    touch "$INSTALL_APP"
+}
+
+# --------------------------------------------------------------------------
+# 段: launch — 配置先を**パスで**開く（-a Ladyland だと dist の方を開くことがある）
+# --------------------------------------------------------------------------
+phase_launch() {
+    if [ ! -d "$INSTALL_APP" ]; then
+        echo "起動するアプリがありません: $INSTALL_APP" >&2
+        exit 1
+    fi
+    echo "==> 起動（$INSTALL_APP）"
+    open "$INSTALL_APP"
+}
+
+# --------------------------------------------------------------------------
+# 段: preflight-dist — 署名と公証の資格を**ビルドの前に**確かめる
+# --------------------------------------------------------------------------
+DIST_PREFLIGHT_DONE=0
+phase_preflight_dist() {
+    [ "$DIST_PREFLIGHT_DONE" = "0" ] || return 0
+    resolve_identity
     if [ -z "$IDENTITY" ] || [ "$IDENTITY" = "-" ]; then
         echo "配布には Developer ID 署名が必要です（ad-hoc では公証に出せません）" >&2
         exit 1
@@ -344,6 +483,26 @@ if [ "$MAKE_DIST" = "1" ]; then
 GUIDE
         exit 1
     fi
+    DIST_PREFLIGHT_DONE=1
+}
+
+# --------------------------------------------------------------------------
+# 段: dist — 配布物（公証 + staple + DMG）。--publish なら Release へ添付
+# --------------------------------------------------------------------------
+phase_dist() {
+    require_bundle "$APP"
+    # ad-hoc のバンドルを公証へ送らない（送る前に止める）
+    local signature
+    signature="$(codesign -dv --verbose=2 "$APP" 2>&1 || true)"
+    case "$signature" in
+        *"Authority=Developer ID Application:"*) ;;
+        *)
+            echo "$APP は Developer ID で署名されていません（ad-hoc では公証に出せません）" >&2
+            echo "  Developer ID を用意して scripts/build-app.sh --phase build からやり直してください" >&2
+            exit 1 ;;
+    esac
+    phase_preflight_dist
+    compute_version
 
     ZIP="$DIST/Ladyland-${SHORT_VERSION}.zip"
     echo "==> 公証へ提出（数分かかります）"
@@ -405,14 +564,39 @@ GUIDE
     echo
     echo "    ⚠️ 相手の Mac に AU プラグイン（KORG Gadget 等）が無いと"
     echo "       ラックは空のままです。楽器はこのアプリには同梱されません。"
+}
+
+# --------------------------------------------------------------------------
+# 実行
+# --------------------------------------------------------------------------
+case "$PHASE" in
+    build) phase_build; exit 0 ;;
+    verify) phase_verify; exit 0 ;;
+    swap) phase_swap; exit 0 ;;
+    launch) phase_launch; exit 0 ;;
+    preflight-dist) phase_preflight_dist; exit 0 ;;
+    dist) phase_dist; exit 0 ;;
+esac
+
+# 従来の 1 コマンド（段を順に呼ぶ）
+if [ "$MAKE_DIST" = "1" ]; then
+    phase_preflight_dist
+fi
+phase_build
+if [ "$MAKE_DIST" = "1" ]; then
+    phase_dist
 fi
 
-if [ "$INSTALL" = "1" ]; then
-    echo "==> /Applications へ配置"
-    rm -rf "/Applications/Ladyland.app"
-    cp -R "$APP" "/Applications/Ladyland.app"
-    touch "/Applications/Ladyland.app"
-    echo "    /Applications/Ladyland.app"
+if [ "$REINSTALL" = "1" ]; then
+    # 止めるのは検証まで済んでから — 無音は最後の数秒だけ
+    phase_verify
+    phase_swap
+elif [ "$INSTALL" = "1" ]; then
+    echo "==> 配置: $INSTALL_APP"
+    rm -rf "$INSTALL_APP"
+    cp -R "$APP" "$INSTALL_APP"
+    touch "$INSTALL_APP"
+    echo "    $INSTALL_APP"
 fi
 
 if [ "$RUN" = "1" ]; then
@@ -420,8 +604,7 @@ if [ "$RUN" = "1" ]; then
     open "$APP"
 fi
 
-# --reinstall は **/Applications の方**を開く（dist ではなく、いま入れたもの）
+# --reinstall は **配置先の方**を開く（dist ではなく、いま入れたもの）
 if [ "$REINSTALL" = "1" ]; then
-    echo "==> 起動（/Applications/Ladyland.app）"
-    open -a Ladyland
+    phase_launch
 fi

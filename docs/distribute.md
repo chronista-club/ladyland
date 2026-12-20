@@ -100,6 +100,17 @@ xcrun notarytool store-credentials "ladyland" \
 Apple Developer 上の現在の正式組織名は `ANYCREATIVE, K.K.`、Team ID は同じ `3EQKG4B352`。
 旧 Developer ID 証明書の名前はそのまま指定し、MAS 用の新しい証明書と区別する。
 
+### 日常: 自分の Mac へ入れ替える
+
+```bash
+scripts/build-app.sh --reinstall   # = VP Chain app:swap
+```
+
+ビルド・署名・検証は**稼働中のアプリを止めずに**裏で済ませ、通った後に初めて quit（終了時保存）→
+/Applications 差し替え → 起動する。止まるのは最後の数秒だけ。dist が未ビルド・署名不正なら
+quit を送らず中止する。止めずに組むだけなら Chain `app:build`。
+段だけ叩くときは `scripts/build-app.sh --phase build|verify|swap|launch|preflight-dist|dist`。
+
 ### 毎回: 配布物を作る
 
 ```bash
@@ -114,6 +125,10 @@ scripts/build-app.sh --publish
 リリースの流れは `release` スキル（nightly → main、tag、GitHub Release）のあとに
 `git checkout main && scripts/build-app.sh --publish`。受け取る側は Release ページの
 `Ladyland-vX.Y.Z.dmg` を落として /Applications へ入れるだけ。
+
+VP からは R-Peek Chain **`app:dist`**（Preflight → Build & Sign → Verify Bundle → Notarize & DMG）で
+`--dist` と同じことをする（Release への添付はしない）。Developer ID と公証の資格はビルドの前に確かめ、公証待ちの数分は detached worker が
+抱えるので VP を閉じても止まらない。`--publish` と `--mas` は Chain にしない（手で叩く）。
 
 中でやっていること:
 
