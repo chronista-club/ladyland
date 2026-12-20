@@ -2,7 +2,7 @@
 
 > **Status**: Implemented
 > **Related**: [design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、[design 17](17-plugin-stack-and-bus.md)、[guide](../docs/guide/plugin-stack-and-bus.md)、4兄弟共有骨格裁定 `mem_1ChzaEt6HkJdF7Zik1JyNT`、Epic Thread `mem_1ChzaGGqJ6BHEJSkD9UjrM`、`mem_1ChzXhBNELcyw3j3pKRCM7`（S5）、`mem_1ChzXhMaeBDEY7Geg9ZjKD`（S6）、`mem_1Ci19PKAURdVA6WDue6DWB`（Meta Focus）、`mem_1Ci1D1hVWYZKt5yeYFYC8g`（Meta Margin & `window.kdl`）、`mem_1Ci285K7dtwxvvjPUQrbcq`（5動詞左レール一本化 & `Studio` Meta Focus 昇格）
-> **対象**: `ladyland/Sources/Ladyland/Meta/` (`MetaFocusModel.swift`, `MetaLayerContainer.swift`, `StudioMetaView.swift`, `SettingsMetaView.swift`), `ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `LeftStagePeeksView.swift`, `BottomStageDockView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
+> **対象**: `ladyland/Sources/Ladyland/Meta/` (`MetaFocusModel.swift`, `MetaLayerContainer.swift`, `StudioMetaView.swift`, `SettingsMetaView.swift`), `ShinMainWindowModel.swift`, `GlobalStageBarView.swift`, `LeftStagePeeksView.swift`, `LeftVerbStagePeeksView.swift`, `LeftStageNavModel.swift`, `BottomStageDockView.swift`, `BusMasterChainBarView.swift`, `BusEditView.swift`, `PluginChainBarView.swift`, `FocusPane.swift`, `XTouchSurfaceView.swift`, `TrackEditView.swift`, `ContentView.swift`, `WindowPlacement.swift`
 
 `Ladyland` のメイン画面を SwiftUI + AppKit Native × `CreoUI`（`creo-ui/packages/swift`）の **Principal Layout (`CUEdgeShell` + 左右 `CURail`)** と、**左レール 1 軸の 5 動詞ステージ (`Compose / Play / Mix / Edit / Produce`)**、および **`Meta Focus` 2 サーフェス (`🔌 Studio` / `⚙️ Settings`)** の上に構築する。
 
@@ -32,10 +32,38 @@ flowchart TB
 | 動詞ステージ | 主な役割 | 既定の空間姿勢（ステージごとに独立記憶・復元） | 操作ガード・専用導線 |
 |---|---|---|---|
 | **`Compose`** | 仕込み・音作り | 右 Peek 開（`/strip`: Track/Bus & `InstMatrix`）、`downEdge` = `Tiles Deck` | 全編集解放（`+ MIDI FX` / `+ Instrument` / `+ Audio FX`、順序入替、削除、Output / Aux Send 配線、`TextField` 命名） |
-| **`Play`** | 本番ライブ演奏 | 左右 Peek 自動折りたたみ（`center` 最大化）、`downEdge` = `Tiles Deck` | **誤操作ロック (`isPerformanceLocked == true`)**: `upEdge` に `Locked` バッジを表示し、プラグイン追加・削除・入替・Output 再配線・スターターセット置換をロック。メイン画面内 `TextField` のフォーカス奪取を遮断し、音量・Pan・Mute/Solo・Bypass・マクロノブ・`Esc` Panic を即応させる。Mac キーボード演奏（`Tab` Play Mode）は独立トグルのまま維持 |
-| **`Mix`** | フルミキサー | 左右 Peek 閉じ（ワイド表示）、`downEdge` = `Tiles Deck` | `XTouchSurfaceView`（`Tracks T1–T64 ⇄ Buses B1–B8` 1-tap 切替 + 常設右端 `MASTER`）を中央いっぱいに展開 |
-| **`Edit`** | パターン・構成編集 | 左右 Peek 閉じ（ワイド表示）、`downEdge` = `Tiles Deck` | `StoryPatternView`（旧 `Story`、永続ファイルは `story.kdl` を維持）のパターン・クリップ・テイク編集 |
+| **`Play`** | 本番ライブ演奏 | 右 Peek 閉じ。左 Rail から入ると Play の L-Peek（ライブパッチ切替）が開き、`L-Peek を畳んでステージ最大化` / Play アイコン再押下で `center` 最大化（§2.1）、`downEdge` = `Tiles Deck` | **誤操作ロック (`isPerformanceLocked == true`)**: `upEdge` に `Locked` バッジを表示し、プラグイン追加・削除・入替・Output 再配線・スターターセット置換をロック。メイン画面内 `TextField` のフォーカス奪取を遮断し、音量・Pan・Mute/Solo・Bypass・マクロノブ・`Esc` Panic を即応させる。Mac キーボード演奏（`Tab` Play Mode）は独立トグルのまま維持 |
+| **`Mix`** | フルミキサー | 右 Peek 閉じ（ワイド表示。左 Rail から入るとステージ L-Peek が開く — §2.1）、`downEdge` = `Tiles Deck` | `XTouchSurfaceView`（`Tracks T1–T64 ⇄ Buses B1–B8` 1-tap 切替 + 常設右端 `MASTER`）を中央いっぱいに展開 |
+| **`Edit`** | パターン・構成編集 | 右 Peek 閉じ（ワイド表示。左 Rail から入るとステージ L-Peek が開く — §2.1）、`downEdge` = `Tiles Deck` | `StoryPatternView`（旧 `Story`、永続ファイルは `story.kdl` を維持）のパターン・クリップ・テイク編集 |
 | **`Produce`** | 録音・マスタリング仕上げ | 右 Peek 開（`/strip`）、`downEdge` = `Mini Mixer & Sends Dock` | **Master WAV Bounce (`MasterAudioRecorder`)** 録音開始/停止・フォーマット選択（24-bit PCM / 32-bit Float）、全ストリップ Peak Hold / Clip ラッチ確認と一括リセット、Bus / Master FX 追い込み、`.lldata` スナップショット確定 |
+
+### 2.1 左 L-Peek の VP 方式開閉（全 Rail アイコンが自分の L-Peek を開く）
+
+実機確認で「rail のアイコンがそれぞれ何なのか、テキスト情報がなくて分からない」ため（`mem_1CiDPXxuVcMNF2bhV4LNeF`、Action `mem_1CiDToyLhdxBghHR99uxqd`）、上段 5 動詞も下段ツール棚・右 Rail と同じく **押したアイコンが自分の L-Peek（見出し＋役割説明＋専用目次ナビ）を開く** 一貫モデルにする（`A1`）。ホバー時は `CURailDef.labelKey`（`WorkspaceTab.localizedTitle`、例 `Compose（仕込み）`）が `CURail` のピルラベルに出る。
+
+- **表示対象**: `StageLensPosture.leftPeekTarget` = `.stage`（現ステージ自身のナビ）| `.tool(.catalog / .drafts)`。保存は `leftPeekShowsStage` + 最後に使ったツール `leftPeekKind` の 2 値。
+- **遷移規則 `navigateLeftRail(route:)`**:
+
+| 押したもの | 状態 | 結果 |
+|---|---|---|
+| 別ステージの動詞 | 何でも | `selectStage` → 移動先の L-Peek を `.stage` で **必ず開く** |
+| 現ステージの動詞 | ツール表示中 | 畳まずに `.stage` へ切替 |
+| 現ステージの動詞 | `.stage` 表示中 | 畳む（`leftPeekOpen = false`） |
+| 現ステージの動詞 | 畳み中 | `.stage` で開く |
+| `/catalog` / `/drafts` | 同じツール表示中 | 畳む（ステージは不変） |
+| `/catalog` / `/drafts` | それ以外 | そのツールを開く（ステージは不変） |
+
+- **プログラム的な遷移**（`selectStage(_:)`、`showWorkspace(_:)` / Compose の `[▶P]` → Edit 等）は L-Peek を勝手に開かない。`showWorkspace` は従来どおり L-Peek を畳んでステージへフォーカスする。
+- **`leftPathname`（`PL-4` / `PL-5`）**: ツール表示中だけツールの route、それ以外（ステージ L-Peek 展開中・畳み中）は `/<stage>`。畳み中も現ステージのアイコンは点灯し、`CURailState.isExpanded(…, peekOpen: false)` で L-Peek が 0pt に畳まれる。
+- **`window.kdl`**: `posture` に `left-target="stage" | "catalog" | "drafts"` を足す（旧版が読む `left-kind` も書き続ける）。`left-target` 欠落 = 旧データ（L-Peek はツール専用だった）→ `left-kind` のツール。未知の値は姿勢を捨てず `.stage` として読む（fail-open）。旧 JSON も `leftPeekShowsStage` 欠落を `false` として読む。
+- **5 ステージ専用目次（`A2`、`LeftVerbStagePeeksView.swift`、集計は純粋導出 `LeftStageNavModel.swift`）**:
+  - `Compose`: 4 パート（Guitar / Bass / Drums / Kbd）目次ツリー（パート色・`voices`・`+` 空き席追加）＋所属稼働トラック行（クリックで `appState.select`、`M` チップ・ピーク）。下部に Catalog / Drafts への切替ボタン。
+  - `Play`: `L-Peek を畳んでステージ最大化` ボタン、`Locked` 保護バナー、音源搭載トラックのワンタップ切替リスト（高コントラスト角丸行）。
+  - `Mix`: `Bank 1 (T1–T8)` … `Bank 8 (T57–T64)` ジャンプ（稼働数付き・稼働トラック先頭へ）、`Bus 1–8`（FX 数・出力先）、`Master`、全ストリップ Peak / Clip リセット。
+  - `Edit`: `story.kdl` パターン目次（名前・対象トラック・拍数／小節数、クリックで `selectedPatternID`）、Steps / Overrides / 全長、ループトグル。
+  - `Produce`: Master WAV Bounce（24-bit PCM / 32-bit Float・開始 / 停止・経過）、Clip 集計（`✓ Clip なし` / 警告リスト＋一括リセット）、`Settings > Snapshots` への直行。
+- **角の規律**: 区画（L-Peek 外枠・ヘッダ区切り線）= 直角 0pt、クリックできる個体（トラック行・バンク・パターン行・アクション）= 角丸 `radiusS` / `radiusXs`。
+- **`upEdge` ステージ名ピル**: `GlobalStageBarView` 左端（`Locked` の左隣）に現ステージのアイコン＋名前ピルを常設し、L-Peek を畳んでいても「いまどのステージか」をテキストで見せる。クリックは左 Rail の現ステージアイコン押下と同じ遷移（L-Peek の開閉トグル）。ステージ L-Peek 展開中は brand 色で点灯する。
 
 - **姿勢の独立記憶と `window.kdl` 後方互換マイグレーション**: 各ステージ滞在中に開閉した左 Peek・右 Peek・`downEdge` モードは `ShinStageShellState.postures[stage]` に記憶され、`window.kdl` へ自動保存される。旧 `window.json` / `window.kdl` の `"mixer" -> .mix`・`"story" -> .edit`・`"studio" -> .compose`、および旧 `stage-lens`（`compose / perform / produce`）付き設定もデータ消失なく自動読み替えされる。
 
@@ -61,6 +89,7 @@ flowchart TB
 ## 5. やってはいけない
 
 - `CURail` の `pathname` とは別に「選択中アイコン index」を二重に持ち、`PL-4`（Route 唯一の SSOT）を破ること。
+- 左 L-Peek の「何を出しているか」を `leftPathname` 以外（View の `@State` 等）で持ち、Rail 点灯と L-Peek 中身をずらすこと。
 - `Play` ステージ中にメイン画面の `TextField` が firstResponder を握って数字キー `1–8`・矢印・`Tab`・`⌥←/→` のライブショートカットを飲み込むこと。
 - `Play` ロックと `Tab` キーボード演奏モード (`playModeOn`) を強制連動させ、外部 MIDI 鍵盤（Keystage / Numa / MiniLab）だけで弾きたい時に Mac キーボードまで音符化してしまうこと。
 - Bus → Bus の Output / Send メニューで `BusRoutingGraph` の閉路検査を通さず循環接続を許すこと。
@@ -72,3 +101,4 @@ flowchart TB
 - 2026-12-14: `Meta` モジュール（`MetaFocusModel` / `MetaLayerContainer` / `SettingsMetaView`、`PR #86`）と外周 `margin` (`0〜32 pt`) + `window.kdl` 移行（`PR #87`）を実装。
 - 2026-12-15: 上部 3 レンズ × 左 4 タブの 2 軸を廃止し、左 `CURail` を **`Compose / Play / Mix / Edit / Produce` の 5 動詞 1 軸** に一本化（`1 = B`）するとともに、旧 `Studio`（結線・3D 機材机）を **`Meta Focus` 第 2 サーフェス (`🔌` / `⌘J`)** へ昇格（`2 = 1`、`mem_1Ci285K7dtwxvvjPUQrbcq`）。
 - 2026-12-15: `設定 > 外観 > キーボードショートカットを表示する` トグル（`window.kdl` `show-keyboard-shortcuts`、既定 ON）と、枠線・背景なしのシルク刻印 `ShortcutHint`（地側モノスペース刻印）をショートカット付き UI 一式へ統一実装（`mem_1Ci285Y9U8acNWe52b7PFF`）。
+- 2026-12-21: 左 Rail 上段 5 動詞にも L-Peek を持たせ、全 Rail アイコンを VP 方式（クリックで自分の L-Peek を開き、再クリックで畳む）に統一。5 ステージ専用目次ナビと `upEdge` ステージ名ピル、`window.kdl` `left-target` を追加（§2.1、`mem_1CiDToyLhdxBghHR99uxqd`）。

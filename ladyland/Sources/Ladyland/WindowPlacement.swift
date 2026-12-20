@@ -610,6 +610,7 @@ extension WindowPreferences {
                     props: [
                         "left-open": .bool(posture.leftPeekOpen),
                         "left-kind": .string(posture.leftPeekKind.rawValue),
+                        "left-target": .string(posture.leftPeekTarget.savedRawValue),
                         "right-open": .bool(posture.rightPeekOpen),
                         "right-tab": .string(posture.rightTab.rawValue),
                         "down-edge": .string(posture.downEdgeMode.rawValue),
@@ -737,13 +738,19 @@ extension WindowPreferences {
                       let downEdgeRaw = child["down-edge"]?.stringValue,
                       let downEdge = DownEdgeMode(rawValue: downEdgeRaw)
                 else { continue }
-                map[key] = StageLensPosture(
+                var posture = StageLensPosture(
                     leftPeekOpen: leftOpen,
                     leftPeekKind: leftKind,
                     rightPeekOpen: rightOpen,
                     rightTab: rightTab,
                     downEdgeMode: downEdge
                 )
+                // left-target: 欠落 = 旧版（L-Peek はツール専用）→ left-kind のツール。
+                // 未知の値は姿勢を捨てずステージ L-Peek として読む（fail-open）
+                if let targetRaw = child["left-target"]?.stringValue {
+                    posture.leftPeekTarget = LeftPeekTarget(savedRawValue: targetRaw) ?? .stage
+                }
+                map[key] = posture
             }
             prefs.stagePostures = map
         }

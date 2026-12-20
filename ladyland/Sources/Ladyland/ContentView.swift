@@ -62,22 +62,17 @@ struct ContentView: View {
             } upEdge: {
                 GlobalStageBarView(
                     stage: shellState.workspaceTab,
-                    recorder: appState.masterRecorder
+                    recorder: appState.masterRecorder,
+                    stagePeekOpen: shellState.currentPosture.leftPeekOpen
+                        && shellState.currentPosture.leftPeekTarget == .stage,
+                    onStagePillTap: { navigateLeftRail("/\(shellState.workspaceTab.rawValue)") }
                 )
             } leftEdge: {
                 HStack(spacing: 0) {
                     CURail(
                         registry: leftRailRegistry,
                         pathname: shellState.leftPathname,
-                        onNavigate: { route in
-                            var updated = shellState
-                            var meta = appState.metaFocus
-                            updated.navigateLeftRail(route: route, dismissingMetaFocus: &meta)
-                            if meta != appState.metaFocus {
-                                appState.closeMetaFocus()
-                            }
-                            shellState = updated
-                        },
+                        onNavigate: { navigateLeftRail($0) },
                         region: .leftEdge,
                         peekWidth: draggingLeftWidth ?? appState.windowPlacement.leftPeekWidth,
                         resizing: draggingLeftWidth != nil,
@@ -152,6 +147,17 @@ struct ContentView: View {
         }
     }
 
+    /// 左 Rail（と upEdge のステージ名ピル）からの遷移。`MetaFocus` が前面なら畳んでから遷移する
+    private func navigateLeftRail(_ route: String) {
+        var updated = shellState
+        var meta = appState.metaFocus
+        updated.navigateLeftRail(route: route, dismissingMetaFocus: &meta)
+        if meta != appState.metaFocus {
+            appState.closeMetaFocus()
+        }
+        shellState = updated
+    }
+
     // MARK: - Left & Right CURail Registries (PL-3 / PL-4)
 
     private var leftRailRegistry: [CURailDef] {
@@ -159,11 +165,11 @@ struct ContentView: View {
             CURailDef(
                 id: tab.rawValue,
                 systemImage: tab.icon,
-                labelKey: tab.localizedTooltip(in: language),
+                labelKey: tab.localizedTitle(in: language),
                 route: "/\(tab.rawValue)",
                 order: idx,
                 anchor: .top,
-                peek: nil
+                peek: { AnyView(leftVerbStagePeek(for: tab)) }
             )
         }
         defs.append(
@@ -337,6 +343,19 @@ struct ContentView: View {
     }
 
     // MARK: - Left & Right Peek Bodies
+
+    private func leftVerbStagePeek(for tab: WorkspaceTab) -> some View {
+        LeftVerbStagePeekView(
+            stage: tab,
+            isPerformanceLocked: tab.isPerformanceLocked,
+            onCollapse: {
+                var updated = shellState
+                updated.setLeftPeekOpen(false)
+                shellState = updated
+            },
+            onOpenTool: { navigateLeftRail($0.route) }
+        )
+    }
 
     private var leftCatalogPeek: some View {
         LeftCatalogPeekView(isPerformanceLocked: shellState.isDestructiveEditLocked)
