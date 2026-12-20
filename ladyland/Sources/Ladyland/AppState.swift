@@ -338,6 +338,8 @@ final class AppState: ObservableObject {
 
     /// Play / Right Inspector で Master ストリップをフォーカス中か（Track / Bus 選択で自動解除）
     @Published var isMasterStripFocused: Bool = false
+    /// Master WAV Bounce の形式（upEdge バーと Produce L-Peek で共有する単一の選択）
+    @Published var masterBounceBitDepth: MasterBounceBitDepth = .pcm24Bit
 
     /// focus pane が担当中のプラグイン個体 ID（切替時に前の借用を返す）
     private(set) var focusPaneNodeID: UUID?

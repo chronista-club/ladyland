@@ -13,7 +13,10 @@ struct GlobalStageBarView: View {
 
     let stage: WorkspaceTab
     @ObservedObject var recorder: MasterAudioRecorder
-    @State private var selectedBitDepth: MasterBounceBitDepth = .pcm24Bit
+    /// 現ステージの L-Peek が開いているか（ステージ名ピルの点灯）
+    var stagePeekOpen: Bool = false
+    /// ステージ名ピルのクリック = 現ステージの L-Peek 開閉トグル（左 Rail の現ステージアイコンと同じ遷移）
+    var onStagePillTap: () -> Void = {}
     @State private var showingFloorBurst = false
 
     private var hud: WorkspaceHUD {
@@ -29,6 +32,8 @@ struct GlobalStageBarView: View {
 
     var body: some View {
         HStack(spacing: CreoUITokens.spacingS) {
+            stageNamePill
+
             if stage.isPerformanceLocked {
                 Label(
                     language.text("Locked", "ロック中", "Gesperrt"),
@@ -78,6 +83,31 @@ struct GlobalStageBarView: View {
                 .fill(theme.surfaceBorder)
                 .frame(height: 1)
         }
+    }
+
+    // MARK: - Stage Name Pill
+
+    /// L-Peek を畳んでいても「いまどのステージか」を常時テキストで見せる。クリックで現ステージの L-Peek を開閉
+    private var stageNamePill: some View {
+        Button(action: onStagePillTap) {
+            HStack(spacing: 5) {
+                Image(systemName: stage.icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(stage.localizedTitle(in: language))
+                    .font(LadylandFont.caption.bold())
+                    .lineLimit(1)
+            }
+            .foregroundColor(stagePeekOpen ? theme.brandPrimary : theme.textPrimary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(stagePeekOpen ? theme.brandPrimarySubtle : theme.surfaceBgSubtle))
+            .overlay(Capsule().strokeBorder(stagePeekOpen ? theme.brandPrimary : theme.surfaceBorder, lineWidth: 1)
+                .allowsHitTesting(false))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(stage.localizedTooltip(in: language))
+        .accessibilityLabel(stage.localizedTitle(in: language))
     }
 
     // MARK: - Transport
@@ -296,7 +326,7 @@ struct GlobalStageBarView: View {
                 ))
             } else {
                 Button {
-                    _ = appState.startMasterBounce(bitDepth: selectedBitDepth)
+                    _ = appState.startMasterBounce(bitDepth: appState.masterBounceBitDepth)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "waveform.badge.mic")
@@ -320,9 +350,9 @@ struct GlobalStageBarView: View {
                 Menu {
                     ForEach(MasterBounceBitDepth.allCases, id: \.self) { depth in
                         Button {
-                            selectedBitDepth = depth
+                            appState.masterBounceBitDepth = depth
                         } label: {
-                            if selectedBitDepth == depth {
+                            if appState.masterBounceBitDepth == depth {
                                 Label(depth.localizedTitle(in: language), systemImage: "checkmark")
                             } else {
                                 Text(depth.localizedTitle(in: language))
@@ -336,7 +366,7 @@ struct GlobalStageBarView: View {
                         }
                     }
                 } label: {
-                    Text(selectedBitDepth == .pcm24Bit ? "24bit" : "32f")
+                    Text(appState.masterBounceBitDepth == .pcm24Bit ? "24bit" : "32f")
                         .font(LadylandFont.captionNumber)
                         .foregroundColor(theme.textTertiary)
                 }

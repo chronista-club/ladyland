@@ -18,7 +18,6 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
     let onSelectMode: (DownEdgeMode) -> Void
     @ViewBuilder let trackTilesContent: () -> TrackTilesContent
 
-    @State private var selectedBitDepth: MasterBounceBitDepth = .pcm24Bit
     @State private var snapshotToast: String?
 
     var body: some View {
@@ -222,7 +221,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                 .buttonStyle(.plain)
             } else {
                 Button {
-                    _ = appState.startMasterBounce(bitDepth: selectedBitDepth)
+                    _ = appState.startMasterBounce(bitDepth: appState.masterBounceBitDepth)
                 } label: {
                     Label(
                         language.text("Bounce WAV", "WAV 録音", "WAV-Bounce"),
@@ -240,9 +239,9 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                 Menu {
                     ForEach(MasterBounceBitDepth.allCases, id: \.self) { depth in
                         Button {
-                            selectedBitDepth = depth
+                            appState.masterBounceBitDepth = depth
                         } label: {
-                            if selectedBitDepth == depth {
+                            if appState.masterBounceBitDepth == depth {
                                 Label(depth.localizedTitle(in: language), systemImage: "checkmark")
                             } else {
                                 Text(depth.localizedTitle(in: language))
@@ -256,7 +255,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                         }
                     }
                 } label: {
-                    Text(selectedBitDepth == .pcm24Bit ? "24bit" : "32f")
+                    Text(appState.masterBounceBitDepth == .pcm24Bit ? "24bit" : "32f")
                         .font(LadylandFont.captionNumber)
                         .foregroundColor(theme.textTertiary)
                 }

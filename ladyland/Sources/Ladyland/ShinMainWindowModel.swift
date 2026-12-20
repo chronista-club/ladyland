@@ -117,13 +117,86 @@ enum RightRailTab: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 左 L-Peek に「いま何を出しているか」(VP 方式: 全 Rail アイコンが自分の L-Peek を開く)。
+/// - `.stage`: 現ステージ自身の見出し・説明・専用目次ナビ
+/// - `.tool`: 下段ツール棚（Plug-in Catalog / Drafts Shelf）
+enum LeftPeekTarget: Equatable, Sendable {
+    case stage
+    case tool(LeftPeekKind)
+
+    /// `window.kdl` の `left-target` 値（`stage` / `catalog` / `drafts`）
+    var savedRawValue: String {
+        switch self {
+        case .stage: return "stage"
+        case .tool(let kind): return kind.rawValue
+        }
+    }
+
+    init?(savedRawValue raw: String) {
+        if raw == "stage" {
+            self = .stage
+        } else if let kind = LeftPeekKind(rawValue: raw) {
+            self = .tool(kind)
+        } else {
+            return nil
+        }
+    }
+}
+
 /// 左レール 5 動詞ステージ (`Compose / Play / Mix / Edit / Produce`) ごとに独立して記憶・復元される空間姿勢。
 struct StageLensPosture: Codable, Equatable, Sendable {
     var leftPeekOpen: Bool
+    /// 最後に使った下段ツール（`left-kind`。旧版との往復のため `.stage` 表示中も保持する）
     var leftPeekKind: LeftPeekKind
+    /// L-Peek が現ステージ自身のナビを出しているか（`false` = `leftPeekKind` のツール）
+    var leftPeekShowsStage: Bool
     var rightPeekOpen: Bool
     var rightTab: RightRailTab
     var downEdgeMode: DownEdgeMode
+
+    init(
+        leftPeekOpen: Bool,
+        leftPeekKind: LeftPeekKind,
+        leftPeekShowsStage: Bool = false,
+        rightPeekOpen: Bool,
+        rightTab: RightRailTab,
+        downEdgeMode: DownEdgeMode
+    ) {
+        self.leftPeekOpen = leftPeekOpen
+        self.leftPeekKind = leftPeekKind
+        self.leftPeekShowsStage = leftPeekShowsStage
+        self.rightPeekOpen = rightPeekOpen
+        self.rightTab = rightTab
+        self.downEdgeMode = downEdgeMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case leftPeekOpen, leftPeekKind, leftPeekShowsStage, rightPeekOpen, rightTab, downEdgeMode
+    }
+
+    /// 旧 JSON（`leftPeekShowsStage` 欠落）は「ツール表示」として読む（当時の L-Peek はツール専用）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        leftPeekOpen = try c.decode(Bool.self, forKey: .leftPeekOpen)
+        leftPeekKind = try c.decode(LeftPeekKind.self, forKey: .leftPeekKind)
+        leftPeekShowsStage = try c.decodeIfPresent(Bool.self, forKey: .leftPeekShowsStage) ?? false
+        rightPeekOpen = try c.decode(Bool.self, forKey: .rightPeekOpen)
+        rightTab = try c.decode(RightRailTab.self, forKey: .rightTab)
+        downEdgeMode = try c.decode(DownEdgeMode.self, forKey: .downEdgeMode)
+    }
+
+    var leftPeekTarget: LeftPeekTarget {
+        get { leftPeekShowsStage ? .stage : .tool(leftPeekKind) }
+        set {
+            switch newValue {
+            case .stage:
+                leftPeekShowsStage = true
+            case .tool(let kind):
+                leftPeekShowsStage = false
+                leftPeekKind = kind
+            }
+        }
+    }
 
     static func defaultPosture(for stage: WorkspaceTab) -> StageLensPosture {
         switch stage {
@@ -131,6 +204,7 @@ struct StageLensPosture: Codable, Equatable, Sendable {
             return StageLensPosture(
                 leftPeekOpen: false,
                 leftPeekKind: .catalog,
+                leftPeekShowsStage: true,
                 rightPeekOpen: true,
                 rightTab: .strip,
                 downEdgeMode: .tiles
@@ -139,6 +213,7 @@ struct StageLensPosture: Codable, Equatable, Sendable {
             return StageLensPosture(
                 leftPeekOpen: false,
                 leftPeekKind: .catalog,
+                leftPeekShowsStage: true,
                 rightPeekOpen: false,
                 rightTab: .strip,
                 downEdgeMode: .tiles
@@ -147,6 +222,7 @@ struct StageLensPosture: Codable, Equatable, Sendable {
             return StageLensPosture(
                 leftPeekOpen: false,
                 leftPeekKind: .catalog,
+                leftPeekShowsStage: true,
                 rightPeekOpen: true,
                 rightTab: .strip,
                 downEdgeMode: .miniMixer
@@ -200,11 +276,13 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
         workspaceTab.isProduceStage
     }
 
-    /// `PL-4`: 左 `CURail` の選択 SSOT となる pseudo-route。
+    /// `PL-4` / `PL-5`: 左 `CURail` の選択 SSOT となる pseudo-route。
+    /// 下段ツールを出している間だけツールの route、それ以外（ステージ L-Peek 展開中・畳み中）は現ステージの route。
+    /// 畳み中も現ステージのアイコンは点灯したまま、`peekOpen == false` で L-Peek が 0pt に畳まれる。
     var leftPathname: String {
         let posture = currentPosture
-        if posture.leftPeekOpen {
-            return posture.leftPeekKind.route
+        if posture.leftPeekOpen, case .tool(let kind) = posture.leftPeekTarget {
+            return kind.route
         }
         return "/\(workspaceTab.rawValue)"
     }
@@ -231,24 +309,37 @@ struct ShinStageShellState: Codable, Equatable, Sendable {
         navigateLeftRail(route: route)
     }
 
+    /// 左 Rail クリックの遷移（VP 方式: 押したアイコンが自分の L-Peek を開き、同じアイコンの再押下で畳む）。
+    /// - 別ステージ: ステージを切り替え、そのステージの L-Peek を必ず開く
+    /// - 現ステージ: ツール表示中 → ステージ L-Peek へ切替 / ステージ表示中 → 畳む / 畳み中 → 開く
+    /// - 下段ツール（`/catalog` / `/drafts`）: ステージは変えず、同じツール表示中なら畳む・それ以外はそのツールを開く
     mutating func navigateLeftRail(route: String) {
         let trimmed = route.hasPrefix("/") ? String(route.dropFirst()) : route
         if let stage = WorkspaceTab.fromSavedRawValue(trimmed) {
-            if stage == workspaceTab {
-                var posture = currentPosture
-                posture.leftPeekOpen = false
-                currentPosture = posture
-            } else {
+            if stage != workspaceTab {
                 selectStage(stage)
+                var posture = currentPosture
+                posture.leftPeekTarget = .stage
+                posture.leftPeekOpen = true
+                currentPosture = posture
+                return
             }
+            var posture = currentPosture
+            if posture.leftPeekOpen && posture.leftPeekTarget == .stage {
+                posture.leftPeekOpen = false
+            } else {
+                posture.leftPeekTarget = .stage
+                posture.leftPeekOpen = true
+            }
+            currentPosture = posture
             return
         }
         if let peek = LeftPeekKind(rawValue: trimmed) {
             var posture = currentPosture
-            if posture.leftPeekOpen && posture.leftPeekKind == peek {
+            if posture.leftPeekOpen && posture.leftPeekTarget == .tool(peek) {
                 posture.leftPeekOpen = false
             } else {
-                posture.leftPeekKind = peek
+                posture.leftPeekTarget = .tool(peek)
                 posture.leftPeekOpen = true
             }
             currentPosture = posture
