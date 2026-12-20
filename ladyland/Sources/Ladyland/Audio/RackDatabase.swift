@@ -33,7 +33,7 @@ final class RackDatabase: @unchecked Sendable {
 
     // MARK: - スキーマ
 
-    private static var migrator: DatabaseMigrator {
+    static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
 
         migrator.registerMigration("v1-rack") { db in
@@ -205,6 +205,13 @@ final class RackDatabase: @unchecked Sendable {
 
             try db.alter(table: "rackState") { t in
                 t.add(column: "masterFXConfigured", .boolean)
+            }
+        }
+
+        // Compose 4 パート束ね × club-field sound.* ステム（nullable — 既存の席は推論で従来どおり）
+        migrator.registerMigration("v16-band-part") { db in
+            try db.alter(table: "slot") { t in
+                t.add(column: "part", .text)
             }
         }
 
@@ -600,6 +607,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
     var instrumentNodeID: String?
     var outputTarget: String?
     var sends: String?
+    var part: String?
 
     init(snapshot: SlotSnapshot, stateHash: String?) {
         slotIndex = snapshot.index
@@ -619,6 +627,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
         instrumentNodeID = snapshot.instrumentNodeID?.uuidString
         outputTarget = snapshot.outputTarget?.persistedString
         sends = JSONColumn.encode(snapshot.sends)
+        part = snapshot.part?.rawValue
     }
 
     func snapshot(state: Data?, drafts: [Draft]?) -> SlotSnapshot {
@@ -641,6 +650,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
         snap.instrumentNodeID = instrumentNodeID.flatMap(UUID.init(uuidString:))
         snap.outputTarget = AudioOutputTarget(persistedString: outputTarget)
         snap.sends = JSONColumn.decode(sends, as: [Int: Float].self)
+        snap.part = part.flatMap(BandPart.init(rawValue:))  // 未知値は nil（推論へ fail-open）
         return snap
     }
 
@@ -654,8 +664,8 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
                 INSERT INTO slot
                     (slotIndex, componentType, componentSubType, componentManufacturer,
                      name, gain, mute, pan, solo, rotoColor, customName, stateHash, knobs,
-                     defaultSnapshot, instrumentNodeID, outputTarget, sends)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+                     defaultSnapshot, instrumentNodeID, outputTarget, sends, part)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(slotIndex) DO UPDATE SET
                     componentType = excluded.componentType,
                     componentSubType = excluded.componentSubType,
@@ -671,12 +681,13 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
                     defaultSnapshot = excluded.defaultSnapshot,
                     instrumentNodeID = excluded.instrumentNodeID,
                     outputTarget = excluded.outputTarget,
-                    sends = excluded.sends
+                    sends = excluded.sends,
+                    part = excluded.part
                 """,
             arguments: [
                 slotIndex, componentType, componentSubType, componentManufacturer,
                 name, gain, mute, pan, solo, rotoColor, customName, knobs,
-                defaultSnapshot, instrumentNodeID, outputTarget, sends,
+                defaultSnapshot, instrumentNodeID, outputTarget, sends, part,
             ])
     }
 }

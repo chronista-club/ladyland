@@ -12,16 +12,16 @@ import Testing
 private enum Fixture {
     static func ids(_ count: Int) -> [UUID] { (0..<count).map { _ in UUID() } }
 
-    static func performer(
-        _ key: ComposePerformerKey, _ title: String,
+    static func track(
+        _ index: Int, _ title: String, _ part: BandPart,
         midi: Int = 0, instrument: Bool = true, fx: Int = 0,
         output: AudioOutputTarget = .master, sends: [Int] = []
-    ) -> ComposePerformerInput {
+    ) -> ComposeTrackInput {
         var modules: [ComposeModuleInput] = []
         for i in 0..<midi { modules.append(.init(id: UUID(), kind: .midiFX, title: "\(title) MIDI \(i + 1)")) }
         if instrument { modules.append(.init(id: UUID(), kind: .instrument, title: "\(title) Inst")) }
         for i in 0..<fx { modules.append(.init(id: UUID(), kind: .audioFX, title: "\(title) FX \(i + 1)")) }
-        return ComposePerformerInput(key: key, title: title, output: output, sendBuses: sends, modules: modules)
+        return ComposeTrackInput(index: index, title: title, part: part, output: output, sendBuses: sends, modules: modules)
     }
 
     static func bus(_ index: Int, fx: Int = 0, output: AudioOutputTarget = .master, sends: [Int] = []) -> ComposeBusInput {
@@ -32,10 +32,46 @@ private enum Fixture {
 
     static func emptyBuses() -> [ComposeBusInput] { (0..<8).map { bus($0) } }
 
-    /// 名前付き DAG（演者・Bus の構成）。選択演者とアンカーは組み合わせ側で回す
+    static func input(
+        _ tracks: [ComposeTrackInput], buses: [ComposeBusInput] = emptyBuses(),
+        selectedPart: BandPart? = nil, focusTrack: Int? = nil, selectedBus: Int? = nil,
+        anchor: ComposeDestinationAnchor = .middle
+    ) -> ComposeFlowInput {
+        let focus = focusTrack ?? tracks.first { $0.part == selectedPart }?.index
+        return ComposeFlowInput(
+            performers: ComposeFlowLayoutMath.bundleParts(tracks, focusTrack: focus),
+            buses: buses, masterTitle: "Master",
+            selectedPart: selectedPart, selectedBus: selectedBus, anchor: anchor)
+    }
+
+    /// 実機 36 トラック相当（mem_1CiCXQBCda1Bm4EcTt3V2a）の名前 — パートは BandPart.infer で決める
+    static let realNames: [(custom: String?, instrument: String)] = [
+        (nil, "Salzburg (Piano)"), (nil, "Montreal (E.Piano)"), (nil, "Madrid (Bass)"),
+        ("BB LEAD", "Chicago (Acid)"), (nil, "Dublin (Semi-modular)"), (nil, "Recife (Drum)"),
+        (nil, "Tokyo (E.Perc)"), (nil, "Lady Sampler"), (nil, "Guitar Rig 7"), (nil, "Chicago (Acid)"),
+        (nil, "Abu Dhabi (Slicer)"), (nil, "Organ"), (nil, "Clav"), (nil, "Wavetable Pad"),
+        (nil, "FM Keys"), (nil, "Miami"), (nil, "Gladstone"), (nil, "London"),
+        (nil, "Vienna (Strings)"), (nil, "Oslo (Choir)"), (nil, "Lima (Bells)"), (nil, "Pluck Strum"),
+        (nil, "Kyoto (Koto)"), (nil, "Paris (Accordion)"), (nil, "Berlin (MPE)"), (nil, "Seoul (Pad)"),
+        (nil, "Cairo (Lead)"), (nil, "Rome (Organ)"), (nil, "Lisbon (Clav)"), (nil, "Prague (Synth)"),
+        (nil, "Sydney (Keys)"), (nil, "Denver (Pad)"), (nil, "Boston (Piano)"), (nil, "Austin (Fret)"),
+        (nil, "Wobble Machine"), (nil, "Quito (Arp)"),
+    ]
+
+    static func realTracks() -> [ComposeTrackInput] {
+        realNames.enumerated().map { i, name in
+            let part = BandPart.infer(customName: name.custom, instrumentName: name.instrument, isDrumSlot: false)
+            let output: AudioOutputTarget = name.instrument.hasPrefix("Dublin") ? .bus(0)
+                : (part == .drums ? .bus(1) : .master)
+            return track(i, name.custom ?? name.instrument, part, fx: i % 3 == 0 ? 1 : 0,
+                         output: output, sends: i % 7 == 0 ? [2] : [])
+        }
+    }
+
+    /// 名前付き DAG（トラック・Bus の構成）。選択パートとアンカーは組み合わせ側で回す
     struct DAG {
         let name: String
-        let performers: [ComposePerformerInput]
+        let tracks: [ComposeTrackInput]
         let buses: [ComposeBusInput]
         var selectedBus: Int? = nil
     }
@@ -46,26 +82,26 @@ private enum Fixture {
         // 1. 全員 Master 直結（Bus なし — 最小構成）
         list.append(DAG(
             name: "all-direct",
-            performers: [
-                performer(.track(0), "Guitar", fx: 2),
-                performer(.track(1), "Bass", fx: 1),
-                performer(.track(2), "Kbd", midi: 1, fx: 2),
-                performer(.drum, "Drum", fx: 1),
+            tracks: [
+                track(0, "Guitar", .guitar, fx: 2),
+                track(1, "Bass", .bass, fx: 1),
+                track(2, "Kbd", .kbd, midi: 1, fx: 2),
+                track(64, "Drum", .drums, fx: 1),
             ],
             buses: emptyBuses()))
 
-        // 2. 複数演者の Bus 合流（Bus 1 に 3 人、Bus 2 に 1 人）+ 1 人は Bus 素通しで Master 直結
+        // 2. 複数パートの Bus 合流 + Kbd は Bus 1 と Bus 2 に分かれる（束ねて 2 本）
         var merge = emptyBuses()
         merge[0] = bus(0, fx: 2)
         merge[1] = bus(1, fx: 1)
         list.append(DAG(
             name: "bus-merge-with-bypass",
-            performers: [
-                performer(.track(0), "Guitar", fx: 2, output: .master),
-                performer(.track(1), "Bass", fx: 1, output: .bus(0)),
-                performer(.track(2), "Kbd", midi: 2, fx: 2, output: .bus(0)),
-                performer(.track(3), "Synth", output: .bus(1)),
-                performer(.drum, "Drum", fx: 3, output: .bus(0)),
+            tracks: [
+                track(0, "Guitar", .guitar, fx: 2, output: .master),
+                track(1, "Bass", .bass, fx: 1, output: .bus(0)),
+                track(2, "Kbd", .kbd, midi: 2, fx: 2, output: .bus(0)),
+                track(3, "Synth", .kbd, output: .bus(1)),
+                track(64, "Drum", .drums, fx: 3, output: .bus(0)),
             ],
             buses: merge))
 
@@ -75,17 +111,16 @@ private enum Fixture {
         aux[1] = bus(1, fx: 1)  // Glue
         list.append(DAG(
             name: "aux-sends",
-            performers: [
-                performer(.track(0), "Guitar", fx: 1, output: .master, sends: [0]),
-                performer(.track(1), "Bass", output: .bus(1), sends: [0]),
-                performer(.track(2), "Kbd", midi: 1, fx: 1, output: .bus(1), sends: [0]),
-                performer(.track(5), "Pad", output: .master, sends: [0]),
-                performer(.drum, "Drum", fx: 2, output: .bus(1), sends: [0]),
+            tracks: [
+                track(0, "Guitar", .guitar, fx: 1, output: .master, sends: [0]),
+                track(1, "Bass", .bass, output: .bus(1), sends: [0]),
+                track(2, "Kbd", .kbd, midi: 1, fx: 1, output: .bus(1), sends: [0]),
+                track(5, "Pad", .kbd, output: .master, sends: [0]),
+                track(64, "Drum", .drums, fx: 2, output: .bus(1), sends: [0]),
             ],
             buses: aux))
 
         // 4. Bus → Bus の 2 段（Bus 1 → Bus 3 → Master、Bus 2 → Master、Bus 4 は FX だけ積んだ空き Bus）
-        //    + Bus 素通しで Master 直結する演者を上・中・下に散らす
         var chain = emptyBuses()
         chain[0] = bus(0, fx: 1, output: .bus(2))
         chain[1] = bus(1, fx: 2, output: .master, sends: [2])
@@ -93,34 +128,35 @@ private enum Fixture {
         chain[3] = bus(3, fx: 1)
         list.append(DAG(
             name: "bus-chain-two-levels",
-            performers: [
-                performer(.track(0), "Lead", fx: 1, output: .master),
-                performer(.track(1), "Bass", output: .bus(0)),
-                performer(.track(2), "Kbd", midi: 1, fx: 1, output: .bus(1), sends: [0]),
-                performer(.track(3), "Vox", fx: 2, output: .master, sends: [1]),
-                performer(.track(4), "Perc", output: .bus(2)),
-                performer(.drum, "Drum", fx: 1, output: .master),
+            tracks: [
+                track(0, "Lead", .guitar, fx: 1, output: .master),
+                track(1, "Bass", .bass, output: .bus(0)),
+                track(2, "Kbd", .kbd, midi: 1, fx: 1, output: .bus(1), sends: [0]),
+                track(3, "Vox", .kbd, fx: 2, output: .master, sends: [1]),
+                track(4, "Perc", .drums, output: .bus(2)),
+                track(64, "Drum", .drums, fx: 1, output: .master),
             ],
             buses: chain,
             selectedBus: 1))
 
-        // 5. 交差を誘う並び（上の演者ほど下の Bus へ、下の演者ほど上の Bus へ）
+        // 5. 交差を誘う並び（上のパートほど下の Bus へ、下のパートほど上の Bus へ）
         var cross = emptyBuses()
         cross[0] = bus(0, fx: 1)
         cross[1] = bus(1, fx: 1)
         cross[2] = bus(2, fx: 1)
         list.append(DAG(
             name: "inverted-fan",
-            performers: [
-                performer(.track(0), "A", output: .bus(2)),
-                performer(.track(1), "B", output: .bus(1), sends: [2]),
-                performer(.track(2), "C", output: .bus(0), sends: [1]),
-                performer(.track(3), "D", output: .master, sends: [0]),
+            tracks: [
+                track(0, "A", .guitar, output: .bus(2)),
+                track(1, "B", .bass, output: .bus(1), sends: [2]),
+                track(2, "C", .drums, output: .bus(0), sends: [1]),
+                track(3, "D", .kbd, output: .master, sends: [0]),
             ],
             buses: cross,
             selectedBus: 2))
-        // 6. 端: 演者 0 人（+ Track だけ）
-        list.append(DAG(name: "empty", performers: [], buses: emptyBuses()))
+
+        // 6. 端: トラック 0 本（4 パートとも空）
+        list.append(DAG(name: "empty", tracks: [], buses: emptyBuses()))
 
         // 7. 端: Bus 8 本の直列チェーン + 後段すべてへの Send
         var chained = emptyBuses()
@@ -130,59 +166,63 @@ private enum Fixture {
         }
         list.append(DAG(
             name: "eight-bus-chain",
-            performers: [
-                performer(.track(0), "Lead", output: .bus(0)),
-                performer(.track(1), "Bass", output: .master, sends: [3]),
-                performer(.drum, "Drum", output: .bus(4)),
+            tracks: [
+                track(0, "Lead", .guitar, output: .bus(0)),
+                track(1, "Bass", .bass, output: .master, sends: [3]),
+                track(64, "Drum", .drums, output: .bus(4)),
             ],
             buses: chained))
 
-        // 8. 端: 65 人（Track 64 + Drum）の出力・Send 混在
+        // 8. 実機 36 トラック相当（名前から推論した 4 パートに束ねる）
+        var real = emptyBuses()
+        real[0] = bus(0, fx: 1)
+        real[1] = bus(1, fx: 1)
+        real[2] = bus(2, fx: 1)
+        list.append(DAG(name: "thirty-six-real-tracks", tracks: realTracks(), buses: real))
+
+        // 9. 端: 65 本（Track 64 + Drum）の出力・Send 混在
         var crowd = emptyBuses()
         crowd[0] = bus(0, fx: 1)
         crowd[1] = bus(1, fx: 1)
         let many = (0..<64).map { i in
-            performer(.track(i), "T\(i + 1)", output: i % 3 == 0 ? .master : .bus(i % 2), sends: i % 5 == 0 ? [1] : [])
-        } + [performer(.drum, "Drum", output: .bus(0))]
-        list.append(DAG(name: "sixty-five-performers", performers: many, buses: crowd))
+            track(i, "T\(i + 1)", BandPart.allCases[i % 4], output: i % 3 == 0 ? .master : .bus(i % 2),
+                  sends: i % 5 == 0 ? [1] : [])
+        } + [track(64, "Drum", .drums, output: .bus(0))]
+        list.append(DAG(name: "sixty-five-tracks", tracks: many, buses: crowd))
 
-        // 9. 端: 不正データ（Bus の閉路・自己参照・範囲外 index）— 落ちずに描けること
+        // 10. 端: 不正データ（Bus の閉路・自己参照・範囲外 index）— 落ちずに描けること
         var bad = emptyBuses()
         bad[0] = bus(0, fx: 1, output: .bus(1))
         bad[1] = bus(1, fx: 1, output: .bus(0), sends: [1, 42])
         bad[2] = bus(2, output: .bus(99))
         list.append(DAG(
             name: "corrupt-cycles",
-            performers: [
-                performer(.track(0), "A", output: .bus(0)),
-                performer(.track(1), "B", output: .bus(2), sends: [-1, 9]),
+            tracks: [
+                track(0, "A", .guitar, output: .bus(0)),
+                track(1, "B", .bass, output: .bus(2), sends: [-1, 9]),
+                track(2, "C", .bass, output: .bus(99)),
+                track(3, "D", .bass, output: .master),
             ],
             buses: bad))
         return list
     }
 
-    /// DAG × アンカー × 選択演者（各演者 + 未選択）の全組み合わせ
+    /// DAG × アンカー × 選択パート（4 パート + 未選択）の全組み合わせ
     static func allInputs(knobElevated: Bool = false) -> [(label: String, input: ComposeFlowInput)] {
         var result: [(String, ComposeFlowInput)] = []
         for dag in dags {
-            let keys = dag.performers.map(\.key)
-            let selections: [ComposePerformerKey?] = (keys.count > 8 ? [keys[0], keys[keys.count / 2], keys[keys.count - 1]] : keys) + [nil]
+            let selections: [BandPart?] = BandPart.allCases + [nil]
             for anchor in ComposeDestinationAnchor.allCases {
                 for selected in selections {
-                    let elevated: Set<UUID> = knobElevated
-                        ? Set(dag.performers.flatMap(\.modules).prefix(3).map(\.id))
-                        : []
-                    let input = ComposeFlowInput(
-                        performers: dag.performers,
-                        buses: dag.buses,
-                        masterTitle: "Master",
-                        selectedPerformer: selected,
-                        selectedBus: dag.selectedBus,
-                        anchor: anchor,
-                        showsAddTrack: true,
-                        knobElevatedNodeIDs: elevated,
-                        knobActiveNodeIDs: knobElevated ? Set(elevated.prefix(1)) : [])
-                    result.append(("\(dag.name)/\(anchor.rawValue)/\(selected.map { "\($0)" } ?? "none")", input))
+                    var input = Self.input(
+                        dag.tracks, buses: dag.buses, selectedPart: selected,
+                        selectedBus: dag.selectedBus, anchor: anchor)
+                    if knobElevated {
+                        let elevated = Set(input.performers.flatMap(\.modules).prefix(3).map(\.id))
+                        input.knobElevatedNodeIDs = elevated
+                        input.knobActiveNodeIDs = Set(elevated.prefix(1))
+                    }
+                    result.append(("\(dag.name)/\(anchor.rawValue)/\(selected?.rawValue ?? "none")", input))
                 }
             }
         }
@@ -233,10 +273,10 @@ private func segment(_ s: Segment, entersInteriorOf rect: CGRect) -> Bool {
 
 @Suite("ComposeFlowLayoutMath × FlowCableRouter — 幾何学 Validation")
 struct ComposeFlowValidationTests {
-    @Test("全組み合わせの入力が十分な数ある（DAG 9 × アンカー 3 × 選択演者）")
+    @Test("全組み合わせの入力が十分な数ある（DAG 10 × アンカー 3 × 選択パート 5）")
     func fixtureCoverage() {
         let inputs = Fixture.allInputs()
-        #expect(inputs.count >= 9 * 3 * 2)
+        #expect(inputs.count == 10 * 3 * 5)
         #expect(Set(inputs.map(\.input.anchor)) == Set(ComposeDestinationAnchor.allCases))
     }
 
@@ -446,15 +486,19 @@ struct ComposeFlowValidationTests {
         #expect(FlowCableRouter.cornerRadius(previous: 40, next: 40) == 6)
     }
 
-    @Test("出口アンカー: top は上端揃え、bottom は内容の下端揃え、middle はその中間")
+    @Test("出口アンカー: top は上端揃え、bottom は内容（パート・Bus）の下端揃え、middle はその中間")
     func destinationAnchorPositions() {
         guard let dag = Fixture.dags.first(where: { $0.name == "bus-merge-with-bypass" }) else { return }
         func masterRect(_ anchor: ComposeDestinationAnchor) -> (CGRect, CGFloat) {
-            let layout = ComposeFlowLayoutMath.layout(ComposeFlowInput(
-                performers: dag.performers, buses: dag.buses, masterTitle: "Master",
-                selectedPerformer: .track(2), selectedBus: nil, anchor: anchor, showsAddTrack: true))
+            let layout = ComposeFlowLayoutMath.layout(Fixture.input(
+                dag.tracks, buses: dag.buses, selectedPart: .kbd, anchor: anchor))
             let master = layout.cards.first { $0.id == .master }!.rect
-            let contentBottom = layout.cards.filter { $0.id != .master }.map(\.rect.maxY).max() ?? 0
+            let contentBottom = layout.cards.filter { card in
+                switch card.id {
+                case .performer, .bus: return true
+                default: return false
+                }
+            }.map(\.rect.maxY).max() ?? 0
             return (master, contentBottom)
         }
         let (top, _) = masterRect(.top)
@@ -493,10 +537,8 @@ struct ComposeFlowModelTests {
         var buses = Fixture.emptyBuses()
         buses[2] = Fixture.bus(2, output: .bus(5))  // 受信あり → 下流の Bus 6 も出る
         buses[4] = Fixture.bus(4, fx: 1)            // FX あり
-        let input = ComposeFlowInput(
-            performers: [Fixture.performer(.track(0), "A", output: .bus(2))],
-            buses: buses, masterTitle: "Master",
-            selectedPerformer: nil, selectedBus: 7, anchor: .middle, showsAddTrack: false)
+        let input = Fixture.input(
+            [Fixture.track(0, "A", .kbd, output: .bus(2))], buses: buses, selectedBus: 7)
         #expect(ComposeFlowLayoutMath.activeBusIndices(input) == [2, 4, 5, 7])
         let layout = ComposeFlowLayoutMath.layout(input)
         let busCards = layout.cards.compactMap { card -> Int? in
@@ -505,44 +547,147 @@ struct ComposeFlowModelTests {
         #expect(Set(busCards) == [2, 4, 5, 7])
     }
 
-    @Test("Bus の縦段: Bus → Bus は右の副列へ（DAG の深さ順）")
+    @Test("Bus の縦段: Bus → Bus は右の副列へ（DAG の深さ順）、その右に MASTER、最右に FIELD")
     func busLayering() {
         var buses = Fixture.emptyBuses()
         buses[0] = Fixture.bus(0, output: .bus(1))
         buses[1] = Fixture.bus(1, output: .bus(2))
         buses[2] = Fixture.bus(2)
-        let input = ComposeFlowInput(
-            performers: [Fixture.performer(.track(0), "A", output: .bus(0))],
-            buses: buses, masterTitle: "Master",
-            selectedPerformer: nil, selectedBus: nil, anchor: .middle, showsAddTrack: false)
-        let layout = ComposeFlowLayoutMath.layout(input)
-        let x = { (i: Int) in layout.cards.first { $0.id == .bus(i) }!.rect.minX }
-        #expect(x(0) < x(1) && x(1) < x(2))
-        #expect(layout.cards.first { $0.id == .master }!.rect.minX > x(2))
+        let layout = ComposeFlowLayoutMath.layout(Fixture.input(
+            [Fixture.track(0, "A", .kbd, output: .bus(0))], buses: buses))
+        let x = { (id: ComposeCardID) in layout.cards.first { $0.id == id }!.rect.minX }
+        #expect(x(.bus(0)) < x(.bus(1)) && x(.bus(1)) < x(.bus(2)))
+        #expect(x(.master) > x(.bus(2)))
+        #expect(x(.field) > x(.master))
+        #expect(layout.cards.map(\.rect.maxX).max() == layout.cards.first { $0.id == .field }!.rect.maxX)
     }
 
-    @Test("選択演者だけが展開し、[▶P] → MIDI FX → Instrument → Audio FX を左から右へ直列に並べる")
-    func selectedPerformerExpands() {
-        let kbd = Fixture.performer(.track(2), "Kbd", midi: 2, fx: 2)
-        let bass = Fixture.performer(.track(1), "Bass", fx: 1)
-        let input = ComposeFlowInput(
-            performers: [bass, kbd], buses: Fixture.emptyBuses(), masterTitle: "Master",
-            selectedPerformer: .track(2), selectedBus: nil, anchor: .middle, showsAddTrack: true)
+    @Test("左列は常に Guitar / Bass / Drums / Kbd の 4 パートコンテナ（上から順。トラック 0 本でも 4 つ）")
+    func alwaysFourPartContainers() {
+        for dag in Fixture.dags {
+            let layout = ComposeFlowLayoutMath.layout(Fixture.input(dag.tracks, buses: dag.buses))
+            let parts = layout.cards
+                .compactMap { card -> (BandPart, CGFloat)? in
+                    if case .performer(let part) = card.id { return (part, card.rect.minY) } else { return nil }
+                }
+                .sorted { $0.1 < $1.1 }
+                .map(\.0)
+            #expect(parts == BandPart.allCases, "\(dag.name)")
+        }
+    }
+
+    @Test("36 トラックを 4 パートに束ね、出力・Send ケーブルはパート単位のユニーク集合だけになる")
+    func thirtySixTracksBundleIntoFourParts() throws {
+        let tracks = Fixture.realTracks()
+        #expect(tracks.count == 36)
+        var buses = Fixture.emptyBuses()
+        buses[0] = Fixture.bus(0, fx: 1)
+        buses[1] = Fixture.bus(1, fx: 1)
+        buses[2] = Fixture.bus(2, fx: 1)
+        let input = Fixture.input(tracks, buses: buses)
+        #expect(input.performers.map(\.part) == BandPart.allCases)
+
         let layout = ComposeFlowLayoutMath.layout(input)
-        // 非選択は畳まれてモジュールが出ない
+        for performer in input.performers {
+            let members = tracks.filter { $0.part == performer.part }
+            let out = layout.cables.filter { $0.isExternal && $0.from == .performer(performer.part) }
+            let expectedMains = Set(members.map { member -> ComposeCardID in
+                if case .bus(let i) = member.output { return .bus(i) }
+                return .master
+            })
+            let expectedSends = Set(members.flatMap(\.sendBuses).map { ComposeCardID.bus($0) })
+            #expect(Set(out.filter { $0.kind == .audio }.map(\.to)) == expectedMains, "\(performer.part)")
+            #expect(out.filter { $0.kind == .audio }.count == expectedMains.count, "\(performer.part): 重複ケーブル")
+            #expect(out.filter { $0.kind == .auxSend }.count == expectedSends.count, "\(performer.part): 重複 Send")
+        }
+        // 外部ケーブルの総数はトラック数ではなく（パート × 行き先）の数で頭打ち
+        let fromParts = layout.cables.filter { cable in
+            guard cable.isExternal, case .performer = cable.from else { return false }
+            return true
+        }
+        #expect(fromParts.count <= 4 * (1 + 3 + 3))
+        #expect(fromParts.count < tracks.count)
+    }
+
+    @Test("束ね: Kbd 30 本のうち 29 本が Master・1 本（Dublin）が Bus 1 なら、Kbd から出るのは 2 本だけ")
+    func kbdBundlesToTwoCables() {
+        var tracks = (0..<29).map { Fixture.track($0, "Keys \($0 + 1)", .kbd) }
+        tracks.append(Fixture.track(29, "Dublin (Semi-modular)", .kbd, output: .bus(0)))
+        var buses = Fixture.emptyBuses()
+        buses[0] = Fixture.bus(0, fx: 1)
+        let layout = ComposeFlowLayoutMath.layout(Fixture.input(tracks, buses: buses, selectedPart: .kbd, focusTrack: 29))
+        let out = layout.cables.filter { $0.isExternal && $0.from == .performer(.kbd) }
+        #expect(out.count == 2)
+        #expect(Set(out.map(\.to)) == [.master, .bus(0)])
+        // 代表出力の Post-Fader Probe は選択トラック（Dublin = 29）の出力先の 1 本だけ
+        #expect(out.first { $0.to == .bus(0) }?.probe == .trackPostFader(track: 29))
+        #expect(out.first { $0.to == .master }?.probe == nil)
+    }
+
+    @Test("選択パートだけが展開し、選択トラックの [▶P] → MIDI FX → Instrument → Audio FX を左から右へ直列に並べる")
+    func selectedPartExpands() {
+        let kbd = Fixture.track(2, "Kbd", .kbd, midi: 2, fx: 2)
+        let pad = Fixture.track(5, "Pad", .kbd, fx: 1)
+        let bass = Fixture.track(1, "Bass", .bass, fx: 1)
+        let input = Fixture.input([bass, kbd, pad], selectedPart: .kbd, focusTrack: 2)
+        let layout = ComposeFlowLayoutMath.layout(input)
+        // 非選択は畳まれてモジュールが出ない（同じパートでも選択外のトラックのモジュールは出ない）
         #expect(!layout.cards.contains { $0.id == .module(bass.modules[0].id) })
-        #expect(layout.cards.first { $0.id == .performer(.track(1)) }?.isExpanded == false)
-        // 選択は展開
-        #expect(layout.cards.first { $0.id == .performer(.track(2)) }?.isExpanded == true)
-        let pill = layout.cards.first { $0.id == .patternPill(.track(2)) }!.rect
+        #expect(!layout.cards.contains { $0.id == .module(pad.modules[0].id) })
+        #expect(layout.cards.first { $0.id == .performer(.bass) }?.isExpanded == false)
+        // 選択は展開（見出し 2 行ぶんの高さ）
+        let container = layout.cards.first { $0.id == .performer(.kbd) }!
+        #expect(container.isExpanded)
+        #expect(container.rect.height >= ComposeFlowLayoutMath.Metrics.expandedPerformerHeight)
+        let pill = layout.cards.first { $0.id == .patternPill(.kbd) }!.rect
+        #expect(pill.minY >= container.rect.minY + ComposeFlowLayoutMath.Metrics.headerHeight * 2)
         let xs = kbd.modules.map { m in layout.cards.first { $0.id == .module(m.id) }!.rect.minX }
         #expect(pill.maxX < xs[0])
         #expect(xs == xs.sorted())
-        #expect(layout.cards.contains { $0.id == .addTrack })
         // コンテナ内エッジ: Pattern / MIDI FX → Inst は MIDI、それ以降は Audio
-        let inner = layout.cables.filter { !$0.isExternal && $0.from != .master }
+        let inner = layout.cables.filter { !$0.isExternal }
         #expect(inner.filter { $0.kind == .midi }.count == 3)  // pill→M1, M1→M2, M2→Inst
         #expect(inner.filter { $0.kind == .audio }.count >= 2)  // Inst→FX1, FX1→FX2（+ FX2→出口）
+        // ピル切替: 同じパートの Pad を選ぶと Pad のチェーンに差し替わる
+        let padLayout = ComposeFlowLayoutMath.layout(Fixture.input([bass, kbd, pad], selectedPart: .kbd, focusTrack: 5))
+        #expect(padLayout.cards.contains { $0.id == .module(pad.modules[0].id) })
+        #expect(!padLayout.cards.contains { $0.id == .module(kbd.modules[0].id) })
+    }
+
+    @Test("空パートを展開してもピル・モジュールは出ない（コンテナが「+ このパートにトラックを追加」を受け持つ）")
+    func emptyPartExpandsWithoutModules() {
+        let input = Fixture.input([Fixture.track(0, "Keys", .kbd)], selectedPart: .guitar)
+        let layout = ComposeFlowLayoutMath.layout(input)
+        let guitar = layout.cards.first { $0.id == .performer(.guitar) }!
+        #expect(guitar.isExpanded)
+        #expect(!layout.cards.contains { $0.parent == .performer(.guitar) })
+        #expect(!layout.cables.contains { $0.from == .performer(.guitar) })
+    }
+
+    @Test("合流: MASTER（sound）と vision.camera / vision.light（DarkNight）が FIELD に集まる")
+    func soundAndVisionConvergeOnField() {
+        for (label, input) in Fixture.allInputs() {
+            let layout = ComposeFlowLayoutMath.layout(input)
+            let intoField = layout.cables.filter { $0.to == .field }
+            #expect(Set(intoField.map(\.from)) == [.master, .vision(.camera), .vision(.light)], "\(label)")
+            #expect(intoField.first { $0.from == .master }?.kind == .audio, "\(label)")
+            #expect(intoField.filter { $0.kind == .vision }.count == 2, "\(label)")
+            // Vision カードは MASTER と同じ列、MASTER の下
+            let master = layout.cards.first { $0.id == .master }!.rect
+            for kind in ClubFieldVisionKind.allCases {
+                let card = layout.cards.first { $0.id == .vision(kind) }!.rect
+                #expect(card.minX == master.minX && card.minY >= master.maxY, "\(label): \(kind)")
+            }
+            // FIELD の入力ポートは MASTER → camera → light の順（上流 Y 昇順）
+            let ports = layout.inputPorts[.field] ?? []
+            #expect(ports.count == 3 && ports.map(\.y) == ports.map(\.y).sorted(), "\(label)")
+            // Master 出口の Probe 点は MASTER → FIELD の線上
+            let anchor = layout.masterOutputAnchor
+            let soundCable = intoField.first { $0.from == .master }
+            #expect(anchor != nil && soundCable.map { segments($0.points).contains { s in
+                anchor!.x >= s.minX - 1e-6 && anchor!.x <= s.maxX + 1e-6 && anchor!.y >= s.minY - 1e-6 && anchor!.y <= s.maxY + 1e-6
+            } } == true, "\(label)")
+        }
     }
 
     @Test("Probe 束縛: 各エッジの SignalProbePoint は重複せず、Step 1 の観測点と 1:1")
@@ -563,30 +708,29 @@ struct ComposeFlowModelTests {
             // Master 出口は常に観測可能
             #expect(layout.masterOutputAnchor != nil)
         }
-        // 選択 Kbd の内部エッジは MIDI / Audio の観測点に束縛される
-        let kbd = Fixture.performer(.track(2), "Kbd", midi: 1, fx: 1)
-        let layout = ComposeFlowLayoutMath.layout(ComposeFlowInput(
-            performers: [kbd], buses: Fixture.emptyBuses(), masterTitle: "Master",
-            selectedPerformer: .track(2), selectedBus: nil, anchor: .middle, showsAddTrack: false))
+        // 選択 Kbd の内部エッジは選択トラックの MIDI / Audio の観測点に束縛される
+        let kbd = Fixture.track(2, "Kbd", .kbd, midi: 1, fx: 1)
+        let layout = ComposeFlowLayoutMath.layout(Fixture.input(
+            [kbd, Fixture.track(7, "Pad", .kbd)], selectedPart: .kbd, focusTrack: 2))
         let probes = Set(layout.cables.compactMap(\.probe))
         #expect(probes.contains(.trackMIDIInput(track: 2)))
         #expect(probes.contains(.trackInstrumentMIDIInput(track: 2)))
         #expect(probes.contains(.trackInstrumentOutput(track: 2)))
         #expect(probes.contains(.trackAudioFXOutput(track: 2, node: kbd.modules[2].id)))
         #expect(probes.contains(.trackPostFader(track: 2)))
+        #expect(!probes.contains(.trackPostFader(track: 7)))
     }
 
-    @Test("Aux Send は破線（auxSend）、メイン出力は実線（audio）")
+    @Test("Aux Send は破線（auxSend）、メイン出力は実線（audio）、Vision は vision")
     func signalKinds() {
         var buses = Fixture.emptyBuses()
         buses[0] = Fixture.bus(0, fx: 1)
-        let layout = ComposeFlowLayoutMath.layout(ComposeFlowInput(
-            performers: [Fixture.performer(.track(0), "A", output: .master, sends: [0])],
-            buses: buses, masterTitle: "Master",
-            selectedPerformer: nil, selectedBus: nil, anchor: .middle, showsAddTrack: false))
+        let layout = ComposeFlowLayoutMath.layout(Fixture.input(
+            [Fixture.track(0, "A", .guitar, output: .master, sends: [0])], buses: buses))
         let external = layout.cables.filter(\.isExternal)
         #expect(external.contains { $0.kind == .auxSend && $0.to == .bus(0) && $0.probe == nil })
         #expect(external.contains { $0.kind == .audio && $0.to == .master && $0.probe == .trackPostFader(track: 0) })
+        #expect(external.contains { $0.kind == .vision && $0.from == .vision(.camera) && $0.to == .field })
     }
 
     @Test("ComposeDestinationAnchor: 永続化文字列の往復と既定（middle）、未知値は nil")

@@ -89,7 +89,10 @@ let package = Package(
         ),
         .testTarget(
             name: "LadylandTests",
-            dependencies: ["Ladyland", "StoryKit", "Lpd8Kit", "KeystageKit", "RigBench"],
+            dependencies: [
+                "Ladyland", "StoryKit", "Lpd8Kit", "KeystageKit", "RigBench",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
             path: "Tests/LadylandTests",
             swiftSettings: [
                 .swiftLanguageMode(.v5)

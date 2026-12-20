@@ -3,7 +3,9 @@
 //
 // 常駐 club-field は外部プロセスに分離し、Ladyland は `ConnectedSlave` で同じ Field
 // （既定 `[::1]:7879` / `#studio`、または `@<owner>#<name>`）に入る。
-// 変化した slot だけを `Set` で送り、同じ Field に入った DarkNight 等からの slot 更新を `remoteSlots` に自動合流する。
+// Ladyland が書くのは `sound.{guitar,bass,drums,kbd}` の 4 ステム・`.pulse`・`.cue` だけ（変化した slot だけを `Set`）。
+// 同じ Field に入った DarkNight（`vision.camera` / `vision.light`）や lnx の slot 更新は `remoteSlots` に自動合流し、
+// `ssot` でデコード済みの投影として UI に渡す。
 // club-field が未起動でも Ladyland の音には一切影響せず、5 秒間隔で静かに再試行する。
 
 import Foundation
@@ -12,15 +14,17 @@ import UnisonClient
 @MainActor
 final class FieldLink: ObservableObject {
     struct Supply: Sendable {
-        var tracks: [FieldEntity]
+        var stems: [BandPart: ClubFieldSoundStemPayload]
         var pulse: FloorBurstPulse
-        var energy: FloorBurstEnergy?
     }
 
     @Published private(set) var connected = false
     @Published private(set) var fieldInfo: ClubFieldInfo?
     /// 手元の Slave に合流した全 slot の最新状態（DarkNight の `camera` / `ceiling` / `floor` 等もここに入る）。
     @Published private(set) var remoteSlots: [String: SlotState] = [:]
+
+    /// Field SSOT の投影（Compose の Vision ノード・FIELD ノードが読む）
+    var ssot: ClubFieldSSOTSnapshot { ClubFieldSSOTSnapshot.extract(from: remoteSlots) }
 
     let config: ClubFieldConfig
 
@@ -34,7 +38,7 @@ final class FieldLink: ObservableObject {
         self.config = config
     }
 
-    /// トラック・Pulse・Energy を供給して club-field 同期を開始する。
+    /// 4 ステム・Pulse を供給して club-field 同期を開始する。
     func startSupply(_ supply: @escaping () -> Supply) {
         guard config.enabled else {
             NSLog("field: 切ってある（LADYLAND_FIELD=0）")
@@ -71,9 +75,10 @@ final class FieldLink: ObservableObject {
 
     /// 演者の離散 Cue（Drop / Break / Blackout / Downbeat）を接続中の Field へ即時送出する。
     /// 未接続時の過去 Cue は溜め込まず破棄し、再接続後に古い Cue が誤発火するのを防ぐ。
+    /// `seq` は Field 上の最新 `.cue`（他ピアが書いたものを含む）を必ず追い越す。
     func sendCue(_ kind: String, label: String? = nil) {
         guard config.enabled, connected, let slave = activeSlave else { return }
-        let item = planner.planCue(kind: kind, label: label)
+        let item = planner.planCue(kind: kind, label: label, remoteSeq: ssot.cue?.seq)
         Task {
             _ = try? await Self.timeout(seconds: 2) {
                 try await slave.setBytes(item.slot, item.json)
@@ -129,11 +134,7 @@ final class FieldLink: ObservableObject {
                     throw SyncError.closed
                 }
                 if let current = supply?() {
-                    let outbound = planner.plan(
-                        tracks: current.tracks,
-                        pulse: current.pulse,
-                        energy: current.energy
-                    )
+                    let outbound = planner.plan(stems: current.stems, pulse: current.pulse)
                     for item in outbound {
                         _ = try await Self.timeout(seconds: 3) {
                             try await slave.setBytes(item.slot, item.json)

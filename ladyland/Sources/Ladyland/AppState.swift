@@ -773,24 +773,11 @@ final class AppState: ObservableObject {
     }
 
     private func startFieldProjection() {
-        // club-field への Slave 参加を開始（未起動なら静かに再試行 — design/07）
+        // club-field への Slave 参加を開始（未起動なら静かに再試行 — design/07）。
+        // 送るのは 4 パート束ねの sound.{guitar,bass,drums,kbd} と .pulse だけ（spec/08）
         fieldLink.startSupply { [weak self] in
             guard let self else {
-                return .init(
-                    tracks: [],
-                    pulse: .init(bpm: nil, playing: false, storyBeat: nil),
-                    energy: nil
-                )
-            }
-            let tracks = self.rack.slots.map { slot in
-                FieldEntity(
-                    id: slot.index + 1,
-                    name: slot.trackName ?? "T\(slot.index + 1)",
-                    color: slot.rotoColor.map { index in
-                        String(format: "#%06X", Roto.Color.palette[Int(index) % Roto.Color.palette.count])
-                    },
-                    selected: slot.index == self.rack.selected,
-                    level: slot.level)
+                return .init(stems: [:], pulse: .init(bpm: nil, playing: false, storyBeat: nil))
             }
             let storyPlaying = self.storyController.isPlaying
             let pulse = FloorBurstPulse(
@@ -798,31 +785,59 @@ final class AppState: ObservableObject {
                 playing: storyPlaying || (self.rack.hostTempo.running && self.rack.hostTempo.positionSeconds != nil),
                 storyBeat: storyPlaying ? self.storyController.currentBeat : nil
             )
-            let activeTracks: [FloorBurstEnergy.Track] = (self.rack.slots + [self.rack.drumSlot]).compactMap { slot in
-                guard slot.audioUnit != nil, slot.effectiveGain > 0 else { return nil }
-                let clamped = Double(max(0, min(1, slot.level)))
-                let quantized = (clamped * 200).rounded() / 200
-                return .init(
-                    track: slot.index + 1,
-                    name: slot.trackName ?? "T\(slot.index + 1)",
-                    level: quantized,
-                    color: slot.rotoColor.map { index in
-                        String(format: "#%06X", Roto.Color.palette[Int(index) % Roto.Color.palette.count])
-                    }
-                )
-            }
-            let peak = activeTracks.map(\.level).max() ?? 0
-            let meanSq = activeTracks.isEmpty
-                ? 0
-                : activeTracks.reduce(0.0) { $0 + ($1.level * $1.level) } / Double(activeTracks.count)
-            let energy = FloorBurstEnergy(
-                rms: (sqrt(meanSq) * 200).rounded() / 200,
-                peak: peak,
-                selectedTrack: self.rack.selected + 1,
-                activeTracks: activeTracks
-            )
-            return .init(tracks: tracks, pulse: pulse, energy: energy)
+            return .init(stems: self.fieldSoundStems(), pulse: pulse)
         }
+    }
+
+    /// 「稼働トラック」= 音源 / FX 搭載またはカスタム名付きの席（Compose の演者・`voices` の数え方）
+    static func isActiveTrack(_ slot: InstrumentSlot) -> Bool {
+        !slot.allNodes.isEmpty || slot.customName != nil
+    }
+
+    /// 4 パートの所属稼働トラック（Track 1–64 → Drum の順）
+    func partMembers() -> [BandPart: [InstrumentSlot]] {
+        var members: [BandPart: [InstrumentSlot]] = [:]
+        for slot in rack.slots + [rack.drumSlot] where Self.isActiveTrack(slot) {
+            members[slot.effectivePart, default: []].append(slot)
+        }
+        return members
+    }
+
+    /// 4 パート束ねの club-field ステム（量子化前。量子化は `ClubFieldOutboundPlanner` が行う）
+    func fieldSoundStems() -> [BandPart: ClubFieldSoundStemPayload] {
+        let members = partMembers()
+        var stems: [BandPart: ClubFieldSoundStemPayload] = [:]
+        for part in BandPart.allCases {
+            let tracks = (members[part] ?? []).map { slot in
+                ClubFieldStemTrack(
+                    name: slot.trackName ?? (slot.index == InstrumentRack.trackCount ? "Drum" : "T\(slot.index + 1)"),
+                    level: slot.level,
+                    peakHold: slot.peakHold,
+                    silenced: slot.mute || slot.effectiveGain == 0,
+                    isSelected: slot.index == rack.selected)
+            }
+            stems[part] = .aggregate(tracks)
+        }
+        return stems
+    }
+
+    /// トラックのパートを明示指定する（nil = 名前からの推論へ戻す）
+    func setTrackPart(_ slot: InstrumentSlot, to part: BandPart?) {
+        slot.explicitPart = part
+        objectWillChange.send()
+        scheduleAutosave()  // [常時保存] パート
+    }
+
+    /// 指定パートに空き席を割り当てて選択する（空き席が無ければ nil）
+    @discardableResult
+    func addTrack(in part: BandPart) -> InstrumentSlot? {
+        guard let empty = rack.slots.first(where: { !Self.isActiveTrack($0) && $0.explicitPart == nil })
+            ?? rack.slots.first(where: { !Self.isActiveTrack($0) })
+        else { return nil }
+        empty.explicitPart = part
+        select(empty.index)
+        objectWillChange.send()
+        return empty
     }
 
     private func startFloorBurst() {
@@ -853,7 +868,7 @@ final class AppState: ObservableObject {
 
     func sendFloorBurstCue(_ kind: String, label: String? = nil) {
         floorBurst.sendCue(kind, label: label)
-        fieldLink.sendCue(kind, label: label)
+        fieldLink.sendCue(kind, label: label ?? ClubFieldCueEvent.defaultLabel)
     }
 
     private func observeOutputDevices() {

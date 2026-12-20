@@ -117,6 +117,9 @@ struct SlotSnapshot: Codable {
     /// トラック名（nil = プラグイン名にフォールバック）。席の属性
     var customName: String?
 
+    /// バンドのパート明示指定（nil = 名前から推論。v16-band-part）
+    var part: BandPart?
+
     /// auAudioUnit.fullState を PropertyList 化した blob
     var state: Data?
 
