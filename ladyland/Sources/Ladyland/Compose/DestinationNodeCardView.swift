@@ -1,7 +1,7 @@
 //! Compose 右列の **`MASTER`（音の最終到達ノード）** と中列の **Bus** カード（design/20 §2）。
 //!
 //! どちらも角丸アイテム個体。左端の入力ポートは上流 Y 順に整列済み（ポートはキャンバスが描く）。
-//! Master は Audio FX チェーン・ピーク・現在の出力デバイス・club-field `#studio` 共鳴を 1 枚に収める。
+//! Master は Audio FX チェーン・ピーク・現在の出力デバイスを 1 枚に収める（club-field への合流は右隣の FIELD カード）。
 
 import CreoUI
 import SwiftUI
@@ -11,7 +11,6 @@ struct DestinationNodeCardView: View {
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
     @ObservedObject var master: MasterStrip
-    @ObservedObject var fieldLink: FieldLink
     @ObservedObject var probe: SignalProbeController
     let size: CGSize
     let anchor: ComposeDestinationAnchor
@@ -38,12 +37,6 @@ struct DestinationNodeCardView: View {
                 .font(LadylandFont.deskBody.weight(.semibold))
                 .foregroundColor(theme.textPrimary)
                 .lineLimit(1)
-            if fieldLink.connected {
-                Text("⇄ club-field #studio")
-                    .font(LadylandFont.chip)
-                    .foregroundColor(theme.brandPrimary)
-                    .lineLimit(1)
-            }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(master.audioFXNodes) { node in

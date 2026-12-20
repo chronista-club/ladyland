@@ -119,6 +119,17 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     /// 表示に使うトラック名: **トラック名 > プラグイン名**
     var trackName: String? { customName ?? displayName }
 
+    /// バンドのパート（Guitar / Bass / Drums / Kbd）の明示指定。nil = 名前から推論（`effectivePart`）
+    @Published var explicitPart: BandPart?
+
+    /// Compose の演者コンテナと club-field `sound.*` ステムが使う実効パート
+    var effectivePart: BandPart {
+        explicitPart ?? BandPart.infer(
+            customName: customName,
+            instrumentName: instrumentNode?.name,
+            isDrumSlot: index == InstrumentRack.trackCount)
+    }
+
     /// 出力ピークレベル 0.0-1.0（Post-FX / Post-Fader レベルメーター表示用）
     @Published private(set) var level: Float = 0
     /// Produce / Mixer 用 Peak Hold 最大値（明示リセットまで保持）
@@ -298,6 +309,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             solo: solo,
             rotoColor: rotoColor,
             customName: customName,
+            explicitPart: explicitPart,
             knobMappings: knobMappings,
             level: level,
             peakHold: peakHold,
@@ -336,6 +348,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         solo = contents.solo
         rotoColor = contents.rotoColor
         customName = contents.customName
+        explicitPart = contents.explicitPart
         knobMappings = contents.knobMappings
         level = contents.level
         peakHold = contents.peakHold
@@ -520,7 +533,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         let hasRouting = outputTarget != .master || !sends.isEmpty
         if !hasStack {
             guard !drafts.isEmpty || defaultSnapshot != nil || rotoColor != nil
-                || customName != nil || gain != 0.8 || mute || pan != 0 || solo || hasRouting
+                || customName != nil || explicitPart != nil || gain != 0.8 || mute || pan != 0 || solo || hasRouting
             else { return nil }
             var snap = SlotSnapshot(
                 index: index, componentType: 0, componentSubType: 0,
@@ -530,6 +543,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             snap.solo = solo
             snap.rotoColor = rotoColor
             snap.customName = customName
+            snap.part = explicitPart
             snap.drafts = drafts.isEmpty ? nil : drafts
             snap.defaultSnapshot = defaultSnapshot
             snap.outputTarget = outputTarget == .master ? nil : outputTarget
@@ -560,6 +574,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         snap.solo = solo
         snap.rotoColor = rotoColor
         snap.customName = customName
+        snap.part = explicitPart
         snap.drafts = drafts.isEmpty ? nil : drafts
         snap.defaultSnapshot = defaultSnapshot
         return snap
@@ -585,6 +600,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         solo = snap.solo ?? false
         rotoColor = snap.rotoColor
         customName = snap.customName
+        explicitPart = snap.part
         knobMappings = snap.knobs ?? []
         drafts = snap.drafts ?? []
         defaultSnapshot = snap.defaultSnapshot
@@ -714,6 +730,7 @@ fileprivate struct SlotContents {
     var solo: Bool
     var rotoColor: UInt8?
     var customName: String?
+    var explicitPart: BandPart?
     var knobMappings: [FaceKnobMapping]
     var level: Float
     var peakHold: Float

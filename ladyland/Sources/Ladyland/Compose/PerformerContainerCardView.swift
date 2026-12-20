@@ -1,119 +1,281 @@
-//! Compose の**演者コンテナ**（Guitar / Bass / Drum / Kbd …、design/20 §2）。
+//! Compose の**演者パートコンテナ**（Guitar / Bass / Drums / Kbd、design/20 §2）。
 //!
-//! - 非選択 = 1 行のコンパクト角丸カプセル（パート名・色アクセント・Mute/Solo・ピーク・右端の出力ポート）
-//! - 選択 = 横に展開した角丸コンテナ。中身（`[▶P]` → MIDI FX → Instrument → Audio FX）は
-//!   レイアウトが置く別カードで、このビューは枠と見出し（プラグイン追加・出力先・Aux Send）を受け持つ
+//! 左列は常にこの 4 つ。所属トラックが何本あっても 1 パート = 1 ノード
+//! （mako 裁定 2026-12-20「Guitar/Bass/Drums/Kbd の括りでノードになってて欲しい」）。
+//!
+//! - 非選択 = 1 行のコンパクト角丸カプセル（パートアクセント・パート名・voices 数・代表音源名・パート一括 Mute・ピーク）
+//! - 選択 = 見出し 2 行の角丸コンテナ
+//!   - 行 1: パート名 ▾・voices・所属トラック切替ピル帯（クリックで鍵盤の演奏対象と下段チェーンを切替）・`+ Track`
+//!   - 行 2: 選択中トラックの操作バー（パート移動・プラグイン追加・出力先・Send・M/S・ピーク）
+//!   - モジュール行（`[▶P]` → MIDI FX → Instrument → Audio FX）はレイアウトが置く別カード。
+//!     空パートはここに「+ このパートにトラックを追加」を出す
 //! - Play ロック（`isPerformanceLocked`）中は構成を変える操作を出さない
 
 import CreoUI
 import StoryKit
 import SwiftUI
 
+extension BandPart {
+    var accentColor: Color {
+        let rgb = accentRGB
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
+    }
+}
+
 struct PerformerContainerCardView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
-    @ObservedObject var slot: InstrumentSlot
-    let key: ComposePerformerKey
-    let title: String
+    let part: BandPart
+    /// 所属トラック（稼働トラック + 選択中の席）
+    let members: [InstrumentSlot]
+    /// 稼働トラック数
+    let voices: Int
+    /// 展開時に操作バー・モジュール行が見せるトラック
+    let focusSlot: InstrumentSlot?
     let size: CGSize
     let isExpanded: Bool
     let isPerformanceLocked: Bool
-    let onSelect: () -> Void
+    let onSelectPart: () -> Void
+    let onSelectTrack: (InstrumentSlot) -> Void
+    let onAddTrack: () -> Void
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: isExpanded ? CreoUITokens.radiusM : CreoUITokens.radiusS)
     }
 
-    private var accent: Color {
-        slot.rotoColor.map(RotoPaletteMap.color) ?? theme.textTertiary
-    }
-
     var body: some View {
         Group {
             if isExpanded {
-                expandedHeader
+                expandedBody
                     .frame(width: size.width, height: size.height, alignment: .topLeading)
                     .background(shape.fill(theme.surfaceBgSubtle))
-                    .overlay(shape.strokeBorder(theme.brandPrimary, lineWidth: 1.5).allowsHitTesting(false))
+                    .overlay(shape.strokeBorder(part.accentColor, lineWidth: 1.5).allowsHitTesting(false))
             } else {
                 collapsedCapsule
                     .frame(width: size.width, height: size.height, alignment: .leading)
                     .background(shape.fill(theme.surfaceSurface))
                     .overlay(shape.strokeBorder(theme.surfaceBorder, lineWidth: 1).allowsHitTesting(false))
                     .contentShape(shape)
-                    .onTapGesture(perform: onSelect)
+                    .onTapGesture(perform: onSelectPart)
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(part.title)
+    }
+
+    private var accentBar: some View {
+        RoundedRectangle(cornerRadius: 1.5)
+            .fill(part.accentColor)
+            .frame(width: 3, height: 14)
+    }
+
+    private var voicesBadge: some View {
+        Text("\(voices)")
+            .font(LadylandFont.chipBold)
+            .foregroundColor(voices > 0 ? theme.textSecondary : theme.textTertiary)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 16, minHeight: 14)
+            .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgBase))
+            .help(language.text("\(voices) track(s) in this part", "このパートのトラック \(voices) 本", "\(voices) Spur(en) in diesem Part"))
     }
 
     // MARK: - 畳んだカプセル
 
     private var collapsedCapsule: some View {
         HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(accent)
-                .frame(width: 3)
-                .padding(.vertical, 6)
-            Text(title)
+            accentBar
+            Text(part.title)
                 .font(LadylandFont.deskBody.weight(.semibold))
                 .foregroundColor(theme.textPrimary)
                 .lineLimit(1)
-            Text(chainSummary)
+            voicesBadge
+            Text(activeName ?? language.text("(Empty)", "（空）", "(Leer)"))
                 .font(LadylandFont.chip)
                 .foregroundColor(theme.textTertiary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            muteSolo
-            StripPeakHoldBadge(peakHold: slot.peakHold, clipped: slot.clipped) { slot.resetPeakHold() }
+            if !members.isEmpty {
+                partMuteChip
+                PartPeakMeter(slots: members)
+            }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
     }
 
-    private var chainSummary: String {
-        var parts: [String] = []
-        if let inst = slot.instrumentNode { parts.append(inst.name) }
-        if !slot.audioFXNodes.isEmpty { parts.append("\(slot.audioFXNodes.count)FX") }
-        if !slot.midiFXNodes.isEmpty { parts.insert("\(slot.midiFXNodes.count)MIDI", at: 0) }
-        return parts.isEmpty ? language.text("(Empty)", "（空）", "(Leer)") : "▸ " + parts.joined(separator: " · ")
+    /// 代表音源名: 選択中トラックが所属していればその名前、無ければ先頭
+    private var activeName: String? {
+        let slot = members.first { $0.index == appState.rack.selected } ?? members.first
+        return slot.map(Self.trackTitle)
     }
 
-    private var muteSolo: some View {
-        HStack(spacing: 2) {
-            toggleChip("M", active: slot.mute, tint: theme.semanticWarningText) { appState.toggleMute(slot) }
-                .help(language.text("Mute", "ミュート", "Stumm"))
-            toggleChip("S", active: slot.solo, tint: theme.brandPrimary) { slot.solo.toggle() }
-                .help(language.text("Solo", "ソロ", "Solo"))
-        }
+    static func trackTitle(_ slot: InstrumentSlot) -> String {
+        slot.trackName ?? (slot.index == InstrumentRack.trackCount ? "Drum" : "T\(slot.index + 1)")
     }
 
-    private func toggleChip(_ label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
+    static func trackNumber(_ slot: InstrumentSlot) -> String {
+        slot.index == InstrumentRack.trackCount ? "D" : "T\(slot.index + 1)"
+    }
+
+    /// パート一括 Mute（全員ミュート中なら全員解除、そうでなければ全員ミュート）
+    private var partMuteChip: some View {
+        let voicing = members.filter(AppState.isActiveTrack)
+        let allMuted = !voicing.isEmpty && voicing.allSatisfy(\.mute)
+        return Button {
+            for slot in voicing where slot.mute == allMuted { appState.toggleMute(slot) }
+        } label: {
+            Text("M")
                 .font(LadylandFont.chipBold)
-                .foregroundColor(active ? theme.surfaceBgBase : theme.textTertiary)
+                .foregroundColor(allMuted ? theme.surfaceBgBase : theme.textTertiary)
                 .frame(width: 14, height: 14)
-                .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(active ? tint : theme.surfaceBgSubtle))
+                .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(allMuted ? theme.semanticWarningText : theme.surfaceBgSubtle))
         }
         .buttonStyle(.plain)
+        .help(language.text("Mute the whole part", "パートを一括ミュート", "Ganzen Part stummschalten"))
     }
 
-    // MARK: - 展開コンテナの見出し
+    // MARK: - 展開コンテナ
 
-    private var expandedHeader: some View {
+    private var expandedBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            partHeader
+            if let focusSlot {
+                TrackOperationsBar(slot: focusSlot, isPerformanceLocked: isPerformanceLocked)
+            } else {
+                Spacer(minLength: 0)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(action: onAddTrack) {
+                        Text(language.text("+ Add a track to this part", "+ このパートにトラックを追加", "+ Spur zu diesem Part hinzufügen"))
+                            .font(LadylandFont.chip)
+                            .foregroundColor(isPerformanceLocked ? theme.textTertiary : theme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                                    .strokeBorder(theme.surfaceBorder, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isPerformanceLocked)
+                    Spacer(minLength: 0)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// 行 1: パート名 ▾・voices・トラック切替ピル帯・`+ Track`
+    private var partHeader: some View {
         HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(accent)
-                .frame(width: 3, height: 12)
-            Text("\(title) ▾")
+            accentBar
+            Text("\(part.title) ▾")
                 .font(LadylandFont.deskBody.weight(.semibold))
-                .foregroundColor(theme.brandPrimary)
+                .foregroundColor(part.accentColor)
+                .lineLimit(1)
+                .fixedSize()
+            voicesBadge
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(members) { slot in
+                        TrackSwitchPill(
+                            slot: slot, number: Self.trackNumber(slot),
+                            isFocused: slot.index == focusSlot?.index, accent: part.accentColor
+                        ) { onSelectTrack(slot) }
+                    }
+                }
+            }
+            if !isPerformanceLocked {
+                Button(action: onAddTrack) {
+                    Text(language.text("+ Track", "+ トラック", "+ Spur"))
+                        .font(LadylandFont.chip)
+                        .foregroundColor(theme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgBase))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(language.text("Add an empty track to this part", "このパートに空き席を追加", "Leere Spur zu diesem Part hinzufügen"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: ComposeFlowLayoutMath.Metrics.headerHeight)
+    }
+}
+
+/// パート内のトラック切替ピル `[● T24 Dublin]`（角丸チップ）
+struct TrackSwitchPill: View {
+    @Environment(\.creoTheme) private var theme
+    @ObservedObject var slot: InstrumentSlot
+    let number: String
+    let isFocused: Bool
+    let accent: Color
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 3) {
+                if isFocused {
+                    Circle().fill(accent).frame(width: 5, height: 5)
+                }
+                Text(number)
+                    .font(LadylandFont.chipBold)
+                    .foregroundColor(isFocused ? theme.textPrimary : theme.textTertiary)
+                Text(slot.trackName ?? "")
+                    .font(LadylandFont.chip)
+                    .foregroundColor(isFocused ? theme.textPrimary : theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 18)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(isFocused ? theme.surfaceSurface : theme.surfaceBgBase))
+            .overlay(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .strokeBorder(isFocused ? accent : Color.clear, lineWidth: 1)
+                    .allowsHitTesting(false))
+        }
+        .buttonStyle(.plain)
+        .opacity(slot.mute ? 0.55 : 1)
+    }
+}
+
+/// パート全体のピーク（所属トラックの peakHold の最大）。複数の ObservableObject を跨ぐので 10 Hz で読む
+struct PartPeakMeter: View {
+    let slots: [InstrumentSlot]
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            StripPeakHoldBadge(
+                peakHold: slots.map(\.peakHold).max() ?? 0,
+                clipped: slots.contains(where: \.clipped)
+            ) {
+                for slot in slots { slot.resetPeakHold() }
+            }
+        }
+    }
+}
+
+/// 行 2: 選択中トラックの操作バー（トラック名・パート移動・+ MIDI FX / 音源 / Audio FX・出力先・Send・M/S・ピーク）
+struct TrackOperationsBar: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @EnvironmentObject private var appState: AppState
+    @ObservedObject var slot: InstrumentSlot
+    let isPerformanceLocked: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(PerformerContainerCardView.trackTitle(slot))
+                .font(LadylandFont.chipBold)
+                .foregroundColor(theme.textPrimary)
                 .lineLimit(1)
             if !isPerformanceLocked {
+                partMenu
                 addMenu(
                     language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX"),
                     catalog: appState.rack.midiFXCatalog
@@ -143,6 +305,56 @@ struct PerformerContainerCardView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: ComposeFlowLayoutMath.Metrics.headerHeight)
+    }
+
+    /// パート移動（明示指定。「自動」で名前からの推論へ戻す）
+    private var partMenu: some View {
+        Menu {
+            ForEach(BandPart.allCases) { part in
+                Button {
+                    appState.setTrackPart(slot, to: part)
+                } label: {
+                    if slot.explicitPart == part { Label(part.title, systemImage: "checkmark") } else { Text(part.title) }
+                }
+            }
+            Divider()
+            Button {
+                appState.setTrackPart(slot, to: nil)
+            } label: {
+                let inferred = BandPart.infer(
+                    customName: slot.customName, instrumentName: slot.instrumentNode?.name,
+                    isDrumSlot: slot.index == InstrumentRack.trackCount).title
+                let title = language.text("Auto (\(inferred))", "自動（\(inferred)）", "Auto (\(inferred))")
+                if slot.explicitPart == nil { Label(title, systemImage: "checkmark") } else { Text(title) }
+            }
+        } label: {
+            Text(language.text("Part ▸", "パート ▸", "Part ▸"))
+                .font(LadylandFont.chip)
+                .foregroundColor(theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(language.text("Move this track to another part", "このトラックを別のパートへ移す", "Spur in einen anderen Part verschieben"))
+    }
+
+    private var muteSolo: some View {
+        HStack(spacing: 2) {
+            toggleChip("M", active: slot.mute, tint: theme.semanticWarningText) { appState.toggleMute(slot) }
+                .help(language.text("Mute", "ミュート", "Stumm"))
+            toggleChip("S", active: slot.solo, tint: theme.brandPrimary) { slot.solo.toggle() }
+                .help(language.text("Solo", "ソロ", "Solo"))
+        }
+    }
+
+    private func toggleChip(_ label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(LadylandFont.chipBold)
+                .foregroundColor(active ? theme.surfaceBgBase : theme.textTertiary)
+                .frame(width: 14, height: 14)
+                .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(active ? tint : theme.surfaceBgSubtle))
+        }
+        .buttonStyle(.plain)
     }
 
     private func addMenu(
@@ -277,29 +489,5 @@ struct PatternSeedPillView: View {
         .help(count > 0
             ? language.text("\(count) pattern(s) — edit in the Edit stage", "パターン \(count) 件 — Edit ステージで編集", "\(count) Pattern(s) — in der Edit-Bühne bearbeiten")
             : language.text("No patterns yet — create one in the Edit stage", "パターンなし — Edit ステージで作成", "Noch keine Pattern — in der Edit-Bühne anlegen"))
-    }
-}
-
-/// `+ Track` — 空いている席を選んで演者コンテナとして出す（そこから音源を足す）
-struct AddTrackCardView: View {
-    @Environment(\.appLanguage) private var language
-    @Environment(\.creoTheme) private var theme
-    let size: CGSize
-    let isEnabled: Bool
-    let onAdd: () -> Void
-
-    var body: some View {
-        Button(action: onAdd) {
-            Text(language.text("+ Track", "+ トラック", "+ Spur"))
-                .font(LadylandFont.chip)
-                .foregroundColor(isEnabled ? theme.textSecondary : theme.textTertiary)
-                .frame(width: size.width, height: size.height)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
-                        .strokeBorder(theme.surfaceBorder, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
     }
 }

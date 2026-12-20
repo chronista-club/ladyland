@@ -1,21 +1,9 @@
 // Action: mem_1Ci8fp2w8X3KR1aG2bWehK (Epic: mem_1Ci8fi2Qxccmv5pxCt61hn)
-// club-field (namespace: club.chronista.field) の Swift クライアント入場契約とエンティティ型。
+// club-field (namespace: club.chronista.field) の Swift クライアント入場契約。
 // wire 正本: club-field/schemas/field.kdl および club-unison/proto/sync.proto
 
 import Foundation
 import UnisonClient
-
-/// ladyland.tracks slot に載せる各トラックの姿（1-64）。
-struct FieldEntity: Codable, Sendable, Equatable {
-    /// トラック番号（1-64）
-    var id: Int
-    var name: String
-    /// トラックカラー "#RRGGBB"（nil = 未設定）
-    var color: String?
-    var selected: Bool
-    /// 出音 peak 0.0-1.0
-    var level: Float
-}
 
 /// 入場した club-field の名札と代（club-field `FieldInfo` 対応）。
 struct ClubFieldInfo: Codable, Sendable, Equatable {

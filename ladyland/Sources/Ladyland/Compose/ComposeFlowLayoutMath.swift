@@ -6,9 +6,16 @@
 //! ## 空間（左 → 右 = 信号と時間の向き）
 //!
 //! ```
-//! 列 0            ダクト 0   列 1..k（Bus の DAG 深さ順）   ダクト k   列 k+1
-//! 演者コンテナ   ║║║        Bus 1–8                       ║║║        MASTER（top / middle / bottom）
+//! 列 0                  列 1..k（Bus の DAG 深さ順）   列 k+1                         列 k+2
+//! 4 パートコンテナ ║║║  Bus 1–8                ║║║  ◉ MASTER（top / middle / bottom） ║║║  ◈ FIELD（club-field SSOT）
+//! Guitar/Bass/Drums/Kbd                                🎥 vision.camera ┐ DarkNight
+//!                                                      💡 vision.light  ┘
 //! ```
+//!
+//! - 左列は**常に 4 つの演者パートコンテナ**（mako 裁定 2026-12-20「Guitar/Bass/Drums/Kbd の括りでノードに」）。
+//!   パート内の所属トラック群の出力先・Aux Send 先は**パート単位のユニーク集合に束ねて**配線する
+//!   （Kbd 30 本のうち 29 本が Master、1 本が Bus 1 → Kbd から出るケーブルは 2 本だけ）。
+//! - Ladyland からの sound（MASTER）と DarkNight からの vision（camera / light）が右端の FIELD に集まる。
 //!
 //! - 列をまたぐケーブル（Bus 素通しの Master 直結、深い Bus への直行）は、Bus 列の上に確保した
 //!   **迂回路（bypass corridor）** を水平に走り、Bus カードと衝突しない。
@@ -38,27 +45,6 @@ enum ComposeDestinationAnchor: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// 演者コンテナの鍵（Track 0..<64 / Drum）
-enum ComposePerformerKey: Hashable, Sendable, CustomStringConvertible {
-    case track(Int)
-    case drum
-
-    /// `SignalProbePoint` の track 番号（Drum = 64）
-    var trackIndex: Int {
-        switch self {
-        case .track(let index): return index
-        case .drum: return ComposeFlowLayoutMath.drumTrackIndex
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .track(let index): return "T\(index + 1)"
-        case .drum: return "Drum"
-        }
-    }
-}
-
 enum ComposeModuleKind: Sendable, Equatable {
     case midiFX, instrument, audioFX
 }
@@ -69,13 +55,31 @@ struct ComposeModuleInput: Equatable, Sendable {
     let title: String
 }
 
-struct ComposePerformerInput: Equatable, Sendable {
-    let key: ComposePerformerKey
+/// 1 トラック（Track 0..<64 / Drum = 64）の構成。`bundleParts` がパート単位に束ねる
+struct ComposeTrackInput: Equatable, Sendable {
+    let index: Int
     let title: String
+    let part: BandPart
     let output: AudioOutputTarget
     /// Aux Send 先の Bus index（送出量 > 0 のもの）
     let sendBuses: [Int]
     /// 直列順（MIDI FX → Instrument → Audio FX）
+    let modules: [ComposeModuleInput]
+}
+
+/// 演者パートコンテナ 1 つ（Guitar / Bass / Drums / Kbd）
+struct ComposePerformerInput: Equatable, Sendable {
+    let part: BandPart
+    let title: String
+    /// 所属トラック群の出力先のユニーク集合（束ね済み）
+    let outputs: [AudioOutputTarget]
+    /// 所属トラック群の Aux Send 先のユニーク集合（束ね済み）
+    let sendBuses: [Int]
+    /// 展開時に中身を見せ、Probe を 1:1 で束縛するトラック（nil = 所属 0 = 空パート）
+    let focusTrack: Int?
+    /// `focusTrack` の出力先 — パート代表出力ケーブルのうちこれと一致する 1 本だけが Post-Fader Probe を持つ
+    let focusOutput: AudioOutputTarget?
+    /// `focusTrack` の直列モジュール
     let modules: [ComposeModuleInput]
 }
 
@@ -88,14 +92,15 @@ struct ComposeBusInput: Equatable, Sendable {
 }
 
 struct ComposeFlowInput: Equatable, Sendable {
+    /// 4 パートコンテナ（`bundleParts` の出力。並びがそのまま上から下）
     var performers: [ComposePerformerInput]
     /// Bus 1–8 全部（中列に出すかはレイアウトが決める）
     var buses: [ComposeBusInput]
     var masterTitle: String
-    var selectedPerformer: ComposePerformerKey?
+    /// 展開中のパート（nil = 全部畳む）
+    var selectedPart: BandPart?
     var selectedBus: Int?
     var anchor: ComposeDestinationAnchor
-    var showsAddTrack: Bool
     /// 現在の物理操作面（ROTO / Keystage のページ）に割り当てのあるモジュール — 常時 `+Z`
     var knobElevatedNodeIDs: Set<UUID> = []
     /// いまノブが回っているモジュール — 枠内のゲージだけ点灯
@@ -105,21 +110,25 @@ struct ComposeFlowInput: Equatable, Sendable {
 // MARK: - 出力
 
 enum ComposeCardID: Hashable, Sendable, CustomStringConvertible {
-    case performer(ComposePerformerKey)
-    case patternPill(ComposePerformerKey)
+    case performer(BandPart)
+    case patternPill(BandPart)
     case module(UUID)
     case bus(Int)
     case master
-    case addTrack
+    /// DarkNight からの Vision 流入（`vision.camera` / `vision.light`）
+    case vision(ClubFieldVisionKind)
+    /// 最終到達の club-field SSOT ノード
+    case field
 
     var description: String {
         switch self {
-        case .performer(let key): return "performer(\(key))"
-        case .patternPill(let key): return "pill(\(key))"
+        case .performer(let part): return "performer(\(part.rawValue))"
+        case .patternPill(let part): return "pill(\(part.rawValue))"
         case .module(let id): return "module(\(id.uuidString.prefix(8)))"
         case .bus(let index): return "bus(\(index + 1))"
         case .master: return "master"
-        case .addTrack: return "addTrack"
+        case .vision(let kind): return "vision(\(kind.rawValue))"
+        case .field: return "field"
         }
     }
 }
@@ -147,6 +156,8 @@ enum ComposeSignalKind: Sendable, Equatable {
     case auxSend
     /// コンテナ内 MIDI（Pattern / MIDI FX → Inst）= リズムドット
     case midi
+    /// DarkNight → FIELD の Vision ハーネス
+    case vision
 }
 
 struct ComposeCable: Equatable, Sendable {
@@ -196,7 +207,7 @@ struct ComposeFlowLayout: Equatable, Sendable {
     /// 入力ポート（左端）の座標。並びは上流 Y 昇順
     let inputPorts: [ComposeCardID: [CGPoint]]
     let outputPorts: [ComposeCardID: [CGPoint]]
-    /// Master 出口の Probe 点（`.masterOutput`）
+    /// Master 出口の Probe 点（`.masterOutput`）— MASTER → FIELD の Sound 合流ハーネス上
     let masterOutputAnchor: CGPoint?
     let canvasSize: CGSize
 
@@ -214,19 +225,23 @@ enum ComposeFlowLayoutMath {
         static let padding: CGFloat = 16
         static let rowGap: CGFloat = 8
         static let busGap: CGFloat = 16
-        static let collapsedPerformerWidth: CGFloat = 208
+        static let collapsedPerformerWidth: CGFloat = 224
         static let collapsedPerformerMinHeight: CGFloat = 32
+        /// 展開パートの最小幅（見出し 2 行: トラック切替ピル帯 / 操作バー が収まる幅）
+        static let expandedPerformerMinWidth: CGFloat = 560
         static let headerHeight: CGFloat = 24
         static let innerPadding: CGFloat = 8
         static let moduleSize = CGSize(width: 136, height: 80)
         static let pillSize = CGSize(width: 40, height: 24)
         static let itemGap: CGFloat = 24
         static let trailingGap: CGFloat = 16
-        static let addTrackSize = CGSize(width: 96, height: 24)
         static let busWidth: CGFloat = 168
         static let busMinHeight: CGFloat = 56
         static let masterWidth: CGFloat = 184
         static let masterMinHeight: CGFloat = 112
+        static let visionSize = CGSize(width: 184, height: 48)
+        static let visionGap: CGFloat = 16
+        static let fieldSize = CGSize(width: 248, height: 232)
         static let portPitch: CGFloat = 8
         /// 入力ポート（格子 +4 系列）の上端からのずれ
         static let inputPortInset: CGFloat = 12
@@ -236,14 +251,37 @@ enum ComposeFlowLayoutMath {
         static let corridorPitch: CGFloat = 8
         static let corridorOffset: CGFloat = 6
 
+        /// 展開 Bus: 見出し 1 行 + モジュール行
         static var expandedHeight: CGFloat { headerHeight + innerPadding + moduleSize.height + innerPadding }
-        /// 展開カードのモジュール行の中心（上端から）
+        /// 展開 Bus のモジュール行の中心（上端から）
         static var rowCenterOffset: CGFloat { headerHeight + innerPadding + moduleSize.height / 2 }
+        /// 展開パート: 見出し 2 行（パートヘッダ / 選択トラックの操作バー）+ モジュール行
+        static var expandedPerformerHeight: CGFloat { headerHeight * 2 + innerPadding + moduleSize.height + innerPadding }
+        static var performerRowCenterOffset: CGFloat { headerHeight * 2 + innerPadding + moduleSize.height / 2 }
     }
 
-    /// 演者を出すか: 音源または FX を搭載済み、カスタム名付き、または現在選択中
+    /// トラックをパートの所属に数えるか: 音源または FX を搭載済み、カスタム名付き、または現在選択中
     static func isPerformerVisible(hasNodes: Bool, hasCustomName: Bool, isSelected: Bool) -> Bool {
         hasNodes || hasCustomName || isSelected
+    }
+
+    /// トラック群を**常に 4 つ**の演者パートコンテナへ束ねる（`BandPart.allCases` 順）。
+    /// 出力先・Aux Send 先はパート単位のユニーク集合になり、重複ケーブルは消える。
+    /// `focusTrack` が所属するパートはそのトラックを、それ以外は先頭の所属トラックを代表にする
+    static func bundleParts(_ tracks: [ComposeTrackInput], focusTrack: Int?) -> [ComposePerformerInput] {
+        BandPart.allCases.map { part in
+            let members = tracks.filter { $0.part == part }
+            let focus = members.first { $0.index == focusTrack } ?? members.first
+            var outputs: [AudioOutputTarget] = []
+            for member in members where !outputs.contains(member.output) { outputs.append(member.output) }
+            return ComposePerformerInput(
+                part: part, title: part.title,
+                outputs: outputs,
+                sendBuses: Array(Set(members.flatMap(\.sendBuses))).sorted(),
+                focusTrack: focus?.index,
+                focusOutput: focus?.output,
+                modules: focus?.modules ?? [])
+        }
     }
 
     /// 中列に出す Bus: 受信あり・FX 搭載・選択中、とそこから流れ込む下流 Bus（昇順）
@@ -251,7 +289,9 @@ enum ComposeFlowLayoutMath {
         let valid = Set(input.buses.map(\.index))
         var active = Set<Int>()
         for performer in input.performers {
-            if case .bus(let index) = performer.output, valid.contains(index) { active.insert(index) }
+            for output in performer.outputs {
+                if case .bus(let index) = output, valid.contains(index) { active.insert(index) }
+            }
             for send in performer.sendBuses where valid.contains(send) { active.insert(send) }
         }
         for bus in input.buses where !bus.modules.isEmpty { active.insert(bus.index) }
@@ -273,13 +313,17 @@ enum ComposeFlowLayoutMath {
     // MARK: 本体
 
     private enum Source: Hashable {
-        case performer(ComposePerformerKey)
+        case performer(BandPart)
         case bus(Int)
+        case master
+        case vision(ClubFieldVisionKind)
 
         var cardID: ComposeCardID {
             switch self {
-            case .performer(let key): return .performer(key)
+            case .performer(let part): return .performer(part)
             case .bus(let index): return .bus(index)
+            case .master: return .master
+            case .vision(let kind): return .vision(kind)
             }
         }
     }
@@ -313,14 +357,23 @@ enum ComposeFlowLayoutMath {
             return .master
         }
         for performer in input.performers {
-            let source = Source.performer(performer.key)
-            let main = target(for: performer.output)
-            edges.append(Edge(
-                id: ComposeCableID(raw: "out:\(performer.key)->\(main)"), kind: .audio, source: source,
-                target: main, probe: .trackPostFader(track: performer.key.trackIndex)))
+            let source = Source.performer(performer.part)
+            // 束ね: 所属トラックの出力先を着地カード単位でユニークにする（範囲外の Bus は Master に寄る）
+            let focusTarget = performer.focusOutput.map { target(for: $0) }
+            var mains: [ComposeCardID] = []
+            for output in performer.outputs {
+                let main = target(for: output)
+                if !mains.contains(main) { mains.append(main) }
+            }
+            for main in mains {
+                edges.append(Edge(
+                    id: ComposeCableID(raw: "out:\(performer.part.rawValue)->\(main)"), kind: .audio, source: source,
+                    target: main,
+                    probe: main == focusTarget ? performer.focusTrack.map { .trackPostFader(track: $0) } : nil))
+            }
             for send in Array(Set(performer.sendBuses)).sorted() where activeSet.contains(send) {
                 edges.append(Edge(
-                    id: ComposeCableID(raw: "send:\(performer.key)->bus(\(send + 1))"), kind: .auxSend,
+                    id: ComposeCableID(raw: "send:\(performer.part.rawValue)->bus(\(send + 1))"), kind: .auxSend,
                     source: source, target: .bus(send), probe: nil))
             }
         }
@@ -353,12 +406,22 @@ enum ComposeFlowLayoutMath {
         }
         let busColumnCount = activeBuses.isEmpty ? 0 : (depth.values.max() ?? 0) + 1
         let masterColumn = busColumnCount + 1
+        let fieldColumn = masterColumn + 1
         func column(of card: ComposeCardID) -> Int {
             switch card {
             case .bus(let index): return (depth[index] ?? 0) + 1
-            case .master: return masterColumn
+            case .master, .vision: return masterColumn
+            case .field: return fieldColumn
             default: return 0
             }
+        }
+        // ── 合流: Ladyland の sound（MASTER）と DarkNight の vision → FIELD ──
+        edges.append(Edge(
+            id: ComposeCableID(raw: "field:master->field"), kind: .audio, source: .master, target: .field, probe: nil))
+        for kind in ClubFieldVisionKind.allCases {
+            edges.append(Edge(
+                id: ComposeCableID(raw: "field:\(kind.slotName)->field"), kind: .vision, source: .vision(kind),
+                target: .field, probe: nil))
         }
         edges = edges.compactMap { edge in
             var edge = edge
@@ -384,16 +447,19 @@ enum ComposeFlowLayoutMath {
         }
         var y = M.padding
         for performer in input.performers {
-            let id = ComposeCardID.performer(performer.key)
-            let expanded = performer.key == input.selectedPerformer
+            let id = ComposeCardID.performer(performer.part)
+            let expanded = performer.part == input.selectedPart
             let outs = outgoingCount[id] ?? 0
             let size: CGSize
             if expanded {
-                let items = performer.modules.count
+                let items = performer.focusTrack == nil ? 0 : performer.modules.count
                 let width = M.innerPadding + M.pillSize.width
                     + CGFloat(items) * (M.itemGap + M.moduleSize.width)
                     + M.trailingGap + M.innerPadding
-                size = CGSize(width: max(M.collapsedPerformerWidth, width), height: M.expandedHeight)
+                let neededOut = M.performerRowCenterOffset + CGFloat(outs) * M.portPitch + M.innerPadding
+                size = CGSize(
+                    width: max(M.expandedPerformerMinWidth, width),
+                    height: max(M.expandedPerformerHeight, snapUp(neededOut)))
             } else {
                 let needed = M.outputPortInset + CGFloat(max(outs - 1, 0)) * M.portPitch + M.outputPortInset
                 size = CGSize(
@@ -402,10 +468,6 @@ enum ComposeFlowLayoutMath {
             }
             placed.append(Placed(id: id, size: size, y: y, column: 0, expanded: expanded))
             y += size.height + M.rowGap
-        }
-        if input.showsAddTrack {
-            placed.append(Placed(id: .addTrack, size: M.addTrackSize, y: y, column: 0, expanded: false))
-            y += M.addTrackSize.height + M.rowGap
         }
 
         func centerY(_ id: ComposeCardID) -> CGFloat? {
@@ -527,6 +589,24 @@ enum ComposeFlowLayoutMath {
             id: .master, size: CGSize(width: M.masterWidth, height: masterHeight), y: masterY,
             column: masterColumn, expanded: false))
 
+        // ── Vision（DarkNight）: MASTER の真下に重ならず積む ──
+        var visionY = masterY + masterHeight + M.visionGap
+        for kind in ClubFieldVisionKind.allCases {
+            placed.append(Placed(id: .vision(kind), size: M.visionSize, y: visionY, column: masterColumn, expanded: false))
+            visionY += M.visionSize.height + M.visionGap
+        }
+
+        // ── FIELD: 合流元（MASTER〜Vision）の縦の中心に寄せる ──
+        let fieldIns = incomingCount[.field] ?? 0
+        let fieldHeight = max(
+            M.fieldSize.height, snapUp(M.inputPortInset * 2 + CGFloat(max(fieldIns - 1, 0)) * M.portPitch))
+        let mergeTop = masterY
+        let mergeBottom = visionY - M.visionGap
+        let fieldY = max(M.padding, snapDown(mergeTop + (mergeBottom - mergeTop - fieldHeight) / 2))
+        placed.append(Placed(
+            id: .field, size: CGSize(width: M.fieldSize.width, height: fieldHeight), y: fieldY,
+            column: fieldColumn, expanded: false))
+
         func placedCard(_ id: ComposeCardID) -> Placed? { placed.first { $0.id == id } }
 
         // ── 出力ポート: 着地先カードの中心 Y 順（同じ着地先ならメインが先）──
@@ -547,7 +627,7 @@ enum ComposeFlowLayoutMath {
             }
             let start: CGFloat
             if card.expanded, case .performer = sourceID {
-                start = card.y + M.rowCenterOffset - M.portPitch * CGFloat((sorted.count - 1) / 2)
+                start = card.y + M.performerRowCenterOffset - M.portPitch * CGFloat((sorted.count - 1) / 2)
             } else {
                 start = card.y + M.outputPortInset
             }
@@ -593,7 +673,7 @@ enum ComposeFlowLayoutMath {
         }
 
         // ── ダクトごとのレーン割当 ──
-        let ductCount = masterColumn
+        let ductCount = fieldColumn
         var requestsByDuct: [[FlowCableRouter.LaneRequest]] = Array(repeating: [], count: ductCount)
         for edge in edges {
             let s = edge.sourceColumn, t = edge.targetColumn
@@ -610,7 +690,7 @@ enum ComposeFlowLayoutMath {
         var columnX: [CGFloat] = []
         var columnRight: [CGFloat] = []
         var x = M.padding
-        for col in 0...masterColumn {
+        for col in 0...fieldColumn {
             let width = placed.filter { $0.column == col }.map(\.size.width).max() ?? 0
             columnX.append(x)
             columnRight.append(x + width)
@@ -648,19 +728,19 @@ enum ComposeFlowLayoutMath {
                 probeAnchor: probe.map { _ in CGPoint(x: (a.x + b.x) / 2, y: a.y) })
         }
 
-        for performer in input.performers where performer.key == input.selectedPerformer {
-            let parent = ComposeCardID.performer(performer.key)
-            guard let container = rects[parent] else { continue }
-            let track = performer.key.trackIndex
-            let rowCenter = container.minY + M.rowCenterOffset
+        for performer in input.performers where performer.part == input.selectedPart {
+            let parent = ComposeCardID.performer(performer.part)
+            // 空パート（所属 0）は中身を持たない — コンテナが「+ このパートにトラックを追加」を出す
+            guard let container = rects[parent], let track = performer.focusTrack else { continue }
+            let rowCenter = container.minY + M.performerRowCenterOffset
             let pillRect = CGRect(
                 x: container.minX + M.innerPadding, y: rowCenter - M.pillSize.height / 2,
                 width: M.pillSize.width, height: M.pillSize.height)
             cards.append(ComposeCardFrame(
-                id: .patternPill(performer.key), rect: pillRect, parent: parent, zElevation: 0,
+                id: .patternPill(performer.part), rect: pillRect, parent: parent, zElevation: 0,
                 isKnobActive: false, isExpanded: false))
             var previous: (id: ComposeCardID, right: CGFloat, kind: ComposeModuleKind?) =
-                (.patternPill(performer.key), pillRect.maxX, nil)
+                (.patternPill(performer.part), pillRect.maxX, nil)
             var moduleX = pillRect.maxX + M.itemGap
             for module in performer.modules {
                 let rect = CGRect(
@@ -697,7 +777,7 @@ enum ComposeFlowLayoutMath {
             }
             if previous.kind == .instrument || previous.kind == .audioFX {
                 cables.append(innerCable(
-                    "\(previous.id)->out(\(performer.key))", .audio, from: previous.id, to: parent,
+                    "\(previous.id)->out(\(performer.part.rawValue))", .audio, from: previous.id, to: parent,
                     CGPoint(x: previous.right, y: rowCenter), CGPoint(x: container.maxX, y: rowCenter),
                     probe: audioProbe(after: previous, track: track)))
             }
@@ -789,8 +869,12 @@ enum ComposeFlowLayoutMath {
                 probeAnchor: edge.probe == nil ? nil : anchor))
         }
 
-        let masterRect = rects[.master]
-        let masterAnchor = masterRect.map { CGPoint(x: $0.maxX, y: $0.minY + snapDown($0.height / 2)) }
+        // Master 出口の Probe 点 = MASTER → FIELD の Sound 合流ハーネスの最初の線分の中点
+        let masterAnchor: CGPoint? = cables.first { $0.from == .master && $0.to == .field }.flatMap { cable in
+            cable.points.count >= 2
+                ? CGPoint(x: (cable.points[0].x + cable.points[1].x) / 2, y: (cable.points[0].y + cable.points[1].y) / 2)
+                : nil
+        }
         let maxRight = cards.map(\.rect.maxX).max() ?? 0
         let maxBottom = max(cards.map(\.rect.maxY).max() ?? 0, edges.compactMap(\.corridorY).max() ?? 0)
         let canvas = CGSize(width: maxRight + M.padding, height: maxBottom + M.padding)

@@ -17,12 +17,15 @@ struct PerformerFlowCanvasView: View {
     @ObservedObject var probe: SignalProbeController
     let isPerformanceLocked: Bool
 
-    /// Drum は鍵盤の選択（`rack.selected` = 0..<64）に乗らないので、展開だけを Compose が覚える
-    @State private var drumExpanded = false
+    /// Drum は鍵盤の選択（`rack.selected` = 0..<64）に乗らないので、Drum 席を見ていることだけを Compose が覚える
+    @State private var drumFocused = false
+    /// 空パート（所属 0）を開いたとき — 選択トラックが居ないパートを展開する上書き
+    @State private var partOverride: BandPart?
 
     var body: some View {
         let bindings = appState.composeKnobBindings()
-        let input = Self.makeInput(appState: appState, drumExpanded: drumExpanded, knobBindings: bindings)
+        let input = Self.makeInput(
+            appState: appState, drumFocused: drumFocused, partOverride: partOverride, knobBindings: bindings)
         let layout = ComposeFlowLayoutMath.layout(input)
         let nodes = Self.nodeIndex(appState: appState)
         let tabs = appState.composeFocusTabState
@@ -46,19 +49,35 @@ struct PerformerFlowCanvasView: View {
                 }
             }
             .frame(width: layout.canvasSize.width, height: layout.canvasSize.height, alignment: .topLeading)
-            .animation(rhythm.animation(.interaction, reduceMotion: reduceMotion), value: input.selectedPerformer)
+            .animation(rhythm.animation(.interaction, reduceMotion: reduceMotion), value: input.selectedPart)
             .animation(rhythm.animation(.interaction, reduceMotion: reduceMotion), value: input.anchor)
             .animation(rhythm.animation(.interaction, reduceMotion: reduceMotion), value: input.selectedBus)
         }
         .background(Rectangle().fill(theme.surfaceBgBase))
-        .onChange(of: appState.rack.selected) { _, _ in drumExpanded = false }
+        .onChange(of: appState.rack.selected) { _, _ in
+            drumFocused = false
+            partOverride = nil
+        }
     }
 
     // MARK: - 入力の組み立て（AppState → 純粋入力）
 
+    /// 所属トラックに数える席: 稼働トラック（音源/FX 搭載・カスタム名）+ いま見ている席
+    @MainActor
+    static func memberSlots(appState: AppState, drumFocused: Bool) -> [InstrumentSlot] {
+        let rack = appState.rack
+        let focus = drumFocused ? ComposeFlowLayoutMath.drumTrackIndex : rack.selected
+        return (rack.slots + [rack.drumSlot]).filter { slot in
+            ComposeFlowLayoutMath.isPerformerVisible(
+                hasNodes: !slot.allNodes.isEmpty, hasCustomName: slot.customName != nil,
+                isSelected: slot.index == focus)
+        }
+    }
+
     @MainActor
     static func makeInput(
-        appState: AppState, drumExpanded: Bool, knobBindings: [UUID: [ComposeKnobBinding]]
+        appState: AppState, drumFocused: Bool, partOverride: BandPart?,
+        knobBindings: [UUID: [ComposeKnobBinding]]
     ) -> ComposeFlowInput {
         let rack = appState.rack
         func modules(_ slot: InstrumentSlot) -> [ComposeModuleInput] {
@@ -68,24 +87,13 @@ struct PerformerFlowCanvasView: View {
         }
         func sends(_ map: [Int: Float]) -> [Int] { map.filter { $0.value > 0 }.keys.sorted() }
 
-        let selectedKey: ComposePerformerKey = drumExpanded ? .drum : .track(rack.selected)
-        var performers: [ComposePerformerInput] = []
-        for slot in rack.slots {
-            let visible = ComposeFlowLayoutMath.isPerformerVisible(
-                hasNodes: !slot.allNodes.isEmpty, hasCustomName: slot.customName != nil,
-                isSelected: selectedKey == .track(slot.index))
-            guard visible else { continue }
-            performers.append(ComposePerformerInput(
-                key: .track(slot.index), title: slot.trackName ?? "T\(slot.index + 1)",
-                output: slot.outputTarget, sendBuses: sends(slot.sends), modules: modules(slot)))
+        let focusSlot = drumFocused ? rack.drumSlot : rack.slots[rack.selected]
+        let tracks = memberSlots(appState: appState, drumFocused: drumFocused).map { slot in
+            ComposeTrackInput(
+                index: slot.index, title: PerformerContainerCardView.trackTitle(slot), part: slot.effectivePart,
+                output: slot.outputTarget, sendBuses: sends(slot.sends), modules: modules(slot))
         }
-        let drum = rack.drumSlot
-        if ComposeFlowLayoutMath.isPerformerVisible(
-            hasNodes: !drum.allNodes.isEmpty, hasCustomName: drum.customName != nil, isSelected: drumExpanded) {
-            performers.append(ComposePerformerInput(
-                key: .drum, title: drum.customName ?? "Drum",
-                output: drum.outputTarget, sendBuses: sends(drum.sends), modules: modules(drum)))
-        }
+        let performers = ComposeFlowLayoutMath.bundleParts(tracks, focusTrack: focusSlot.index)
         let buses = rack.buses.map { bus in
             ComposeBusInput(
                 index: bus.index, title: bus.busName, output: bus.outputTarget, sendBuses: sends(bus.sends),
@@ -98,9 +106,8 @@ struct PerformerFlowCanvasView: View {
         let elevated = Set(knobBindings.keys)
         return ComposeFlowInput(
             performers: performers, buses: buses, masterTitle: "Master",
-            selectedPerformer: selectedKey, selectedBus: selectedBus,
+            selectedPart: partOverride ?? focusSlot.effectivePart, selectedBus: selectedBus,
             anchor: appState.windowPlacement.composeDestinationAnchor,
-            showsAddTrack: rack.slots.contains { $0.allNodes.isEmpty && $0.customName == nil },
             knobElevatedNodeIDs: elevated)
     }
 
@@ -125,11 +132,9 @@ struct PerformerFlowCanvasView: View {
         (card.parent == nil ? 0 : 1) + card.zElevation
     }
 
-    private func slot(for key: ComposePerformerKey) -> InstrumentSlot? {
-        switch key {
-        case .track(let index): return appState.rack.slots.indices.contains(index) ? appState.rack.slots[index] : nil
-        case .drum: return appState.rack.drumSlot
-        }
+    private func slot(at index: Int) -> InstrumentSlot? {
+        if index == ComposeFlowLayoutMath.drumTrackIndex { return appState.rack.drumSlot }
+        return appState.rack.slots.indices.contains(index) ? appState.rack.slots[index] : nil
     }
 
     @ViewBuilder
@@ -139,16 +144,21 @@ struct PerformerFlowCanvasView: View {
     ) -> some View {
         let size = card.rect.size
         switch card.id {
-        case .performer(let key):
-            if let slot = slot(for: key) {
-                PerformerContainerCardView(
-                    slot: slot, key: key,
-                    title: input.performers.first { $0.key == key }?.title ?? "\(key)",
-                    size: size, isExpanded: card.isExpanded, isPerformanceLocked: isPerformanceLocked,
-                    onSelect: { select(key) })
+        case .performer(let part):
+            let members = Self.memberSlots(appState: appState, drumFocused: drumFocused)
+                .filter { $0.effectivePart == part }
+            PerformerContainerCardView(
+                part: part, members: members,
+                voices: members.filter(AppState.isActiveTrack).count,
+                focusSlot: input.performers.first { $0.part == part }?.focusTrack.flatMap(slot(at:)),
+                size: size, isExpanded: card.isExpanded, isPerformanceLocked: isPerformanceLocked,
+                onSelectPart: { selectPart(part, members: members) },
+                onSelectTrack: { selectTrack($0) },
+                onAddTrack: { addTrack(in: part) })
+        case .patternPill(let part):
+            if let track = input.performers.first(where: { $0.part == part })?.focusTrack {
+                PatternSeedPillView(story: appState.storyController, trackIndex: track, size: size)
             }
-        case .patternPill(let key):
-            PatternSeedPillView(story: appState.storyController, trackIndex: key.trackIndex, size: size)
         case .module(let id):
             if let node = nodes[id] {
                 FlowModuleCardView(
@@ -172,26 +182,43 @@ struct PerformerFlowCanvasView: View {
             }
         case .master:
             DestinationNodeCardView(
-                master: appState.rack.masterStrip, fieldLink: appState.fieldLink, probe: probe,
+                master: appState.rack.masterStrip, probe: probe,
                 size: size, anchor: input.anchor, focusedNodeID: tabs.activeID,
                 pinnedIDs: Set(tabs.pinnedIDs), isPerformanceLocked: isPerformanceLocked)
-        case .addTrack:
-            AddTrackCardView(size: size, isEnabled: true) {
-                if let empty = appState.rack.slots.first(where: { $0.allNodes.isEmpty && $0.customName == nil }) {
-                    appState.select(empty.index)
-                }
-            }
+        case .vision(let kind):
+            VisionPeerCardView(fieldLink: appState.fieldLink, kind: kind, size: size)
+        case .field:
+            FieldSSOTCardView(fieldLink: appState.fieldLink, size: size, isPerformanceLocked: isPerformanceLocked)
         }
     }
 
-    private func select(_ key: ComposePerformerKey) {
-        switch key {
-        case .track(let index):
-            drumExpanded = false
-            appState.select(index)
-        case .drum:
-            drumExpanded = true
+    /// 畳んだパートを開く: 所属トラックが居ればその先頭（選択中が居ればそれ）を演奏対象に、空なら展開だけ
+    private func selectPart(_ part: BandPart, members: [InstrumentSlot]) {
+        let active = members.filter(AppState.isActiveTrack)
+        // 鍵盤の演奏対象がこのパートに居ればそれを保つ（勝手に先頭へ移さない）
+        if let pick = active.first(where: { $0.index == appState.rack.selected }) ?? active.first {
+            selectTrack(pick)
+        } else {
+            partOverride = part
         }
+    }
+
+    /// トラック切替ピル: 鍵盤の演奏対象と下段チェーン表示を切り替える（Drum 席 64 は Compose の中だけで覚える）
+    private func selectTrack(_ slot: InstrumentSlot) {
+        if slot.index == ComposeFlowLayoutMath.drumTrackIndex {
+            drumFocused = true
+            partOverride = nil
+        } else {
+            drumFocused = false
+            partOverride = nil
+            appState.select(slot.index)
+        }
+    }
+
+    private func addTrack(in part: BandPart) {
+        guard !isPerformanceLocked, appState.addTrack(in: part) != nil else { return }
+        drumFocused = false
+        partOverride = nil
     }
 
     // MARK: - ノード操作（所属を引いて既存の AppState 経路へ）
@@ -231,6 +258,7 @@ struct PerformerFlowCanvasView: View {
         let ink = theme.textTertiary
         let brand = theme.brandPrimary
         let ductTint = theme.surfaceBgSubtle
+        let vision = theme.brandSecondary
         return Canvas { context, _ in
             // ダクト（直角の区画）— 束ねたハーネスが通る溝をうっすら見せる
             for duct in layout.ducts {
@@ -253,6 +281,10 @@ struct PerformerFlowCanvasView: View {
                     // MIDI リズムドット
                     style = StrokeStyle(lineWidth: lit ? 2.4 : 2, lineCap: .round, dash: [0.1, 4])
                     color = lit ? brand : brand.opacity(0.7)
+                case .vision:
+                    // DarkNight → FIELD の Vision ハーネス（Sound と見分ける長破線）
+                    style = StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round, dash: [6, 3])
+                    color = vision
                 }
                 context.stroke(path, with: .color(color), style: style)
             }

@@ -297,3 +297,77 @@ struct ComposeAppStateCustodyTests {
         #expect(app.rack.selected == 3)
     }
 }
+
+@Suite("Compose: 4 パート束ね × club-field ステム（AppState 結線）")
+struct ComposeFourPartAppStateTests {
+    @MainActor
+    private func makeApp() async throws -> (AppState, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-compose-parts-\(UUID().uuidString)", isDirectory: true)
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        return (app, dir)
+    }
+
+    @Test("36 トラックのラックが左列 4 パートコンテナに束ねられ、ステムの voices が 36 本に一致する")
+    @MainActor
+    func thirtySixTracksBundleIntoFourParts() async throws {
+        let (app, dir) = try await makeApp()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let names = [
+            "Salzburg (Piano)", "Montreal (E.Piano)", "Madrid (Bass)", "BB LEAD", "Dublin (Semi-modular)",
+            "Recife (Drum)", "Tokyo (E.Perc)", "Lady Sampler", "Guitar Rig",
+        ]
+        for index in 0..<36 {
+            app.setTrackName(app.rack.slots[index], to: index < names.count ? names[index] : "Keys \(index + 1)")
+        }
+        app.select(4)  // Dublin
+        let input = PerformerFlowCanvasView.makeInput(
+            appState: app, drumFocused: false, partOverride: nil, knobBindings: [:])
+        #expect(input.performers.map(\.part) == BandPart.allCases)
+        #expect(input.selectedPart == .kbd)
+        #expect(input.performers.first { $0.part == .kbd }?.focusTrack == 4)
+        #expect(input.performers.first { $0.part == .guitar }?.focusTrack == 8)
+
+        let stems = app.fieldSoundStems()
+        #expect(stems.values.map(\.voices).reduce(0, +) == 36)
+        #expect(stems[.drums]?.voices == 3)
+        #expect(stems[.bass]?.voices == 1)
+        #expect(stems[.guitar]?.voices == 1)
+        #expect(stems[.kbd]?.active == "Dublin (Semi-modular)")
+
+        // 4 パートの外部ケーブルは重複しない（全員 Master → 各パート 1 本）
+        let layout = ComposeFlowLayoutMath.layout(input)
+        let partCables = layout.cables.filter { cable in
+            guard cable.isExternal, case .performer = cable.from else { return false }
+            return true
+        }
+        #expect(partCables.count == 4)
+    }
+
+    @Test("パート移動（明示指定）と + Track（空き席をパートに割り当てて選択）")
+    @MainActor
+    func setTrackPartAndAddTrack() async throws {
+        let (app, dir) = try await makeApp()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let madrid = app.rack.slots[0]
+        app.setTrackName(madrid, to: "Madrid (Bass)")
+        #expect(madrid.effectivePart == .bass)
+        app.setTrackPart(madrid, to: .guitar)
+        #expect(madrid.effectivePart == .guitar)
+        #expect(app.fieldSoundStems()[.guitar]?.voices == 1)
+        app.setTrackPart(madrid, to: nil)
+        #expect(madrid.effectivePart == .bass)
+
+        let added = try #require(app.addTrack(in: .drums))
+        #expect(added.index == 1)
+        #expect(added.explicitPart == .drums)
+        #expect(app.rack.selected == 1)
+        let input = PerformerFlowCanvasView.makeInput(
+            appState: app, drumFocused: false, partOverride: nil, knobBindings: [:])
+        #expect(input.selectedPart == .drums)
+        #expect(input.performers.first { $0.part == .drums }?.focusTrack == 1)
+        // 空き席は稼働トラックではないので voices には数えない
+        #expect(app.fieldSoundStems()[.drums]?.voices == 0)
+    }
+}

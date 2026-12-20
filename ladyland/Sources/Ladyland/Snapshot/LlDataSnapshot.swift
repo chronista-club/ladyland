@@ -182,6 +182,7 @@ struct LlDataSnapshot {
             if slot.solo == true { node.props["solo"] = .bool(true) }
             if let color = slot.rotoColor { node.props["rotoColor"] = .int(Int(color)) }
             if let custom = slot.customName { node.props["customName"] = .string(custom) }
+            if let part = slot.part { node.props["part"] = .string(part.rawValue) }
             node.props["type"] = .int(Int(slot.componentType))
             node.props["subType"] = .int(Int(slot.componentSubType))
             node.props["manufacturer"] = .int(Int(slot.componentManufacturer))
@@ -417,6 +418,7 @@ struct LlDataSnapshot {
             slotSnap.audioFX = parsePluginNodes(in: node, tag: "audioFX")
             slotSnap.outputTarget = AudioOutputTarget(persistedString: node["output"]?.stringValue)
             slotSnap.sends = parseSends(in: node)
+            slotSnap.part = node["part"]?.stringValue.flatMap(BandPart.init(rawValue:))
             snapshot.slots.append(slotSnap)
         }
 
