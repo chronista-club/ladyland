@@ -121,9 +121,10 @@ struct PerformerContainerCardView: View {
 
     /// パート一括 Mute（全員ミュート中なら全員解除、そうでなければ全員ミュート）
     private var partMuteChip: some View {
-        let allMuted = members.allSatisfy(\.mute)
+        let voicing = members.filter(AppState.isActiveTrack)
+        let allMuted = !voicing.isEmpty && voicing.allSatisfy(\.mute)
         return Button {
-            for slot in members where slot.mute == allMuted { appState.toggleMute(slot) }
+            for slot in voicing where slot.mute == allMuted { appState.toggleMute(slot) }
         } label: {
             Text("M")
                 .font(LadylandFont.chipBold)
@@ -320,7 +321,10 @@ struct TrackOperationsBar: View {
             Button {
                 appState.setTrackPart(slot, to: nil)
             } label: {
-                let title = language.text("Auto (\(slot.effectivePart.title))", "自動（\(slot.effectivePart.title)）", "Auto (\(slot.effectivePart.title))")
+                let inferred = BandPart.infer(
+                    customName: slot.customName, instrumentName: slot.instrumentNode?.name,
+                    isDrumSlot: slot.index == InstrumentRack.trackCount).title
+                let title = language.text("Auto (\(inferred))", "自動（\(inferred)）", "Auto (\(inferred))")
                 if slot.explicitPart == nil { Label(title, systemImage: "checkmark") } else { Text(title) }
             }
         } label: {

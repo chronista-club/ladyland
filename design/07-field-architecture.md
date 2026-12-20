@@ -59,7 +59,7 @@ flowchart LR
 |---|---|---|
 | `sound.guitar` / `sound.bass` / `sound.drums` / `sound.kbd` | `ClubFieldSoundStemPayload`（`active`, `level`, `muted`, `peak`, `voices`） | 初回は 4 本とも確定送出。以降は量子化（`0.005` 刻み）後の値が変わったステムだけ（無音静止時は再送ゼロ） |
 | `.pulse` | `FloorBurstPulse`（`bpm`, `playing`, `story_beat`） | Story 再生中は `story_beat` 進行に伴い約 10Hz、停止中は再生状態・BPM が変化したときのみ（無変化時は再送ゼロ） |
-| `.cue` | `ClubFieldCueEvent`（`seq`, `kind`, `label`） | 演者が Cue（Drop / Build / Break / Pulse / Downbeat）または PLAY 頭出しを発火した瞬間（即時送出）。`seq = max(Field 上の .cue の seq, 手元の採番) + 1` |
+| `.cue` | `ClubFieldCueEvent`（`seq`, `kind`, `label`） | 演者が Cue（Stage Bar の Drop / Break / Blackout / Downbeat、Compose FIELD カードの Drop / Build / Break / Pulse）または PLAY 頭出しを発火した瞬間（即時送出）。`seq = max(Field 上の .cue の seq, 手元の採番) + 1` |
 
 ステムの集計（`AppState.fieldSoundStems()` → `ClubFieldSoundStemPayload.aggregate`）は、64 トラック + Drum 席のうち稼働トラック（音源 / FX 搭載またはカスタム名付き）を `InstrumentSlot.effectivePart` で 4 パートに振り分けて行う。
 

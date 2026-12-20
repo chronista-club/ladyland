@@ -564,15 +564,15 @@ struct ComposeFlowModelTests {
 
     @Test("左列は常に Guitar / Bass / Drums / Kbd の 4 パートコンテナ（上から順。トラック 0 本でも 4 つ）")
     func alwaysFourPartContainers() {
-        for dag in Fixture.dags {
-            let layout = ComposeFlowLayoutMath.layout(Fixture.input(dag.tracks, buses: dag.buses))
+        for (label, input) in Fixture.allInputs() {
+            let layout = ComposeFlowLayoutMath.layout(input)
             let parts = layout.cards
                 .compactMap { card -> (BandPart, CGFloat)? in
                     if case .performer(let part) = card.id { return (part, card.rect.minY) } else { return nil }
                 }
                 .sorted { $0.1 < $1.1 }
                 .map(\.0)
-            #expect(parts == BandPart.allCases, "\(dag.name)")
+            #expect(parts == BandPart.allCases, "\(label)")
         }
     }
 

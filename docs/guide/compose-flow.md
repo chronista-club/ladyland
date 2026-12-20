@@ -16,7 +16,7 @@
 
 - MASTER の下に **DarkNight** から来る `🎥 vision.camera`（カメラのリグ）と `💡 vision.light`（天井・床の明るさ / ブラックアウト）が並び、MASTER の音と一緒に右端の **◈ FIELD** へ流れ込みます。DarkNight がまだ Field に入っていなければ `待機中…` と出ます。
 - ◈ FIELD カードには、入っている Field のアドレス（例 `#studio`）と範囲（`Loopback` = この Mac だけ / `LAN` = スタジオ内 / `Hub 共有` / `Hub 公開`）、接続ランプ（`接続中` / `待機中`）、4 パートのレベル（GTR / BASS / DRUM / KBD）、BPM と再生状態、CAM / LIGHT の受信、最新の Cue が出ます。どれも **Field に載っている値**です。
-- `Drop` / `Build` / `Break` / `Pulse` を押すと、その Cue を Field に送ります（接続中のみ）。
+- `Drop` / `Build` / `Break` / `Pulse` を押すと、その Cue を Field に送ります（Field 接続中のみ押せます。Floor Burst につないでいればそちらにも同じ Cue が届きます）。
 
 ### 物理ノブとつながっているモジュール
 

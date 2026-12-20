@@ -195,8 +195,9 @@ struct PerformerFlowCanvasView: View {
     /// 畳んだパートを開く: 所属トラックが居ればその先頭（選択中が居ればそれ）を演奏対象に、空なら展開だけ
     private func selectPart(_ part: BandPart, members: [InstrumentSlot]) {
         let active = members.filter(AppState.isActiveTrack)
-        if let first = active.first {
-            selectTrack(first)
+        // 鍵盤の演奏対象がこのパートに居ればそれを保つ（勝手に先頭へ移さない）
+        if let pick = active.first(where: { $0.index == appState.rack.selected }) ?? active.first {
+            selectTrack(pick)
         } else {
             partOverride = part
         }

@@ -293,7 +293,8 @@ struct ClubFieldOutboundPlanner: Sendable {
     /// `.cue` を採番する。Field に他ピア（lnx / dark-night）が書いた `seq` があれば追い越す —
     /// `max(remoteSeq, localSeq) + 1` で決して逆行しない
     mutating func planCue(kind: String, label: String? = nil, remoteSeq: UInt64? = nil) -> ClubFieldSlotItem {
-        let seq = max(remoteSeq ?? 0, lastCueSeq) &+ 1
+        let base = max(remoteSeq ?? 0, lastCueSeq)
+        let seq = base == .max ? base : base + 1  // 飽和 — 折り返して 0 に戻らない
         lastCueSeq = seq
         let event = ClubFieldCueEvent(seq: seq, kind: kind, label: label ?? ClubFieldCueEvent.defaultLabel)
         let encoded = (try? Self.encoder.encode(event)) ?? Data("{}".utf8)
@@ -356,26 +357,41 @@ struct ClubFieldSSOTSnapshot: Equatable, Sendable {
             camera = rig.map { ClubFieldVisionCamera(rig: $0, rev: slot.rev) }
         }
 
+        // light / cue は lnx `FieldSSOTProjection.extract` と同じくキーごとに読む（1 キーの型違いで全体を捨てない）
         var light: ClubFieldVisionLight?
-        if let slot = slots[ClubFieldVisionKind.light.slotName],
-           let object = try? decoder.decode(LightObject.self, from: slot.payload)
-        {
+        if let slot = slots[ClubFieldVisionKind.light.slotName], let object = Self.object(slot.payload) {
             light = ClubFieldVisionLight(
-                ceiling: object.ceiling, floor: object.floor,
-                blackout: object.blackout ?? false, released: object.released ?? false, rev: slot.rev)
+                ceiling: Self.double(object["ceiling"]), floor: Self.double(object["floor"]),
+                blackout: object["blackout"] as? Bool ?? false, released: object["released"] as? Bool ?? false,
+                rev: slot.rev)
         }
 
-        let cue = slots[ClubFieldOutboundPlanner.cueSlot].flatMap { try? decoder.decode(ClubFieldCueEvent.self, from: $0.payload) }
+        var cue: ClubFieldCueEvent?
+        if let slot = slots[ClubFieldOutboundPlanner.cueSlot], let object = Self.object(slot.payload),
+           let seq = Self.uint64(object["seq"])
+        {
+            cue = ClubFieldCueEvent(seq: seq, kind: object["kind"] as? String ?? "", label: object["label"] as? String)
+        }
         return ClubFieldSSOTSnapshot(stems: stems, pulse: pulse, camera: camera, light: light, cue: cue)
     }
 
     private struct CameraObject: Decodable { let rig: String }
 
-    private struct LightObject: Decodable {
-        let ceiling: Double?
-        let floor: Double?
-        let blackout: Bool?
-        let released: Bool?
+    private static func object(_ payload: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+    }
+
+    /// 数値（Bool の NSNumber は除く）
+    private static func double(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let double = number.doubleValue
+        return double.isFinite ? double : nil
+    }
+
+    /// lnx `uint64Value` と同じく 0 以上の有限数を 0 方向へ切り捨てる
+    private static func uint64(_ value: Any?) -> UInt64? {
+        guard let double = double(value), double >= 0, double < 18_446_744_073_709_551_616 else { return nil }
+        return UInt64(double.rounded(.towardZero))
     }
 
     /// 他ピアが書いたステムの欠損キーに寛容なデコード（lnx `FieldSSOTProjection.extract` と同じ既定）
@@ -393,7 +409,14 @@ struct ClubFieldSSOTSnapshot: Equatable, Sendable {
                 level: level,
                 muted: (try? c.decode(Bool.self, forKey: .muted)) ?? false,
                 peak: peak,
-                voices: max(0, (try? c.decode(Int.self, forKey: .voices)) ?? 0))
+                // lnx と同じく小数は 0 方向へ切り捨て（28.7 → 28）
+                voices: max(0, Int(((try? c.decode(Double.self, forKey: .voices)) ?? 0).rounded(.towardZero).clamped(to: 0...1e9))))
         }
+    }
+}
+
+private extension Double {
+    func clamped(to range: ClosedRange<Double>) -> Double {
+        isFinite ? Swift.min(Swift.max(self, range.lowerBound), range.upperBound) : 0
     }
 }

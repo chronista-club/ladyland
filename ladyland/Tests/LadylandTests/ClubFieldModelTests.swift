@@ -167,6 +167,10 @@ struct ClubFieldModelTests {
         planner.reset()
         let d = try decode(planner.planCue(kind: "pulse", remoteSeq: nil))
         #expect(d.seq == 43)
+        // 上限で飽和し、0 へ折り返さない
+        let e = try decode(planner.planCue(kind: "drop", remoteSeq: .max))
+        #expect(e.seq == .max)
+        #expect(try decode(planner.planCue(kind: "drop")).seq == .max)
         #expect(planner.planCue(kind: "drop").slot == ".cue")
     }
 
@@ -219,9 +223,17 @@ struct ClubFieldModelTests {
             "vision.camera": slot(#"{"angle":3}"#), "vision.light": slot("[]"), ".cue": slot("{}"),
         ])
         #expect(broken == ClubFieldSSOTSnapshot.empty)
-        // light の欠落キーは false 既定
-        let partialLight = ClubFieldSSOTSnapshot.extract(from: ["vision.light": slot(#"{"blackout":true}"#)])
+        // light の欠落キーは false 既定・型違いのキーだけ読み飛ばす（lnx と同じキーごとの読み）
+        let partialLight = ClubFieldSSOTSnapshot.extract(from: ["vision.light": slot(#"{"blackout":true,"ceiling":"high"}"#)])
         #expect(partialLight.light == ClubFieldVisionLight(ceiling: nil, floor: nil, blackout: true, released: false, rev: 1))
+        // 他ピアの .cue は seq だけあれば読む（小数は切り捨て、kind 欠落は空）・voices の小数は切り捨て
+        let lenient = ClubFieldSSOTSnapshot.extract(from: [
+            ".cue": slot(#"{"seq":40.9}"#),
+            "sound.kbd": slot(#"{"voices":28.7,"level":0.5}"#),
+        ])
+        #expect(lenient.cue == ClubFieldCueEvent(seq: 40, kind: "", label: nil))
+        #expect(lenient.stems[.kbd]?.voices == 28)
+        #expect(ClubFieldSSOTSnapshot.extract(from: [".cue": slot(#"{"seq":-1,"kind":"drop"}"#)]).cue == nil)
     }
 
     @Test("club-field の Join リクエストと応答（名札付き Snapshot / error 拒否）を往復変換できる")
