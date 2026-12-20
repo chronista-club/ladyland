@@ -6,3 +6,8 @@ chain "scripts/chains/field-up.luau"
 chain "scripts/chains/field-ps.luau"
 chain "scripts/chains/field-down.luau"
 chain "scripts/chains/field-remove.luau"
+
+// アプリのビルド・差し替え・配布（slot "app-build" で直列化 — .build と dist/ を取り合わない）
+chain "scripts/chains/app-build.luau"
+chain "scripts/chains/app-swap.luau"
+chain "scripts/chains/app-dist.luau"

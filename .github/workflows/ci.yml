@@ -72,7 +72,9 @@ jobs:
         run: python3 scripts/test-mas-build.py
 
       - name: VP chain contracts
-        run: python3 scripts/test-field-chains.py
+        run: |
+          python3 scripts/test-field-chains.py
+          python3 scripts/test-app-chains.py
 
       - name: MAS tests (Sparkle excluded)
         env:

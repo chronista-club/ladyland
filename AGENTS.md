@@ -44,10 +44,13 @@ feature/* ──PR──→ nightly（開発の先端）──マージ──→
 ```bash
 # 本番は必ず .app から（CLI 直起動は ⌘Q が効かず、終了時保存 willTerminate が走らない）
 # ⭐ 実機確認の既定は --reinstall（/Applications 版との二重起動を避ける）
-scripts/build-app.sh --reinstall # 終了 → ビルド → /Applications 差し替え → 起動
+scripts/build-app.sh --reinstall # ビルド → 検証 → 終了 → /Applications 差し替え → 起動
 scripts/build-app.sh --run       # dist/Ladyland.app を組んで起動
 scripts/build-app.sh --install   # さらに /Applications へ
 scripts/build-app.sh --dist      # 他の Mac へ配る（公証 + staple + DMG。docs/distribute.md）
+# VP R-Peek Chains（slot app-build で直列）: app:build（止めずに dist を組む）／
+#   app:swap（= --reinstall。裏でビルド・検証が通ってから数秒だけ止めて差し替え）／app:dist（公証 + DMG）
+#   段単体は scripts/build-app.sh --phase <build|verify|swap|launch|preflight-dist|dist>
 
 cd ladyland
 swift build

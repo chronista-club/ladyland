@@ -24,7 +24,7 @@
 
 ```bash
 # 本番は /Applications の Ladyland.app から（Spotlight で "Ladyland"）。
-# 直前にコードを触ったなら、積み込みは必ず --reinstall（終了 → release ビルド → 差し替え → 起動）
+# 直前にコードを触ったなら、積み込みは必ず --reinstall（release ビルド → 検証 → 終了 → 差し替え → 起動。止まるのは最後の数秒）
 cd ~/repos/ladyland
 scripts/build-app.sh --reinstall
 ```
