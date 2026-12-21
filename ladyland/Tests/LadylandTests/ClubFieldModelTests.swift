@@ -387,6 +387,7 @@ struct BandPartTests {
             (nil, "Recife (Drum)", false, .drums),
             (nil, "Tokyo (E.Perc)", false, .drums),
             (nil, "Lady Sampler", false, .drums),
+            (nil, LadyMultiSampler.displayName, false, .drums),
             (nil, "Abu Dhabi (Slicer)", false, .drums),
             (nil, "London", false, .drums),
             (nil, "Gladstone", false, .drums),

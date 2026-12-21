@@ -1,0 +1,819 @@
+//! Lady MultiSampler（'ldms'）— C++ 核・SP-303 FLOW ステートマシン・AU の結線・永続化。
+//!
+//! 核は render を手で回して数値で確かめる（エンジンは起こさない）。
+//! FLOW は純粋な `SP303Flow` で遷移を、AU では MIDI → 制御リング → 効果の一巡を見る。
+
+import AVFoundation
+import BuiltinDSP
+import Foundation
+import Testing
+
+@testable import Ladyland
+
+// MARK: - 共通の道具
+
+private let rate = 44100.0
+
+/// 核を 1 ブロック回して L/R を返す
+private func render(_ kernel: OpaquePointer, frames: Int) -> (left: [Float], right: [Float]) {
+    var left = [Float](repeating: 0, count: frames)
+    var right = [Float](repeating: 0, count: frames)
+    left.withUnsafeMutableBufferPointer { l in
+        right.withUnsafeMutableBufferPointer { r in
+            let list = AudioBufferList.allocate(maximumBuffers: 2)
+            defer { free(list.unsafeMutablePointer) }
+            list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: l.baseAddress)
+            list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: r.baseAddress)
+            _ = LLMSRender(kernel, UInt32(frames), list.unsafeMutablePointer, 0, nil, 0)
+        }
+    }
+    return (left, right)
+}
+
+private func send(_ kernel: OpaquePointer, _ bytes: [UInt8], gated: Bool = true) {
+    var bytes = bytes
+    if gated {
+        LLMSMIDI(kernel, AUEventSampleTimeImmediate, UInt32(bytes.count), &bytes)
+    } else {
+        LLMSMIDIDirect(kernel, AUEventSampleTimeImmediate, UInt32(bytes.count), &bytes)
+    }
+}
+
+/// 立ち上がり・端のフェードを消した「素の」ゾーン（値をそのまま読めるように）
+private func plainZone(note: Int, sourceID: Int32 = 0, start: Int64 = 0, end: Int64 = 0,
+                       mode: MultiTriggerMode = .oneShot, choke: Int32 = 0,
+                       at: PolyATTarget = .off) -> LLMSZone {
+    var zone = MultiZone.pad(.k, note: UInt8(note), sourceKey: nil)
+    zone.attack = 1e-9
+    zone.fadeMs = 0
+    zone.release = 0.01
+    zone.triggerMode = mode
+    zone.atTarget = at
+    var core = zone.coreZone(sourceID: sourceID, rate: rate)
+    core.sliceStartFrame = start
+    core.sliceEndFrame = end
+    core.chokeGroup = choke
+    return core
+}
+
+private func setZones(_ kernel: OpaquePointer, _ zones: [LLMSZone]) {
+    var zones = zones
+    LLMSSetZones(kernel, &zones, Int32(zones.count))
+}
+
+/// 値 = 添字 × scale の直線（Hermite は直線上で厳密に一致する）
+private func ramp(_ frames: Int, scale: Float = 1e-5) -> MultiSourceBuffer {
+    MultiSourceBuffer(left: (0..<frames).map { Float($0) * scale }, right: nil, rate: rate)
+}
+
+private func constant(_ frames: Int, _ value: Float) -> MultiSourceBuffer {
+    MultiSourceBuffer(left: [Float](repeating: value, count: frames), right: nil, rate: rate)
+}
+
+private final class Kernel {
+    let pointer: OpaquePointer
+    var keep: [MultiSourceBuffer] = []
+    init() {
+        pointer = LLMSCreate()!
+        LLMSSetRate(pointer, rate)
+    }
+    func source(_ slot: Int32, _ buffer: MultiSourceBuffer) {
+        keep.append(buffer)
+        LLMSSetSource(pointer, slot, buffer.descriptor)
+    }
+    deinit { LLMSDestroy(pointer) }
+}
+
+private func makeSampler(samples: URL? = nil) throws -> LadyMultiSampler {
+    let sampler = try LadyMultiSampler(componentDescription: LadyMultiSampler.registeredDescription)
+    sampler.samplesDirectory = samples ?? FileManager.default.temporaryDirectory
+        .appendingPathComponent("ldms-\(UUID().uuidString)", isDirectory: true)
+    sampler.fgdpOutput = { _ in false }
+    return sampler
+}
+
+/// 長尺セッションの代わり（1 秒、値は位置の直線）を temp に書く
+private func makeSessionFile(seconds: Double = 1, stereo: Bool = false) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("ldms-session-\(UUID().uuidString).wav")
+    let channels: AVAudioChannelCount = stereo ? 2 : 1
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
+    let frames = Int(seconds * rate)
+    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = AVAudioFrameCount(frames)
+    for channel in 0..<Int(channels) {
+        for frame in 0..<frames { buffer.floatChannelData![channel][frame] = 0.2 + Float(frame) / Float(frames) * 0.6 }
+    }
+    try file.write(from: buffer)
+    return url
+}
+
+private func midi(_ sampler: LadyMultiSampler, _ bytes: [UInt8]) {
+    var bytes = bytes
+    sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+}
+
+private func note(_ pad: FgdpPadID) -> UInt8 { FgdpPadMap.p01.note(for: pad) }
+private func peak(_ values: [Float]) -> Float { values.reduce(0) { max($0, abs($1)) } }
+
+// MARK: - C++ 核
+
+@Suite("Lady MultiSampler — C++ 核")
+struct LLMultiSamplerCoreTests {
+    @Test("Note On で素材がそのまま鳴る（ピッチ 0 / 整数位置 = 元のサンプル）")
+    func rendersSourceSamples() {
+        let k = Kernel()
+        k.source(0, ramp(4096))
+        setZones(k.pointer, [plainZone(note: 36)])
+        send(k.pointer, [0x99, 36, 127])
+        let out = render(k.pointer, frames: 64)
+        for i in 1..<64 { #expect(abs(out.left[i] - Float(i) * 1e-5) < 1e-6) }
+        #expect(out.left == out.right)
+        #expect(LLMSActiveVoices(k.pointer) == 1)
+    }
+
+    @Test("1 本の長尺ソースを複数ゾーンが別区間で共有する（ゼロコピー）")
+    func zonesShareOneSource() {
+        let k = Kernel()
+        let source = ramp(48000)
+        k.source(3, source)
+        setZones(k.pointer, [plainZone(note: 36, sourceID: 3, start: 1000, end: 2000),
+                             plainZone(note: 38, sourceID: 3, start: 30000, end: 31000)])
+        send(k.pointer, [0x99, 36, 127])
+        let kick = render(k.pointer, frames: 8)
+        #expect(abs(kick.left[1] - 1001 * 1e-5) < 1e-6)
+        LLMSSilence(k.pointer); _ = render(k.pointer, frames: 512)
+        send(k.pointer, [0x99, 38, 127])
+        let snare = render(k.pointer, frames: 8)
+        #expect(abs(snare.left[1] - 30001 * 1e-5) < 1e-6)
+        // 区間の終わりで止まる（1000 フレーム）
+        _ = render(k.pointer, frames: 1200)
+        #expect(LLMSActiveVoices(k.pointer) == 0)
+    }
+
+    @Test("+12 半音は 4 点 Hermite で 2 倍速に読む（pitchRatio と stretchRatio は別）")
+    func hermitePitchRatio() {
+        let k = Kernel()
+        k.source(0, ramp(8192))
+        var zone = plainZone(note: 36)
+        zone.pitchSemitones = 12
+        zone.stretchRatio = 1
+        setZones(k.pointer, [zone])
+        send(k.pointer, [0x99, 36, 127])
+        let out = render(k.pointer, frames: 32)
+        for i in 2..<32 { #expect(abs(out.left[i] - Float(i * 2) * 1e-5) < 1e-5) }
+
+        // 半端な比（+7 半音）でも直線上では Hermite は誤差なく補間する
+        LLMSSilence(k.pointer); _ = render(k.pointer, frames: 512)
+        zone.pitchSemitones = 7
+        setZones(k.pointer, [zone])
+        send(k.pointer, [0x99, 36, 127])
+        let fifth = render(k.pointer, frames: 32)
+        let ratio = pow(2, 7.0 / 12)
+        for i in 4..<32 { #expect(abs(Double(fifth.left[i]) - Double(i) * ratio * 1e-5) < 1e-5) }
+    }
+
+    @Test("Choke Group: Closed HH が Open HH を約 3ms でクリックなく消す")
+    func chokeGroupFadesOpenHat() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.5))  // Open HH（鳴り続ける）
+        k.source(1, constant(44100, 0))  // Closed HH（無音にして Open の減衰だけを見る）
+        setZones(k.pointer, [plainZone(note: 46, sourceID: 0, choke: 1),
+                             plainZone(note: 42, sourceID: 1, choke: 1)])
+        send(k.pointer, [0x99, 46, 127])
+        let before = render(k.pointer, frames: 256)
+        #expect(abs(before.left[255] - 0.5) < 1e-4)
+        send(k.pointer, [0x99, 42, 127])
+        let after = render(k.pointer, frames: 256)
+        // 3ms = 132 フレーム。途中は単調に下がり、段差（クリック）が無い
+        #expect(after.left[0] > 0.48)
+        for i in 1..<140 { #expect(after.left[i] <= after.left[i - 1] + 1e-6 && after.left[i - 1] - after.left[i] < 0.01) }
+        #expect(abs(after.left[100]) > 0.05)
+        #expect(peak(Array(after.left[140...])) == 0)
+    }
+
+    @Test("Note Off は 8n と 9n kk 00（FGDP-50）の両方で Gate を離す", arguments: [[0x89, 36, 0], [0x99, 36, 0]] as [[UInt8]])
+    func noteOffNormalisation(off: [UInt8]) {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.5))
+        setZones(k.pointer, [plainZone(note: 36, mode: .gate)])
+        send(k.pointer, [0x99, 36, 100])
+        _ = render(k.pointer, frames: 512)
+        #expect(LLMSActiveVoices(k.pointer) == 1)
+        send(k.pointer, off)
+        _ = render(k.pointer, frames: Int(rate * 0.2))  // Release 10ms → 十分に消える
+        #expect(LLMSActiveVoices(k.pointer) == 0)
+        // 制御リングにも Note Off（kind 0）として届く
+        var event = LLMSControlEvent()
+        var kinds: [UInt8] = []
+        while LLMSPopControl(k.pointer, &event) != 0 { kinds.append(event.kind) }
+        #expect(kinds == [1, 0])
+    }
+
+    @Test("OneShot は Note Off を無視して最後まで鳴る")
+    func oneShotIgnoresNoteOff() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.5))
+        setZones(k.pointer, [plainZone(note: 36, start: 0, end: 4000)])
+        send(k.pointer, [0x99, 36, 100])
+        send(k.pointer, [0x99, 36, 0])
+        let out = render(k.pointer, frames: 3000)
+        #expect(out.left[2999] > 0.3)
+    }
+
+    @Test("Loop は押している間 loopStart..loopEnd を回る")
+    func loopModeLoops() {
+        let k = Kernel()
+        k.source(0, constant(2000, 0.5))
+        var zone = plainZone(note: 36, start: 0, end: 2000, mode: .loop)
+        zone.loopStartFrame = 500; zone.loopEndFrame = 1500
+        setZones(k.pointer, [zone])
+        send(k.pointer, [0x99, 36, 127])
+        let out = render(k.pointer, frames: 8000)  // 素材 4 本ぶん
+        #expect(out.left[7999] > 0.4)
+    }
+
+    @Test("Poly AT（An）の Cymbal Damp は押し込みで急速に減衰する")
+    func polyAftertouchDampsCymbal() {
+        let k = Kernel()
+        k.source(0, constant(Int(rate), 0.5))
+        setZones(k.pointer, [plainZone(note: 49, at: .cymbalDamp), plainZone(note: 57)])
+        send(k.pointer, [0x99, 49, 127])
+        send(k.pointer, [0x99, 57, 127])
+        _ = render(k.pointer, frames: 256)
+        send(k.pointer, [0xA9, 49, 127])  // 49 だけを掴む
+        _ = render(k.pointer, frames: Int(rate * 0.1))
+        _ = render(k.pointer, frames: 64)  // レベルはブロック内の最大値 — 押し込み後のブロックで読む
+        #expect(LLMSNoteLevel(k.pointer, 49) < 0.01)
+        #expect(LLMSNoteLevel(k.pointer, 57) > 0.4)  // AT を受けていない別ノートは鳴り続ける
+    }
+
+    @Test("FLOW ゲート: A 列は制御へ、割当待機中は下部パッドの発音を止める")
+    func gateRoutesNotes() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.5))
+        setZones(k.pointer, [plainZone(note: 64), plainZone(note: 36)])
+        LLMSSetNoteRole(k.pointer, 64, Int32(LLMSRoleFlowPad))
+        LLMSSetNoteRole(k.pointer, 36, Int32(LLMSRolePad))
+        LLMSSetGate(k.pointer, 1, 0, 0)
+        send(k.pointer, [0x99, 64, 100])
+        _ = render(k.pointer, frames: 64)
+        #expect(LLMSActiveVoices(k.pointer) == 0)  // FLOW の A1 は鳴らない
+        LLMSSetGate(k.pointer, 0, 0, 0)
+        send(k.pointer, [0x99, 64, 100])
+        _ = render(k.pointer, frames: 64)
+        #expect(LLMSActiveVoices(k.pointer) == 1)  // PLAY では鳴る
+        LLMSSilence(k.pointer); _ = render(k.pointer, frames: 512)
+        LLMSSetGate(k.pointer, 1, 1, 0)
+        send(k.pointer, [0x99, 36, 100])
+        _ = render(k.pointer, frames: 64)
+        #expect(LLMSActiveVoices(k.pointer) == 0)  // 割当待機中の下部パッド
+        var event = LLMSControlEvent()
+        var sounded: [UInt8] = []
+        while LLMSPopControl(k.pointer, &event) != 0 { sounded.append(event.sounded) }
+        #expect(sounded == [0, 1, 0])
+    }
+
+    @Test("64 ボイスを超えたらスチールする（上限を超えない）")
+    func voiceStealing() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.1))
+        var zone = plainZone(note: 0)
+        zone.keyLow = 0; zone.keyHigh = 127
+        setZones(k.pointer, [zone])
+        for n in 0..<80 { send(k.pointer, [0x90, UInt8(n), 100]) }
+        _ = render(k.pointer, frames: 512)
+        #expect(LLMSActiveVoices(k.pointer) == Int32(LLMSMaxVoices))
+    }
+
+    @Test("スチール待ち（2.5ms のフェード中）に届いた 9n kk 00 も Loop を止める")
+    func noteOffDuringStealFade() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.1))
+        var zone = plainZone(note: 0, mode: .loop)
+        zone.keyLow = 0; zone.keyHigh = 127
+        setZones(k.pointer, [zone])
+        for n in 0..<64 { send(k.pointer, [0x90, UInt8(n), 100]) }
+        _ = render(k.pointer, frames: 512)
+        #expect(LLMSActiveVoices(k.pointer) == Int32(LLMSMaxVoices))
+        send(k.pointer, [0x99, 100, 100])  // スチールで予約される
+        send(k.pointer, [0x99, 100, 0])  // フェードが終わる前に離す（FGDP の Note Off）
+        _ = render(k.pointer, frames: Int(rate * 0.3))
+        _ = render(k.pointer, frames: 64)
+        #expect(LLMSNoteLevel(k.pointer, 100) == 0)
+    }
+
+    @Test("ベロシティレイヤー: 同じノートでも強さでゾーンが分かれる")
+    func velocityLayers() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.2))
+        k.source(1, constant(44100, 0.8))
+        var soft = plainZone(note: 38, sourceID: 0); soft.velHigh = 63
+        var hard = plainZone(note: 38, sourceID: 1); hard.velLow = 64
+        setZones(k.pointer, [soft, hard])
+        send(k.pointer, [0x99, 38, 127])
+        let out = render(k.pointer, frames: 16)
+        #expect(abs(out.left[8] - 0.8) < 1e-3)
+        #expect(LLMSActiveVoices(k.pointer) == 1)
+    }
+}
+
+// MARK: - SP-303 FLOW ステートマシン
+
+@Suite("Lady MultiSampler — SP-303 FLOW")
+struct SP303FlowTests {
+    @Test("A1 で試聴 → A2 で Start / End → 下部パッドで即スライス割当")
+    func liveChop() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a1), velocity: 100)) == [.audition(play: true)])
+        let at = { (frame: Int) in SP303Flow.Context(auditionPosition: frame) }
+        #expect(flow.handle(.noteOn(note(.a2), velocity: 100), context: at(1000)) == [.marked(start: 1000, end: nil)])
+        #expect(!flow.gate.armPads)
+        #expect(flow.handle(.noteOn(note(.a2), velocity: 100), context: at(9000)) == [.marked(start: 1000, end: 9000)])
+        #expect(flow.waitingPadForChop && flow.gate.armPads)
+        let effects = flow.handle(.noteOn(note(.s1), velocity: 90))
+        #expect(effects == [.assignSlice(.s1, start: 1000, end: 9000), .retrigger(.s1, velocity: 90), .focus(.s1)])
+        #expect(!flow.waitingPadForChop && !flow.gate.armPads)
+        #expect(flow.focusedPad == .s1)
+        #expect(flow.handle(.noteOn(note(.a1), velocity: 100)) == [.audition(play: false)])
+    }
+
+    @Test("停止中の A2 は波形の選択範囲をそのまま割当待機にする")
+    func markFromSelection() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a2), velocity: 1)).isEmpty)  // 選択なし = 何もしない
+        let effects = flow.handle(.noteOn(note(.a2), velocity: 1),
+                                  context: SP303Flow.Context(selection: (start: 200, end: 800)))
+        #expect(effects == [.marked(start: 200, end: 800)])
+        #expect(flow.handle(.noteOn(note(.k), velocity: 127)).first == .assignSlice(.k, start: 200, end: 800))
+    }
+
+    @Test("A2 の頭出し補正（snap）が Start / End に効く")
+    func markUsesSnap() {
+        var flow = SP303Flow()
+        _ = flow.handle(.noteOn(note(.a1), velocity: 1))
+        let snapped = SP303Flow.Context(auditionPosition: 1005, snap: { $0 - 5 })
+        #expect(flow.handle(.noteOn(note(.a2), velocity: 1), context: snapped) == [.marked(start: 1000, end: nil)])
+    }
+
+    @Test("A3: 録音開始 → 書き出し → 下部パッドへ割当")
+    func resampleFlow() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a3), velocity: 1)) == [.startResample])
+        #expect(flow.resampling)
+        #expect(flow.handle(.noteOn(note(.k), velocity: 100)) == [.focus(.k)])  // 録音中の演奏は普通に鳴らす
+        #expect(flow.handle(.noteOn(note(.a3), velocity: 1)) == [.finishResample])
+        flow.resampleReady()
+        #expect(flow.gate.armPads)
+        #expect(flow.handle(.noteOn(note(.t1), velocity: 64))
+                == [.assignResample(.t1), .retrigger(.t1, velocity: 64), .focus(.t1)])
+        #expect(!flow.waitingPadForResample)
+    }
+
+    @Test("A5 ERASE は押している間だけ（Note Off で離す）")
+    func eraseHold() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a5), velocity: 100)) == [.transport(.eraseHeld(true))])
+        #expect(flow.isEraseHeld)
+        #expect(flow.handle(.noteOff(note(.a5))) == [.transport(.eraseHeld(false))])
+        #expect(!flow.isEraseHeld)
+    }
+
+    @Test("A4 / A6 / A7 は Slice B 向けのトランスポートを出す")
+    func transportHooks() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a4), velocity: 1)) == [.transport(.orbitRecord(true))])
+        #expect(flow.handle(.noteOn(note(.a4), velocity: 1)) == [.transport(.orbitRecord(false))])
+        #expect(flow.handle(.noteOn(note(.a6), velocity: 1)) == [.transport(.quantize(.sixteenth))])
+        #expect(flow.handle(.noteOn(note(.a6), velocity: 1)) == [.transport(.quantize(.sixteenthSwing))])
+        #expect(flow.handle(.noteOn(note(.a6), velocity: 1)) == [.transport(.quantize(.off))])
+        #expect(flow.handle(.noteOn(note(.a7), velocity: 1)) == [.transport(.cycle(.bars2))])
+        for _ in 0..<5 { _ = flow.handle(.noteOn(note(.a7), velocity: 1)) }
+        #expect(flow.cycle == .bar1)  // 6 種で一巡
+        #expect(FlowCycle.beats3.beats == 3)
+    }
+
+    @Test("A8 で PLAY、A8 の Poly AT >= 100 を約 1 秒保つと FLOW に戻る")
+    func playAndReturn() {
+        var flow = SP303Flow()
+        #expect(flow.handle(.noteOn(note(.a8), velocity: 1)) == [.modeChanged(.play)])
+        #expect(!flow.gate.flowMode)
+        // PLAY では A 列も発音パッド（フォーカスだけ動く）
+        #expect(flow.handle(.noteOn(note(.a1), velocity: 100)) == [.focus(.a1)])
+        #expect(flow.handle(.pressure(note(.a8), value: 120, at: 10.0)).isEmpty)
+        #expect(flow.handle(.tick(10.5)).isEmpty)
+        #expect(flow.handle(.tick(11.0)) == [.modeChanged(.flow)])
+        #expect(flow.mode == .flow)
+    }
+
+    @Test("A8 の強押しが途中で弱まる / 離れると戻らない")
+    func pressureHoldCancels() {
+        var flow = SP303Flow()
+        _ = flow.setMode(.play)
+        _ = flow.handle(.pressure(note(.a8), value: 110, at: 0))
+        _ = flow.handle(.pressure(note(.a8), value: 60, at: 0.6))
+        #expect(flow.handle(.tick(1.2)).isEmpty)
+        _ = flow.handle(.pressure(note(.a8), value: 110, at: 2))
+        _ = flow.handle(.noteOff(note(.a8)))
+        #expect(flow.handle(.tick(3.5)).isEmpty)
+        // 別のパッドの AT は無関係
+        _ = flow.handle(.pressure(note(.k), value: 127, at: 4))
+        #expect(flow.handle(.tick(6)).isEmpty)
+        #expect(flow.mode == .play)
+    }
+
+    @Test("Pad Learn: 上から順に叩いたノートを覚える")
+    func padLearn() {
+        var flow = SP303Flow()
+        flow.startLearn()
+        #expect(flow.gate.learn)
+        #expect(flow.handle(.noteOn(90, velocity: 1)) == [.learned(.a1, note: 90)])
+        #expect(flow.learningPad == .a2)
+        for (offset, _) in FgdpPadID.allCases.dropFirst().dropLast().enumerated() {
+            _ = flow.handle(.noteOn(UInt8(91 + offset), velocity: 1))
+        }
+        #expect(flow.handle(.noteOn(20, velocity: 1)) == [.learned(.m2, note: 20), .learnFinished])
+        #expect(flow.learningPad == nil && !flow.gate.learn)
+        #expect(flow.padMap.note(for: .a1) == 90)
+        #expect(flow.padMap.pad(forNote: 20) == .m2)
+    }
+
+    @Test("Pad Learn を途中でやめても、同じノートのパッドが 2 つにならない")
+    func learnSwapsDisplacedNote() {
+        var flow = SP303Flow()
+        flow.startLearn()
+        _ = flow.handle(.noteOn(36, velocity: 1))  // A1 に K の 36
+        flow.cancelLearn()
+        #expect(flow.padMap.note(for: .a1) == 36)
+        #expect(flow.padMap.note(for: .k) == FgdpPadID.a1.defaultNote)  // 入れ替わる
+        let notes = FgdpPadID.allCases.map { flow.padMap.note(for: $0) }
+        #expect(Set(notes).count == 26)
+    }
+
+    @Test("26 パッド: 上部 8 + 下部 18、P01 既定ノートに重複が無い")
+    func padTable() {
+        #expect(FgdpPadID.allCases.count == 26)
+        #expect(FgdpPadID.topRow.count == 8)
+        #expect(FgdpPadID.lowerPads.count == 18)
+        #expect(Set(FgdpPadID.allCases.map(\.defaultNote)).count == 26)
+        #expect(FgdpPadID.k.defaultNote == 36 && FgdpPadID.h1.defaultNote == 42 && FgdpPadID.h2.defaultNote == 46)
+    }
+}
+
+// MARK: - AU（MIDI → 制御スレッド → 効果）
+
+@Suite("Lady MultiSampler — AU の結線", .serialized)
+struct LadyMultiSamplerAUTests {
+    @Test("登録の識別子（'ldms' / 'CHRN' / MusicDevice）とカタログ")
+    func registration() {
+        #expect(LadyMultiSampler.componentSubType == 0x6C646D73)
+        #expect(LadyMultiSampler.componentManufacturer == 0x4348524E)
+        #expect(LadyMultiSampler.registeredDescription.componentType == kAudioUnitType_MusicDevice)
+        #expect(LadyMultiSampler.catalogEntry.name == "Lady MultiSampler")
+        #expect(AudioUnitLoading.options(for: LadyMultiSampler.registeredDescription,
+                                         environment: ["LADYLAND_AU_OUT_OF_PROCESS": "1"]) == [])
+        #expect(BandPart.classify(LadyMultiSampler.displayName) == .drums)
+    }
+
+    @Test("スターターキットで 26 パッドすべてが鳴る（HH 3 枚はチョーク 1）")
+    func starterKit() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let zones = sampler.allZones()
+        #expect(Set(zones.compactMap(\.pad)) == Set(FgdpPadID.allCases))
+        #expect(zones.filter { $0.chokeGroup == 1 }.compactMap(\.pad).sorted { $0.rawValue < $1.rawValue } == [.h1, .h2, .h3])
+        sampler.setMode(.play)
+        for pad in FgdpPadID.allCases {
+            midi(sampler, [0x99, note(pad), 120])
+            let out = render(sampler.kernel, frames: 1024)
+            #expect(peak(out.left) > 0.05, "\(pad.rawValue) が鳴らない")
+            LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 512)
+        }
+    }
+
+    @Test("A1 試聴 → A2 Mark ×2 → K を叩くとそのスライスが割り当たって鳴る")
+    func liveChopThroughAU() throws {
+        let sampler = try makeSampler()
+        let key = try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.markSnap = .off
+        midi(sampler, [0x99, note(.a1), 100])
+        sampler.processControlEvents()
+        let audition = render(sampler.kernel, frames: 4410)
+        #expect(peak(audition.left) > 0.1)  // 試聴が出力に混ざる
+        midi(sampler, [0x99, note(.a2), 100])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 4410)
+        midi(sampler, [0x99, note(.a2), 100])
+        sampler.processControlEvents()
+        #expect(sampler.flowState.waitingPadForChop)
+        sampler.stopAudition()
+        _ = render(sampler.kernel, frames: 1024)
+        midi(sampler, [0x99, note(.k), 110])  // ゲートで止まり、割当後に鳴らし直される
+        sampler.processControlEvents()
+        let zone = try #require(sampler.zone(for: .k))
+        #expect(zone.sourceKey == key)
+        #expect(abs(zone.sliceStart - 0.1) < 0.002)
+        #expect(abs((zone.sliceEnd ?? 0) - 0.2) < 0.002)
+        #expect(sampler.focusedPad == .k)
+        let out = render(sampler.kernel, frames: 512)
+        #expect(peak(out.left) > 0.1)
+        #expect(sampler.document().sources == [key])  // 共有ソースは 1 本のまま
+    }
+
+    @Test("A3 RESAMPLE: 演奏を録って WAV に書き出し、次に叩いたパッドへ割り当てる")
+    func resampleThroughAU() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ldms-\(UUID().uuidString)")
+        let sampler = try makeSampler(samples: directory)
+        sampler.loadStarterKit()
+        midi(sampler, [0x99, note(.a3), 100])
+        sampler.processControlEvents()
+        #expect(sampler.flowState.resampling)
+        _ = render(sampler.kernel, frames: 2048)  // 無音 → オートスタートはまだ
+        #expect(LLMSCaptureStarted(sampler.kernel) == 0)
+        midi(sampler, [0x99, note(.k), 127])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: Int(rate * 0.3))
+        midi(sampler, [0x99, note(.a3), 100])
+        sampler.processControlEvents()
+        let url = try #require(sampler.pendingResampleURL)
+        #expect(url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
+        let file = try AVAudioFile(forReading: url)
+        #expect(file.fileFormat.channelCount == 2)
+        #expect(abs(Double(file.length) - rate * 0.3) < 2048)  // 無音の頭は録っていない
+        #expect(sampler.flowState.waitingPadForResample)
+        midi(sampler, [0x99, note(.t2), 100])
+        sampler.processControlEvents()
+        #expect(sampler.zone(for: .t2)?.sourceKey == MultiSourceKey.file(url))
+        #expect(!sampler.flowState.waitingPadForResample)
+    }
+
+    @Test("A5 ERASE は FGDP の 9n kk 00 で離れる / Slice B へ通知される")
+    func eraseHoldThroughAU() throws {
+        let sampler = try makeSampler()
+        var actions: [FlowTransportAction] = []
+        sampler.onTransport = { actions.append($0) }
+        midi(sampler, [0x99, note(.a5), 100])
+        sampler.processControlEvents()
+        #expect(sampler.isEraseHeld)
+        midi(sampler, [0x99, note(.a5), 0])
+        sampler.processControlEvents()
+        #expect(!sampler.isEraseHeld)
+        #expect(actions == [.eraseHeld(true), .eraseHeld(false)])
+    }
+
+    @Test("PLAY 中の A8 を Poly AT で約 1 秒押し込むと FLOW に戻る")
+    func pressureReturnThroughAU() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        midi(sampler, [0x99, note(.a8), 100])
+        sampler.processControlEvents(now: 100)
+        #expect(sampler.flowState.mode == .play)
+        midi(sampler, [0xA9, note(.a8), 115])
+        sampler.processControlEvents(now: 101)
+        sampler.processControlEvents(now: 101.5)
+        #expect(sampler.flowState.mode == .play)
+        sampler.processControlEvents(now: 102.05)
+        #expect(sampler.flowState.mode == .flow)
+        // FLOW に戻れば A1 はまた鳴らない
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 512)
+        midi(sampler, [0x99, note(.a1), 100])
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+    }
+
+    @Test("Zone の WAV Bounce: 音作りを焼き込み、ソースを差し替えて中立へ戻す")
+    func bounceZone() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ldms-\(UUID().uuidString)")
+        let sampler = try makeSampler(samples: directory)
+        sampler.loadStarterKit()
+        sampler.updateZone(for: .k) {
+            $0.pitchSemitones = 12
+            $0.drive = 0.6
+            $0.cutoff = 2000
+            $0.decay = 0.1
+        }
+        let original = try #require(sampler.zone(for: .k)?.sourceKey)
+        let url = try sampler.bounceZoneToWAV(pad: .k)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        let file = try AVAudioFile(forReading: url)
+        #expect(file.length > 0 && Double(file.length) < rate * 0.7)  // +12 で半分の長さ + 減衰
+        let zone = try #require(sampler.zone(for: .k))
+        #expect(zone.sourceKey == MultiSourceKey.file(url) && zone.sourceKey != original)
+        #expect(zone.pitchSemitones == 0 && zone.drive == 0 && zone.cutoff == 20000 && zone.decay == MultiZone.decayOff)
+        sampler.setMode(.play)
+        midi(sampler, [0x99, note(.k), 127])
+        #expect(peak(render(sampler.kernel, frames: 2048).left) > 0.05)
+    }
+
+    @Test("fullState の保存と復元（ソース・Zone・パッド表・FLOW/PLAY・選択）")
+    func fullStateRoundTrip() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let session = try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.setSelection(start: 0.25, end: 0.5)
+        sampler.startPadLearn()
+        midi(sampler, [0x99, 99, 100])  // A1 を 99 に学習
+        sampler.processControlEvents()
+        sampler.cancelPadLearn()
+        sampler.updateZone(for: .s1) { $0.triggerMode = .gate; $0.chokeGroup = 3; $0.atTarget = .filterCutoff }
+        sampler.setMode(.play)
+        sampler.focus(.s1)
+        let saved = try #require(sampler.fullState)
+
+        let restored = try makeSampler()
+        restored.fullState = saved
+        let a = sampler.document(), b = restored.document()
+        #expect(b.zones == a.zones)
+        #expect(Set(b.sources) == Set(a.sources))
+        #expect(b.sources.contains(session))
+        #expect(b.padNotes["A1"] == 99)
+        #expect(b.mode == .play)
+        #expect(b.selectionStart == 0.25 && b.selectionEnd == 0.5)
+        #expect(b.focusedPad == .s1)
+        // 復元後もそのまま鳴る
+        midi(restored, [0x99, note(.k), 127])
+        #expect(peak(render(restored.kernel, frames: 1024).left) > 0.05)
+    }
+
+    @Test("CTRL つまみ 8 本はフォーカス中の Zone に追従する（Last-Hit Auto-Focus）")
+    func parameterTreeFollowsFocus() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let tree = try #require(sampler.parameterTree)
+        #expect(tree.allParameters.map(\.identifier)
+                == ["startFine", "endFine", "pitch", "cutoff", "resonance", "drive", "decay", "level"])
+        midi(sampler, [0x99, note(.s1), 100])  // 叩いた = フォーカス
+        sampler.processControlEvents()
+        #expect(sampler.focusedPad == .s1)
+        tree.parameter(withAddress: AUParameterAddress(MultiZone.Knob.level.rawValue))?.value = 0.5
+        tree.parameter(withAddress: AUParameterAddress(MultiZone.Knob.pitch.rawValue))?.value = -5
+        sampler.processControlEvents()
+        #expect(sampler.zone(for: .s1)?.gain == 0.5)
+        #expect(sampler.zone(for: .s1)?.pitchSemitones == -5)
+        #expect(sampler.zone(for: .k)?.gain == 1)
+        // 別のパッドを叩くと、つまみはそのパッドの値を指す
+        midi(sampler, [0x99, note(.k), 100])
+        sampler.processControlEvents()
+        #expect(tree.parameter(withAddress: AUParameterAddress(MultiZone.Knob.level.rawValue))?.value == 1)
+        #expect(sampler.zone(for: .s1)?.gain == 0.5)  // 離れても畳み込み済み
+    }
+
+    @Test("1 ブロック（512）より短い Gate / Loop の Zone も Bounce で無音にならない", arguments: [MultiTriggerMode.gate, .loop])
+    func shortGateBounce(mode: MultiTriggerMode) throws {
+        let source = constant(44100, 0.5)
+        var zone = MultiZone.pad(.k, note: 36, sourceKey: nil)
+        zone.triggerMode = mode
+        zone.attack = 0.002
+        zone.sliceStart = 0.1
+        zone.sliceEnd = 0.11  // 10ms = 441 フレーム
+        let out = try LadyMultiSampler.renderOffline(zone: zone, source: source, rate: rate)
+        let left = Array(UnsafeBufferPointer(start: out.left, count: out.frames))
+        #expect(peak(left) > 0.3)
+        #expect(out.frames >= 441)
+    }
+
+    @Test("フォーカス中のパッドを Bounce しても音作りが戻ってこない（二重がけしない）")
+    func bounceFocusedPad() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.focus(.k)
+        sampler.updateZone(for: .k) { $0.pitchSemitones = 12; $0.drive = 0.5; $0.gain = 0.7 }
+        try sampler.bounceZoneToWAV(pad: .k)
+        let zone = try #require(sampler.zone(for: .k))
+        #expect(zone.pitchSemitones == 0 && zone.drive == 0 && zone.gain == 1)
+        let tree = try #require(sampler.parameterTree)
+        #expect(tree.parameter(withAddress: AUParameterAddress(MultiZone.Knob.pitch.rawValue))?.value == 0)
+    }
+
+    @Test("フォーカス B のまま A を消しても、並びがずれた C に B の値が書かれない")
+    func clearKeepsOtherZones() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.focus(.c1)
+        sampler.updateZone(for: .c1) { $0.gain = 0.3; $0.pitchSemitones = -7 }
+        let before = try #require(sampler.zone(for: .h1))
+        sampler.clearPad(.a1)  // .c1 より前の Zone が消える
+        #expect(sampler.zone(for: .h1) == before)
+        #expect(abs((sampler.zone(for: .c1)?.gain ?? 0) - 0.3) < 1e-6)  // つまみは Float 経由
+        #expect(sampler.zone(for: .a1) == nil)
+    }
+
+    @Test("パッドを叩いてフォーカスが動くだけでは保存を求めない")
+    func hitsDoNotRequestSave() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        var saves = 0
+        sampler.onStateChanged = { saves += 1 }
+        for pad in [FgdpPadID.k, .s1, .k, .h1] {
+            midi(sampler, [0x99, note(pad), 100])
+            midi(sampler, [0x99, note(pad), 0])
+            sampler.processControlEvents()
+            sampler.processControlEvents()
+        }
+        #expect(sampler.focusedPad == .h1)
+        #expect(saves == 0)
+    }
+
+    @Test("割当待機中の素早いタップ: 再発音した Gate も後から届く Note Off で離れる")
+    func retriggerReleasesLateNoteOff() throws {
+        let sampler = try makeSampler()
+        try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.updateZone(for: .k) { _ in }
+        sampler.setSelection(start: 0.1, end: 0.9)
+        midi(sampler, [0x99, note(.a2), 100])
+        sampler.processControlEvents()
+        midi(sampler, [0x99, note(.k), 100])
+        sampler.processControlEvents()  // 割当 + 再発音（まだ押している）
+        sampler.updateZone(for: .k) { $0.triggerMode = .gate; $0.release = 0.01 }
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        // 割当前に Note On だけ核をすり抜け、Note Off が再発音より先にボイスへ届いた状況を作る
+        midi(sampler, [0x99, note(.k), 0])
+        _ = render(sampler.kernel, frames: 64)
+        var on: [UInt8] = [0x99, note(.k), 100]
+        LLMSMIDIDirect(sampler.kernel, AUEventSampleTimeImmediate, 3, &on)
+        _ = render(sampler.kernel, frames: 64)
+        sampler.processControlEvents()  // 遅れて Note Off を読む
+        _ = render(sampler.kernel, frames: Int(rate * 0.2))
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+    }
+
+    @Test("再発音した直後の打ち直し（フラム）: 遅れた Note Off が新しい Gate を切らない")
+    func lateNoteOffSkipsFlam() throws {
+        let sampler = try makeSampler()
+        try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.setSelection(start: 0.1, end: 0.9)
+        midi(sampler, [0x99, note(.a2), 100])
+        sampler.processControlEvents()
+        midi(sampler, [0x99, note(.k), 100])
+        sampler.processControlEvents()  // 割当 + 再発音（押したまま）
+        sampler.updateZone(for: .k) { $0.triggerMode = .gate; $0.release = 0.01 }
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        midi(sampler, [0x99, note(.k), 0])
+        midi(sampler, [0x99, note(.k), 100])  // 同じ束で打ち直す
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: Int(rate * 0.1))
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+    }
+
+    @Test("FGDP Local Control: Bn 7A 00 / 7F をトグル時だけ送る")
+    func localControl() throws {
+        #expect(FgdpLocalControl.frame(localOn: false) == [0xB9, 0x7A, 0x00])
+        #expect(FgdpLocalControl.frame(localOn: true, channel: 0) == [0xB0, 0x7A, 0x7F])
+        // パッドの受信チャンネルは 1–16 のどれでもあり得る — 全チャンネルへ送る
+        let all = FgdpLocalControl.allChannels(localOn: false)
+        #expect(all.count == 48)
+        for channel in 0..<16 {
+            let frame: [UInt8] = Array(all[(channel * 3)..<(channel * 3 + 3)])
+            #expect(frame == FgdpLocalControl.frame(localOn: false, channel: UInt8(channel)))
+        }
+        let sampler = try makeSampler()
+        var sent: [[UInt8]] = []
+        sampler.fgdpOutput = { sent.append($0); return true }
+        #expect(sent.isEmpty)  // 起動しただけでは送らない（fail-open）
+        #expect(sampler.setFGDPLocalControl(on: false))
+        #expect(!sampler.isFGDPLocalControlOn)
+        sampler.setFGDPLocalControl(on: true)
+        #expect(sent == [FgdpLocalControl.allChannels(localOn: false), FgdpLocalControl.allChannels(localOn: true)])
+        sampler.fgdpOutput = { _ in false }  // 繋がっていない
+        #expect(!sampler.setFGDPLocalControl(on: false))
+        #expect(sampler.isFGDPLocalControlOn)
+    }
+
+    @Test("エンジンレートが変わるとソースを作り直し、スライスは秒のまま保たれる")
+    func rateChangeRebuildsSources() async throws {
+        let sampler = try makeSampler()
+        let key = try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.setSelection(start: 0.1, end: 0.2)
+        midi(sampler, [0x99, note(.a2), 100])
+        sampler.processControlEvents()
+        midi(sampler, [0x99, note(.k), 100])
+        sampler.processControlEvents()
+        sampler.applyEngineRate(96000)
+        #expect(LLMSRate(sampler.kernel) == 96000)
+        for _ in 0..<200 where sampler.snapshot().sessionDuration == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let snap = sampler.snapshot()
+        #expect(abs(snap.sessionDuration - 1) < 0.01)
+        #expect(sampler.zone(for: .k)?.sourceKey == key)
+        #expect(abs((sampler.zone(for: .k)?.sliceStart ?? 0) - 0.1) < 0.001)
+    }
+
+    @Test("長尺の読み込みはレート変換しても長さ（秒）が保たれる", arguments: [44100.0, 48000, 96000, 22050])
+    func loadConvertsRate(target: Double) throws {
+        let buffer = try LadyMultiSampler.load(url: makeSessionFile(stereo: true), rate: target)
+        #expect(buffer.isStereo)
+        #expect(abs(buffer.duration - 1) < 0.01, "\(buffer.frames) frames @ \(target)")
+    }
+
+    @Test("MARK の頭出し: ゼロクロスへ寄せる")
+    func zeroCrossSnap() {
+        let frames = 4410
+        let buffer = MultiSourceBuffer(
+            left: (0..<frames).map { Float(sin(2 * Double.pi * 100 * Double($0) / rate)) }, right: nil, rate: rate)
+        // 100Hz の正弦は 441 フレームごとにゼロを横切る
+        let snapped = LadyMultiSampler.snap(445, in: buffer, mode: .zeroCross)
+        #expect(abs(snapped - 441) <= 1)
+        #expect(LadyMultiSampler.snap(445, in: buffer, mode: .off) == 445)
+    }
+}

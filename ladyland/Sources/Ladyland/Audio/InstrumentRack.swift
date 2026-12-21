@@ -15,7 +15,10 @@ enum AudioUnitLoading {
         outOfProcessRequired: Bool = Bundle.main.object(forInfoDictionaryKey: "LadylandAUOutOfProcess") as? Bool ?? false
     ) -> AudioComponentInstantiationOptions {
         // プロセス内登録の自作音源は hosting service から見えない。
-        let builtIn = [LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription].contains {
+        let builtIn = [
+            LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription,
+            LadyMultiSampler.registeredDescription,
+        ].contains {
             $0.componentType == description.componentType
                 && $0.componentSubType == description.componentSubType
                 && $0.componentManufacturer == description.componentManufacturer
@@ -883,8 +886,10 @@ final class InstrumentRack: ObservableObject {
         LadySynth.register()
         LadyFM.register()
         LadySampler.register()
+        LadyMultiSampler.register()
         catalog = PluginCatalog.instruments(builtIns: [
             LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
+            LadyMultiSampler.catalogEntry,
         ])
         midiFXCatalog = PluginCatalog.midiEffects()
         audioFXCatalog = PluginCatalog.audioEffects()
@@ -1830,6 +1835,11 @@ final class InstrumentRack: ObservableObject {
     private func wireBuiltInCallbacks(on unit: AVAudioUnit) {
         if let synth = unit.auAudioUnit as? BuiltinSynthAU {
             synth.onStateChanged = { [weak self] in
+                Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+        }
+        if let multi = unit.auAudioUnit as? LadyMultiSampler {
+            multi.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
             }
         }

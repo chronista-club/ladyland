@@ -47,6 +47,46 @@ Lady FM は carrier + ratio/fine 可変 modulator + 7.01倍 tine の3 operator �
 
 ワークスペース共通の再生・停止は Story Pane や機材と同じトランスポートを使う。Clock が途切れると、Story とホストのテンポは内部 BPM に戻る。Keystage のテンポ同期を切っている場合は、外部 BPM の表示と Story への反映は続き、AU への外部テンポ通知を止める。
 
+## Lady MultiSampler（`'ldms'`）— SP-303 流ハンズオンサンプリング
+
+Blueprint: Creo `mem_1CiF7JLK7NsyHCUnp4woMU`（Slice A）。8 パッドの `Lady Sampler`（`'ldsp'`、LPD8）は別物として温存し、FGDP-50 を物理コントローラにした汎用マルチサンプラーを足す。過去のセッション録音（`~/Music/Ladyland/Bounces`）から、音を止めずに **聴く → チョップ → 味付け・焼き出し → 叩く** を回す土台。Slice B（Drum Pad Orbits）はこの上に乗る。
+
+### 層と RT 境界
+
+| 層 | 場所 | 持ち物 |
+|---|---|---|
+| C++ 核 `LLMultiSampler` | `BuiltinDSP/LLMultiSampler.mm` | 64 ボイス・固定長 MIDI キュー・制御リング・三重バッファの Zone 表（最大 128）・試聴・キャプチャ |
+| AU `LadyMultiSampler` | `Audio/LadyMultiSampler.swift` | ソースプール（最大 64 本）・Zone（秒で保持）・制御スレッド・Resample / Bounce・永続化 |
+| `SP303Flow` | `Audio/MultiSamplerFlow.swift` | FLOW / PLAY と A1–A8 の純粋ステートマシン（音・ファイル・スレッドに触れない） |
+| モデル | `Audio/MultiSamplerModel.swift` | `FgdpPadID`（26）・`MultiZone`・`MultiSamplerDocument`・Local Control フレーム・スターターキット合成・WAV |
+
+- render / CoreMIDI は核だけを触る。確保・ロック・ログ・ファイル I/O なし。ソースはホスト所有の記述子ポインタを atomic で差し替え、解放は render の柵（`LLMSFence`）が通ってから。Zone 表は三重バッファで RT が破れた表を見ない。
+- `scheduleMIDIEventBlock` は核のゲートを通る: FLOW の A1–A8 は発音せず制御リングへ、割当待機中は下部パッドの発音を止めて制御リングへ。制御スレッドが `SP303Flow` を回し、割当後に核へ直接鳴らし直す（試聴確認）。
+- Note Off は `8n` と FGDP の `9n kk 00` を核の入口で一度だけ正規化する（ボイス・制御リングの両方）。
+- ソースは常にエンジンレートの Float32（mono / stereo）。レートが変わったら外して作り直す（`EngineRateFollowing`）。Zone のスライスは**秒**で持ち、核へ渡すときにフレームへ直す。同じソースを複数 Zone が区間で共有する（ゼロコピー）。
+
+### 核のボイス
+
+`Zone` = key / velocity 範囲・`pitchKeyTrack`（0 = ドラム、1 = クロマチック）・共有ソース区間（slice / loop / デクリック fade）・`OneShot / Gate / Loop`・`chokeGroup`（1–8、3ms 直線減衰）・gain / pan / pitch / fine・ADSR（OneShot は AD、Decay 最大で減衰なし）・TPT SVF LPF・drive（tanh + 軽い量子化）・Poly AT ターゲット（Cymbal Damp / Filter / Pitch）。読み出しは 4 点 Hermite で、`pitchRatio` と `stretchRatio` をボイスに分けて持つ（Time-Stretch / Warp の差し込み枠。現状は stretch = 1 のみ）。スチールはリリース中で最小 → 最古を 2.5ms で消してから始める。
+
+### FGDP-50 の二面（案 A）
+
+FLOW では下部 18 パッドが発音 + Last-Hit Auto-Focus、上部が操作子:
+`A1` SOURCE 試聴 / `A2` MARK（試聴中は Start → End、停止中は波形の選択。ゼロクロス / トランジェント補正）→ 次に叩いた下部パッドへ割当 / `A3` RESAMPLE（最初の発音でオートスタート、2 回目で `~/Music/Ladyland/Samples` へ WAV → 次の下部パッドへ割当）/ `A4` ORBIT REC・`A5` ERASE（押下中のみ）・`A6` QUANTIZE・`A7` CYCLE は `onTransport` で Slice B へ / `A8` PLAY。PLAY では 26 パッドすべて発音し、`A8` の Poly AT `>= 100` を約 1 秒保つか画面のトグルで FLOW に戻る。
+
+パッドのノートは P01 Normal Tx（GM Drum Map）からの推定値が既定で、`Pad Learn`（A1 → M2 の順に叩く）で実機に合わせて上書きできる（`fullState` に残る）。
+
+### その他
+
+- CTRL つまみ 8 本（Start Fine / End Fine / Pitch / Cutoff / Resonance / Drive / Decay / Level）は `AUParameterTree` で公開し、フォーカス中の Zone を指す。ホスト自動化は核の atomic に書くだけで、制御スレッドがモデルへ畳み込む。
+- `bounceZoneToWAV` は別の核インスタンスで 1 Zone をオフラインレンダリングし、書き出した WAV へソースを差し替えて音作りを中立へ戻す（二重がけしない）。
+- `[FGDP Local Off]` は `Bn 7A 00 / 7F` を `"Finger Drum Pad"` へ、トグルしたときだけ送る（fail-open、起動時は送らない）。
+- スターターキットは 26 パッドぶんをエンジンレートで直接合成する（HH 3 枚はチョーク 1、シンバルは Cymbal Damp）。
+- 画面は非チカチカ: 発音で動くのはパッドの小さなドットの輝度だけ。区画は直角、押せるものだけ角丸。
+- 保存（`onStateChanged`）は永続状態が変わる効果のときだけ。叩くたびのフォーカス移動では呼ばない。
+
+検証は `LadyMultiSamplerTests`（核の発音・Hermite・ゼロコピースライス・チョーク・Note Off 正規化・Poly AT・ゲート・スチール・FLOW の全遷移・AU 経由の Live Chop / Resample / Erase / PLAY 復帰・Bounce・fullState 往復・CTRL つまみ・Local Control・レート追従）。実機（FGDP-50 の実ノート番号、Poly AT の出方、Local Control の受信チャンネル、聴感と負荷）は lead の確認。
+
 ## 検証と制限
 
 `BuiltinInstrumentsTests` は和音、MPE/Poly AT の分離、ペダルとスチール、全プリセットの有限な出力と state 往復、in-process load、保存通知、レート追従、MIDI予約・溢れ、キット生成・再読込・発音・連打を検証する。既存 `RenderBenchTests` に FM を加え、release / 16 voices のコストを測る。
@@ -59,8 +99,11 @@ Lady FM は carrier + ratio/fine 可変 modulator + 7.01倍 tine の3 operator �
 - FM をカタログだけに追加し、in-process 除外や engine rate 追従を忘れること。
 - AU observer から保存・Task・Swift の参照所有を RT に持ち込むこと。
 - ドラムの連打を既存の長尺クリップの Play/Pause と同一扱いすること。
+- Lady MultiSampler の render / MIDI 経路で Swift の状態（Zone 配列・ソース表）を直接読むこと。渡すのは核の三重バッファと記述子ポインタだけ。
+- `9n kk 00` を Note On として扱うこと（FGDP-50 は `8n` を送らない）。
 
 ## Status log
 
 - 2026-12-07: 共有16ボイスの Poly/MPE、2系統のシンセ、AU保存・UI、決定論的スターターキットを追加。実機確認は lead に分離。
 - 2026-12-15: 初回スターターセット自動配置・メニュー再読込・内部 BPM ステッパー & MIDI Clock 自動フォールバックをシン・Main Window (`GlobalStageBarView` / 直列プラグインスタック) へ統合（`mem_1ChmKGw49LvSYi9ZR6XRfw`）。
+- 2026-12-22: Lady MultiSampler（`'ldms'`）を追加 — C++ 核 `LLMultiSampler`、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control、26 パッドのスターターキット（Slice A、`mem_1CiF7RrdgupFudJ2YCqG1g`）。
