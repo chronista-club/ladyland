@@ -93,6 +93,8 @@ struct MSVoice {
     double level = 0;
     // スチール後に始める予約
     bool pending = false;
+    /// 予約中に Note Off が届いたら false（始めた直後に離す。届いた Off を失わない）
+    bool pendingDown = true;
     int pendingZone = -1, pendingNote = 0, pendingChannel = 0, pendingVelocity = 0;
 };
 }
@@ -283,7 +285,7 @@ struct LLMultiSampler {
                 victim.stage = stageFade; victim.fadeGain = 1;
                 victim.fadeStep = 1.0 / std::max(1.0, stealSeconds * sr);
             }
-            victim.pending = true; victim.pendingZone = zi; victim.pendingNote = note;
+            victim.pending = true; victim.pendingDown = true; victim.pendingZone = zi; victim.pendingNote = note;
             victim.pendingChannel = channel; victim.pendingVelocity = velocity;
         }
     }
@@ -293,6 +295,8 @@ struct LLMultiSampler {
         if (msIsNoteOn(status, b)) { noteOn(ch, a, b, sr); return; }
         if (msIsNoteOff(status, b)) {
             for (auto &v: voices) {
+                // スチール待ち（フェード中）の予約にも Off を届ける
+                if (v.pending && v.pendingNote == a && v.pendingChannel == ch) v.pendingDown = false;
                 if (v.stage == stageIdle || v.stage == stageFade || !v.down) continue;
                 if (v.note != a || v.channel != ch) continue;
                 v.down = false;
@@ -323,7 +327,12 @@ struct LLMultiSampler {
                 if (v.pending) {
                     const int zone = v.pendingZone, note = v.pendingNote,
                               channel = v.pendingChannel, velocity = v.pendingVelocity;
+                    const bool down = v.pendingDown;
                     begin(v, zone, note, channel, velocity, sr);
+                    if (!down && v.stage != stageIdle) {
+                        v.down = false;
+                        if (v.mode != LLMSTriggerOneShot) v.stage = stageRelease;
+                    }
                 } else v.stage = stageIdle;
                 return false;
             }

@@ -383,11 +383,17 @@ struct MultiSamplerDocument: Equatable, Codable, Sendable {
 enum FgdpLocalControl {
     /// CoreMIDI の Destination 名（docs/fgdp-50 §1。`"FGDP"` は含まれない）
     static let destinationName = "Finger Drum Pad"
-    /// 既定の送信チャンネル（0 始まり）。Kit 切替が Ch 10 固定なので同じ所へ送る
+    /// 単一チャンネルで送るときの既定（0 始まり、Ch 10）
     static let defaultChannel: UInt8 = 9
 
     static func frame(localOn: Bool, channel: UInt8 = defaultChannel) -> [UInt8] {
         [0xB0 | (channel & 0x0F), 0x7A, localOn ? 0x7F : 0x00]
+    }
+
+    /// Ch 1–16 すべてへ（3 byte × 16）。Mode Message は各パッドの Basic Ch で受けるので、
+    /// 実機のチャンネル設定に依らず確実に効かせる（Ch 10 固定なのは Bank / PC だけ）
+    static func allChannels(localOn: Bool) -> [UInt8] {
+        (0..<16).flatMap { frame(localOn: localOn, channel: UInt8($0)) }
     }
 }
 

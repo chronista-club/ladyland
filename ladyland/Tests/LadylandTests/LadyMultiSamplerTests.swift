@@ -286,6 +286,23 @@ struct LLMultiSamplerCoreTests {
         #expect(LLMSActiveVoices(k.pointer) == Int32(LLMSMaxVoices))
     }
 
+    @Test("スチール待ち（2.5ms のフェード中）に届いた 9n kk 00 も Loop を止める")
+    func noteOffDuringStealFade() {
+        let k = Kernel()
+        k.source(0, constant(44100, 0.1))
+        var zone = plainZone(note: 0, mode: .loop)
+        zone.keyLow = 0; zone.keyHigh = 127
+        setZones(k.pointer, [zone])
+        for n in 0..<64 { send(k.pointer, [0x90, UInt8(n), 100]) }
+        _ = render(k.pointer, frames: 512)
+        #expect(LLMSActiveVoices(k.pointer) == Int32(LLMSMaxVoices))
+        send(k.pointer, [0x99, 100, 100])  // スチールで予約される
+        send(k.pointer, [0x99, 100, 0])  // フェードが終わる前に離す（FGDP の Note Off）
+        _ = render(k.pointer, frames: Int(rate * 0.3))
+        _ = render(k.pointer, frames: 64)
+        #expect(LLMSNoteLevel(k.pointer, 100) == 0)
+    }
+
     @Test("ベロシティレイヤー: 同じノートでも強さでゾーンが分かれる")
     func velocityLayers() {
         let k = Kernel()
@@ -641,6 +658,20 @@ struct LadyMultiSamplerAUTests {
         #expect(sampler.zone(for: .s1)?.gain == 0.5)  // 離れても畳み込み済み
     }
 
+    @Test("1 ブロック（512）より短い Gate / Loop の Zone も Bounce で無音にならない", arguments: [MultiTriggerMode.gate, .loop])
+    func shortGateBounce(mode: MultiTriggerMode) throws {
+        let source = constant(44100, 0.5)
+        var zone = MultiZone.pad(.k, note: 36, sourceKey: nil)
+        zone.triggerMode = mode
+        zone.attack = 0.002
+        zone.sliceStart = 0.1
+        zone.sliceEnd = 0.11  // 10ms = 441 フレーム
+        let out = try LadyMultiSampler.renderOffline(zone: zone, source: source, rate: rate)
+        let left = Array(UnsafeBufferPointer(start: out.left, count: out.frames))
+        #expect(peak(left) > 0.3)
+        #expect(out.frames >= 441)
+    }
+
     @Test("フォーカス中のパッドを Bounce しても音作りが戻ってこない（二重がけしない）")
     func bounceFocusedPad() throws {
         let sampler = try makeSampler()
@@ -728,6 +759,13 @@ struct LadyMultiSamplerAUTests {
     func localControl() throws {
         #expect(FgdpLocalControl.frame(localOn: false) == [0xB9, 0x7A, 0x00])
         #expect(FgdpLocalControl.frame(localOn: true, channel: 0) == [0xB0, 0x7A, 0x7F])
+        // パッドの受信チャンネルは 1–16 のどれでもあり得る — 全チャンネルへ送る
+        let all = FgdpLocalControl.allChannels(localOn: false)
+        #expect(all.count == 48)
+        for channel in 0..<16 {
+            let frame: [UInt8] = Array(all[(channel * 3)..<(channel * 3 + 3)])
+            #expect(frame == FgdpLocalControl.frame(localOn: false, channel: UInt8(channel)))
+        }
         let sampler = try makeSampler()
         var sent: [[UInt8]] = []
         sampler.fgdpOutput = { sent.append($0); return true }
@@ -735,7 +773,7 @@ struct LadyMultiSamplerAUTests {
         #expect(sampler.setFGDPLocalControl(on: false))
         #expect(!sampler.isFGDPLocalControlOn)
         sampler.setFGDPLocalControl(on: true)
-        #expect(sent == [[0xB9, 0x7A, 0x00], [0xB9, 0x7A, 0x7F]])
+        #expect(sent == [FgdpLocalControl.allChannels(localOn: false), FgdpLocalControl.allChannels(localOn: true)])
         sampler.fgdpOutput = { _ in false }  // 繋がっていない
         #expect(!sampler.setFGDPLocalControl(on: false))
         #expect(sampler.isFGDPLocalControlOn)

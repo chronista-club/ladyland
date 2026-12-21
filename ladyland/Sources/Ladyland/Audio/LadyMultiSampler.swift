@@ -112,7 +112,10 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     /// 波形の選択（秒）
     private var selection: (start: Double, end: Double)?
     private var retired: [(fence: UInt64, buffer: MultiSourceBuffer)] = []
-    private var capture: (left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, capacity: Int)?
+    private typealias Capture = (left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, capacity: Int)
+    private var capture: Capture?
+    /// 柵が通らないうちに手放したキャプチャバッファ（`collectGarbage` が柵を見て解放する）
+    private var retiredCaptures: [(fence: UInt64, capture: Capture)] = []
     private var pendingResampleKey: String?
     private var observedFocusRevision: UInt64 = 0
     private var localControlOn = true
@@ -184,7 +187,10 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         controlRunning = false
         let pending = capture
         capture = nil
+        let retiredCaptures = self.retiredCaptures
+        self.retiredCaptures = []
         lock.unlock()
+        for entry in retiredCaptures { entry.capture.left.deallocate(); entry.capture.right.deallocate() }
         wake.signal()
         LLMSDestroy(kernel)
         pending?.left.deallocate()
@@ -195,6 +201,17 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     override var parameterTree: AUParameterTree? {
         get { parameters }
         set { /* 8 つの CTRL つまみは固定 */ }
+    }
+
+    override func deallocateRenderResources() {
+        // render が止まる前に、鳴っているもの・試聴・録音を止める
+        LLMSSilence(kernel)
+        LLMSAuditionStop(kernel)
+        _ = LLMSCaptureDisarm(kernel)
+        lock.lock()
+        flow.auditionStopped()
+        lock.unlock()
+        super.deallocateRenderResources()
     }
 
     override func allocateRenderResources() throws {
@@ -450,15 +467,36 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             freed.append(entry.buffer)
             return true
         }
+        var captures: [Capture] = []
+        retiredCaptures.removeAll { entry in
+            guard LLMSFencePassed(kernel, entry.fence) != 0 else { return false }
+            captures.append(entry.capture)
+            return true
+        }
         lock.unlock()
         withExtendedLifetime(freed) {}  // 解放は lock の外
+        for capture in captures { capture.left.deallocate(); capture.right.deallocate() }
     }
 
-    /// render が一巡するのを待つ（止まっていれば即座に通る）
-    private func waitForRender(timeout: TimeInterval = 0.25) {
+    /// render が一巡するのを待つ（止まっていれば即座に通る）。
+    /// 戻り値 = 柵が通ったか。**false のときは RT がまだ古いポインタを握っている可能性がある** —
+    /// 呼び手はそのメモリを解放せず `retireCaptureLocked` へ回すこと
+    @discardableResult
+    private func waitForRender(timeout: TimeInterval = 0.25) -> (passed: Bool, fence: UInt64) {
         let fence = LLMSFence(kernel)
         let deadline = Date().addingTimeInterval(timeout)
         while LLMSFencePassed(kernel, fence) == 0 && Date() < deadline { usleep(500) }
+        return (LLMSFencePassed(kernel, fence) != 0, fence)
+    }
+
+    /// キャプチャバッファを手放す。柵が通っていればすぐ、そうでなければ回収待ちへ
+    private func release(_ capture: Capture, fence: UInt64, passed: Bool) {
+        if passed {
+            capture.left.deallocate(); capture.right.deallocate()
+        } else {
+            lock.lock(); retiredCaptures.append((fence, capture)); lock.unlock()
+            NSLog("multisampler: ⚠️ render の柵が通らない — キャプチャバッファの解放を後回しにする")
+        }
     }
 
     // MARK: - 公開する読み込み操作
@@ -964,24 +1002,24 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         LLMSCaptureArm(kernel, left, right, Int64(capacity), Self.resampleThreshold)
         lock.unlock()
         if let previous {
-            waitForRender()
-            previous.left.deallocate(); previous.right.deallocate()
+            let wait = waitForRender()
+            release(previous, fence: wait.fence, passed: wait.passed)
         }
     }
 
     private func finishResample() {
-        let frames = Int(LLMSCaptureDisarm(kernel))
-        waitForRender()
+        _ = LLMSCaptureDisarm(kernel)
+        let wait = waitForRender()
         lock.lock()
         let captured = capture
         capture = nil
         let rate = engineRate
         let directory = samplesDirectory
         lock.unlock()
-        defer {
-            captured?.left.deallocate()
-            captured?.right.deallocate()
-        }
+        // 柵が通ってから数え直す（最後のブロックが書いたぶんまで含める）。
+        // 通らなかったら RT がまだ書いているかもしれない — 読まずに失敗扱いにする
+        let frames = wait.passed ? Int(LLMSCaptureFrames(kernel)) : 0
+        defer { if let captured { release(captured, fence: wait.fence, passed: wait.passed) } }
         guard let captured, frames > 0 else {
             lock.lock(); flow.resampleFailed(); applyGateLocked(); lock.unlock()
             return
@@ -1093,21 +1131,21 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         let list = AudioBufferList.allocate(maximumBuffers: 2)
         defer { free(list.unsafeMutablePointer) }
         var written = 0
-        var releaseSent = zone.triggerMode == .oneShot
+        if zone.triggerMode != .oneShot {
+            // ⚠️ 絶対サンプル時刻で予約する（render の sampleTime = 書いたフレーム数）。
+            // Immediate だとブロック頭で即 Off になり、1 ブロックより短い Zone が無音になる
+            var off: [UInt8] = [0x80, 60, 0]
+            LLMSMIDIDirect(temp, Int64(max(1, bodyFrames)), 3, &off)
+        }
         while written < limit {
             let frames = min(block, limit - written)
-            if !releaseSent && written + frames >= bodyFrames {
-                var off: [UInt8] = [0x80, 60, 0]
-                LLMSMIDIDirect(temp, AUEventSampleTimeImmediate, 3, &off)
-                releaseSent = true
-            }
             list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4),
                                   mData: UnsafeMutableRawPointer(output.left + written))
             list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4),
                                   mData: UnsafeMutableRawPointer(output.right! + written))
             _ = LLMSRender(temp, UInt32(frames), list.unsafeMutablePointer, Double(written), nil, 0)
             written += frames
-            if releaseSent && LLMSActiveVoices(temp) == 0 { break }
+            if LLMSActiveVoices(temp) == 0 { break }
         }
         output.commit(frames: written)
         return output
@@ -1118,7 +1156,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     /// `[FGDP Local Off]` トグル。ユーザー操作のときだけ送る（fail-open）。送れたら true
     @discardableResult
     func setFGDPLocalControl(on: Bool) -> Bool {
-        let sent = fgdpOutput(FgdpLocalControl.frame(localOn: on))
+        let sent = fgdpOutput(FgdpLocalControl.allChannels(localOn: on))
         if sent {
             lock.lock(); localControlOn = on; lock.unlock()
         }
