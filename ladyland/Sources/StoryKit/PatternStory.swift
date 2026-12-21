@@ -259,6 +259,15 @@ package struct StoryResolution: Codable, Equatable, Sendable {
 package struct StoryDocument: Codable, Equatable, Sendable {
     package static let beatsPerBar = 4.0
     package static let trackCount = 64
+    /// Drum 席（`InstrumentRack.drumSlot`、index = トラック総数 64）。KDL では `track="drum"`
+    package static let drumTrackIndex = trackCount
+    /// パターンを置けるトラック: 通常 `0..<64` + Drum 席 `64`
+    package static let trackIndices = 0...drumTrackIndex
+
+    /// 画面の表記: `T1`…`T64`、Drum 席は `Drum`
+    package static func trackLabel(_ index: Int) -> String {
+        index == drumTrackIndex ? "Drum" : "T\(index + 1)"
+    }
     package static let knobCount = 8
 
     package var patterns: [Pattern]

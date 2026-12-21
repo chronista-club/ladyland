@@ -27,6 +27,8 @@ final class AppState: ObservableObject {
     private var focusRestoreGeneration: UInt64 = 0
     let faceKnobs = FaceKnobController()
     let storyController: PatternStoryController
+    /// Drum Pad Orbits（design/21）— パッド別周期の円周シーケンサー
+    let drumOrbits = DrumOrbitController()
     private let storyAudio = StoryAudioOutput()
     private let automaticallyLoadsStarterSet: Bool
     private let starterKitDirectory: URL
@@ -164,6 +166,7 @@ final class AppState: ObservableObject {
     func setInternalBPM(_ bpm: Double) {
         guard clockBPM == nil, bpm.isFinite else { return }
         storyController.tempoWillChange()
+        drumOrbits.tempoWillChange()
         internalBPM = min(max(bpm, Self.internalBPMRange.lowerBound), Self.internalBPMRange.upperBound)
         applyTempoToInstruments()
         refreshTransportReadout()
@@ -372,6 +375,7 @@ final class AppState: ObservableObject {
         bindComposeFocus()
         storyController.loop = storyController.document == StarterSet.story
         configureStory()
+        configureDrumOrbits()
         // 入れ子 ObservableObject の変更転送: rack.selected 等の変更を
         // AppState の変更として View に届ける（SwiftUI は nested な
         // @Published の変更を自動では観測しない）
@@ -617,6 +621,7 @@ final class AppState: ObservableObject {
         snapshot.rotoColors = (try? JSONEncoder().encode(rotoColors))
             .map { String(decoding: $0, as: UTF8.self) }
         snapshot.tempoSync = tempoSyncEnabled
+        snapshot.drumOrbits = drumOrbits.bank.persistedJSON
 
         let slotCount = snapshot.slots.count
         let start = enter
@@ -1131,6 +1136,7 @@ final class AppState: ObservableObject {
         let bpm = router.activeClockBPM
         guard clockBPM != bpm else { return }
         storyController.tempoWillChange()
+        drumOrbits.tempoWillChange()
         clockBPM = bpm
         refreshTransportReadout()
     }
@@ -1173,6 +1179,7 @@ final class AppState: ObservableObject {
             // Keystage の ARP / CHORD（**保存があれば実機の値より優先**）。
             // ladyland が SSOT なので、前回送った設定を復元して送り直す
             if let sync = snapshot.tempoSync { tempoSyncEnabled = sync }
+            if let bank = DrumOrbitBank.decode(json: snapshot.drumOrbits) { drumOrbits.restore(bank) }
             if let json = snapshot.rotoColors,
                var decoded = try? JSONDecoder().decode(
                    Roto.Colors.self, from: Data(json.utf8)) {
@@ -1426,69 +1433,75 @@ final class AppState: ObservableObject {
     }
 
     func load(_ component: InstrumentComponent, into slot: InstrumentSlot) {
-        Task {
-            do {
-                // 差し替え前に旧音源ノードの画面だけを閉じる（同トラック上の FX 窓は維持）
-                if let oldInstID = slot.instrumentNode?.id {
-                    if focusPaneNodeID == oldInstID {
-                        focusPaneView = nil
-                        focusPaneNodeID = nil
-                    }
-                    editors.close(for: oldInstID)
+        Task { _ = await loadInstrument(component, into: slot) }
+    }
+
+    /// `load` の本体（完了を待てる版）。戻り値 = 載ったか
+    @discardableResult
+    func loadInstrument(_ component: InstrumentComponent, into slot: InstrumentSlot) async -> Bool {
+        do {
+            // 差し替え前に旧音源ノードの画面だけを閉じる（同トラック上の FX 窓は維持）
+            if let oldInstID = slot.instrumentNode?.id {
+                if focusPaneNodeID == oldInstID {
+                    focusPaneView = nil
+                    focusPaneNodeID = nil
                 }
-                let preservedFXMappings: [FaceKnobMapping] = slot.knobMappings.filter { mapping in
-                    guard let nid = mapping.nodeID else { return false }
-                    return slot.midiFXNodes.contains(where: { $0.id == nid })
-                        || slot.audioFXNodes.contains(where: { $0.id == nid })
-                }
-                try await rack.load(component, into: slot)
-                // プラグイン変更時は全パラメータを既定配置する（mako 裁定
-                // 2026-08-01 — マトリクスは配置図。draft は自分の配置を持って
-                // 旅をするので、着替え・復元はそれぞれの保存済み配置が戻る）。
-                // 前後スタック FX に既に割り当てられている横断マクロノブは温存する。
-                // ドラムスロットは LPD8 の K1-K8（現在プログラムの CC）へ
-                let parameters = slot.parameterList.map { ($0.address, $0.displayName) }
-                if slot === rack.drumSlot {
-                    let freeLpd8 = lpd8KnobCCs.map(Int.init).filter { cc in
-                        !preservedFXMappings.contains(where: { $0.knob == cc })
-                    }
-                    slot.knobMappings = preservedFXMappings
-                        + FaceKnobAssignment.fillingDefaults(onto: freeLpd8, parameters: parameters)
-                } else if let entry = pluginPageDefaults.entry(for: component.name) {
-                    let resolvedEntryKnobs = resolvePageDefaultKnobs(entry.knobs, on: slot)
-                    let usedByEntry = Set(resolvedEntryKnobs.map(\.knob))
-                    slot.knobMappings = resolvedEntryKnobs
-                        + preservedFXMappings.filter { !usedByEntry.contains($0.knob) }
-                    rotoColors.trackCells[slot.index] =
-                        entry.cellColors.isEmpty ? nil : entry.cellColors
-                    NSLog("assign: %@ は自分の Page 既定を使う", component.name)
-                } else if let map = gadgetKnobMaps[component.name] {
-                    let headKnobs = FaceKnobAssignment.applying(map, to: parameters)
-                    let usedByFX = Set(preservedFXMappings.map(\.knob))
-                    slot.knobMappings = preservedFXMappings
-                        + headKnobs.filter { !usedByFX.contains($0.knob) }
-                    NSLog("assign: %@ は spec/06 の配置を使う", component.name)
-                } else {
-                    slot.knobMappings = FaceKnobAssignment.fillingDefaults(
-                        preservedFXMappings,
-                        parameters: parameters,
-                        defaultNodeID: slot.defaultMacroNodeID
-                    )
-                }
-                updateRouting()
-                pruneComposeFocusTabs()  // 差し替えで消えた旧音源のタブを掃除
-                if let newInst = slot.instrumentNode {
-                    slot.focusedNodeID = newInst.id
-                    editors.refreshThumbnail(for: newInst, slotIndex: slot.index)
-                }
-                if slot.index == rack.selected {
-                    refreshFocusPane(afterDebounce: false)
-                }
-                scheduleAutosave()  // [常時保存 4] 楽器のロード / 差し替え
-            } catch {
-                let detail = "\(component.name) — \(error.localizedDescription)"
-                startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+                editors.close(for: oldInstID)
             }
+            let preservedFXMappings: [FaceKnobMapping] = slot.knobMappings.filter { mapping in
+                guard let nid = mapping.nodeID else { return false }
+                return slot.midiFXNodes.contains(where: { $0.id == nid })
+                    || slot.audioFXNodes.contains(where: { $0.id == nid })
+            }
+            try await rack.load(component, into: slot)
+            // プラグイン変更時は全パラメータを既定配置する（mako 裁定
+            // 2026-08-01 — マトリクスは配置図。draft は自分の配置を持って
+            // 旅をするので、着替え・復元はそれぞれの保存済み配置が戻る）。
+            // 前後スタック FX に既に割り当てられている横断マクロノブは温存する。
+            // ドラムスロットは LPD8 の K1-K8（現在プログラムの CC）へ
+            let parameters = slot.parameterList.map { ($0.address, $0.displayName) }
+            if slot === rack.drumSlot {
+                let freeLpd8 = lpd8KnobCCs.map(Int.init).filter { cc in
+                    !preservedFXMappings.contains(where: { $0.knob == cc })
+                }
+                slot.knobMappings = preservedFXMappings
+                    + FaceKnobAssignment.fillingDefaults(onto: freeLpd8, parameters: parameters)
+            } else if let entry = pluginPageDefaults.entry(for: component.name) {
+                let resolvedEntryKnobs = resolvePageDefaultKnobs(entry.knobs, on: slot)
+                let usedByEntry = Set(resolvedEntryKnobs.map(\.knob))
+                slot.knobMappings = resolvedEntryKnobs
+                    + preservedFXMappings.filter { !usedByEntry.contains($0.knob) }
+                rotoColors.trackCells[slot.index] =
+                    entry.cellColors.isEmpty ? nil : entry.cellColors
+                NSLog("assign: %@ は自分の Page 既定を使う", component.name)
+            } else if let map = gadgetKnobMaps[component.name] {
+                let headKnobs = FaceKnobAssignment.applying(map, to: parameters)
+                let usedByFX = Set(preservedFXMappings.map(\.knob))
+                slot.knobMappings = preservedFXMappings
+                    + headKnobs.filter { !usedByFX.contains($0.knob) }
+                NSLog("assign: %@ は spec/06 の配置を使う", component.name)
+            } else {
+                slot.knobMappings = FaceKnobAssignment.fillingDefaults(
+                    preservedFXMappings,
+                    parameters: parameters,
+                    defaultNodeID: slot.defaultMacroNodeID
+                )
+            }
+            updateRouting()
+            pruneComposeFocusTabs()  // 差し替えで消えた旧音源のタブを掃除
+            if let newInst = slot.instrumentNode {
+                slot.focusedNodeID = newInst.id
+                editors.refreshThumbnail(for: newInst, slotIndex: slot.index)
+            }
+            if slot.index == rack.selected {
+                refreshFocusPane(afterDebounce: false)
+            }
+            scheduleAutosave()  // [常時保存 4] 楽器のロード / 差し替え
+            return true
+        } catch {
+            let detail = "\(component.name) — \(error.localizedDescription)"
+            startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
+            return false
         }
     }
 
@@ -1737,15 +1750,96 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Story / Drum Pad Orbits のトラック番号 → 席。`0..<64` は通常トラック、`64`（= トラック総数）は Drum 席
+    func storySlot(_ track: Int) -> InstrumentSlot? {
+        if track == StoryDocument.drumTrackIndex { return rack.drumSlot }
+        return rack.slots.indices.contains(track) ? rack.slots[track] : nil
+    }
+
+    /// Drum Pad Orbits の配線（design/21 §4）
+    private func configureDrumOrbits() {
+        drumOrbits.tempo = { [weak self] in self?.playbackBPM ?? 120 }
+        drumOrbits.startBeat = { [weak self] in
+            guard let story = self?.storyController, story.isPlaying else { return 0 }
+            return story.currentBeat
+        }
+        drumOrbits.send = { [weak self] track, bytes in self?.storySlot(track)?.sendMIDI(bytes) }
+        drumOrbits.isControlNote = { [weak self] track, note in
+            self?.isSamplerControlNote(track: track, note: note) ?? false
+        }
+        // Story がこのトラックの投影（Sync to Story）を再生している間は Orbits から同じ打点を鳴らさない
+        drumOrbits.isTrackSuppressed = { [weak self] track in
+            guard let story = self?.storyController, story.isPlaying else { return false }
+            return story.document.referencesDrumOrbitProjection(track: track)
+        }
+        drumOrbits.onChange = { [weak self] in self?.scheduleAutosave() }
+        drumOrbits.onSamplerSync = { [weak self] track, sync in
+            self?.multiSampler(on: track)?.syncOrbitState(
+                recording: sync.recording, quantize: sync.quantize, cycle: sync.cycle)
+        }
+        // 実機の打鍵（Overdub / ERASE / Last-Hit）。FGDP-50 / LPD8 はどちらも Drum 席へ届く
+        router.observeDrumHits { [weak self] status, note, velocity, time in
+            DispatchQueue.main.async {
+                self?.drumOrbits.padInput(
+                    track: StoryDocument.drumTrackIndex, status: status, note: note, velocity: velocity, time: time)
+            }
+        }
+    }
+
+    /// Story の送出判定: 操作子への Note On だけ止め、Note Off（velocity 0）は常に通す
+    nonisolated static func storyNoteShouldSend(velocity: UInt8, isControl: Bool) -> Bool {
+        velocity == 0 || !isControl
+    }
+
+    /// FLOW モードの `A1–A8`（SP-303 の操作子）か — 鳴らす・録る経路から外す
+    func isSamplerControlNote(track: Int, note: UInt8) -> Bool {
+        guard let flow = multiSampler(on: track)?.flowState else { return false }
+        return flow.padMap.pad(forNote: note).map(flow.isControl) ?? false
+    }
+
+    /// 席に載っている `Lady MultiSampler`（無ければ nil）
+    func multiSampler(on track: Int) -> LadyMultiSampler? {
+        storySlot(track)?.audioUnit?.auAudioUnit as? LadyMultiSampler
+    }
+
+    /// `Lady MultiSampler` の `A4–A7` を Drum Pad Orbits へ（ロード・差し替えの節目で張り直す）
+    private func wireDrumOrbitTransport() {
+        for slot in rack.slots + [rack.drumSlot] {
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
+            let track = slot.index
+            sampler.onTransport = { [weak self] action in
+                Task { @MainActor in self?.drumOrbits.handleTransport(action, track: track) }
+            }
+        }
+    }
+
+    /// オービットの打点群を Story の Drum トラックへ書き出す（`[Sync to Story]`）
+    func syncDrumOrbitsToStory(track: Int) {
+        let document = drumOrbits.document(for: track)
+        storyController.edit { $0.upsertDrumOrbitProjection(document) }
+    }
+
+    /// 空の席に `Lady MultiSampler` を載せ、内蔵スターターキットで即鳴る状態にする
+    func loadMultiSamplerStarterKit(track: Int) async {
+        guard let slot = storySlot(track),
+              let component = rack.catalog.first(where: { $0.name == LadyMultiSampler.displayName }),
+              await loadInstrument(component, into: slot) else { return }
+        multiSampler(on: track)?.loadStarterKit()
+    }
+
     private func configureStory() {
         storyController.tempo = { [weak self] in self?.playbackBPM ?? 120 }
         storyController.sendNote = { [weak self] track, note, velocity in
-            guard let self, rack.slots.indices.contains(track) else { return }
-            rack.slots[track].sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
+            guard let self, let slot = storySlot(track) else { return }
+            // ⚠️ FLOW の A1–A8 は操作子 — Story から Note On を送るとサンプラーが押下と解釈する（design/21 §5）。
+            // Note Off は必ず通す: PLAY で鳴らし始めた Gate / Loop が FLOW へ戻した後も解放されるように
+            guard Self.storyNoteShouldSend(
+                velocity: velocity, isControl: isSamplerControlNote(track: track, note: note)) else { return }
+            slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
         }
         storyController.setParameter = { [weak self] track, knob, value in
-            guard let self, rack.slots.indices.contains(track) else { return }
-            FaceKnobController.applyStoryValue(value, knob: knob, in: rack.slots[track])
+            guard let slot = self?.storySlot(track) else { return }
+            FaceKnobController.applyStoryValue(value, knob: knob, in: slot)
         }
         storyController.updateAudio = { [weak self] clips, bpm in
             guard let self else { return }
@@ -1758,7 +1852,9 @@ final class AppState: ObservableObject {
             if recording {
                 router.observeNotes { [weak self] track, status, note, velocity, source, time in
                     DispatchQueue.main.async {
-                        self?.storyController.captureNote(track: track, status: status, note: note,
+                        // FLOW の A1–A8（ORBIT REC / ERASE …）はテイクに入れない
+                        guard let self, !self.isSamplerControlNote(track: track, note: note) else { return }
+                        self.storyController.captureNote(track: track, status: status, note: note,
                             velocity: velocity, source: source, time: time)
                     }
                 }
@@ -2389,7 +2485,7 @@ final class AppState: ObservableObject {
             isLive: { [weak self] in self?.pluginNode(withID: $0) != nil })
     }
 
-    var composeFocusTabState: CUPinnableTabState<UUID> { windowPlacement.composeFocusTabs }
+    var composeFocusTabState: CUPinnableTabState<ComposeFocusTabID> { windowPlacement.composeFocusTabs }
 
     /// ステージ切替の通知中だけ立つ「切替先」— `$stageShell` は値の格納前に流れるため、
     /// 切替先で custody を解決して同期的に付け替える（1 フレームでも旧ノードの view を別ステージに映さない）
@@ -2438,7 +2534,7 @@ final class AppState: ObservableObject {
         return ids
     }
 
-    private func updateComposeFocusTabs(_ change: (inout CUPinnableTabState<UUID>) -> Void) {
+    private func updateComposeFocusTabs(_ change: (inout CUPinnableTabState<ComposeFocusTabID>) -> Void) {
         var tabs = windowPlacement.composeFocusTabs
         change(&tabs)
         guard tabs != windowPlacement.composeFocusTabs else { return }
@@ -2447,21 +2543,44 @@ final class AppState: ObservableObject {
     }
 
     /// シングルクリック: 下段のプレビュー枠へ追従（ピン留め済みならそのタブを表示）
-    func composeFocus(_ id: UUID) {
-        updateComposeFocusTabs { $0.focus(id) }
-    }
+    func composeFocus(_ id: UUID) { composeFocus(tab: .plugin(id)) }
 
     /// ダブルクリック / ピンアイコン: 下段にピン留め
-    func composePin(_ id: UUID) {
-        updateComposeFocusTabs { $0.pin(id) }
+    func composePin(_ id: UUID) { composePin(tab: .plugin(id)) }
+
+    func composeTogglePin(_ id: UUID) { composeTogglePin(tab: .plugin(id)) }
+
+    func composeCloseTab(_ id: UUID) { composeCloseTab(tab: .plugin(id)) }
+
+    func composeFocus(tab: ComposeFocusTabID) {
+        updateComposeFocusTabs { $0.focus(tab) }
     }
 
-    func composeTogglePin(_ id: UUID) {
-        updateComposeFocusTabs { $0.togglePin(id) }
+    /// 上段 `Drums` のパターンピルから: Compose に留まったまま下段に `◎ Drum Pad Orbits` を出す。
+    /// 畳んでいたら開く（呼び出した面が見えないままにしない）
+    func openDrumPadOrbits(track: Int, pin: Bool = false) {
+        guard StoryDocument.trackIndices.contains(track) else { return }
+        if windowPlacement.composeFocusCollapsed { setComposeFocusCollapsed(false) }
+        let tab = ComposeFocusTabID.drumOrbits(trackIndex: track)
+        if pin { composePin(tab: tab) } else { composeFocus(tab: tab) }
     }
 
-    func composeCloseTab(_ id: UUID) {
-        updateComposeFocusTabs { $0.close(id) }
+    /// Drum Pad Orbits から隣に `🎛 Lady MultiSampler`（席の音源ノード）を開いてピン留めする
+    func openSamplerTab(forDrumTrack track: Int) {
+        guard let node = storySlot(track)?.instrumentNode else { return }
+        composePin(tab: .plugin(node.id))
+    }
+
+    func composePin(tab: ComposeFocusTabID) {
+        updateComposeFocusTabs { $0.pin(tab) }
+    }
+
+    func composeTogglePin(tab: ComposeFocusTabID) {
+        updateComposeFocusTabs { $0.togglePin(tab) }
+    }
+
+    func composeCloseTab(tab: ComposeFocusTabID) {
+        updateComposeFocusTabs { $0.close(tab) }
     }
 
     func setComposeFocusCollapsed(_ collapsed: Bool) {
@@ -2522,6 +2641,7 @@ final class AppState: ObservableObject {
         snapshot.rotoColors = (try? JSONEncoder().encode(rotoColors))
             .map { String(decoding: $0, as: UTF8.self) }
         snapshot.tempoSync = tempoSyncEnabled
+        snapshot.drumOrbits = drumOrbits.bank.persistedJSON
         let text = LlDataSnapshot.export(snapshot, at: Date(), includeBlobs: includeBlobs)
         try text.write(to: url, atomically: true, encoding: .utf8)
         NSLog("lldata exported: %@ (%dKB)", url.lastPathComponent, text.utf8.count / 1024)
@@ -2593,6 +2713,7 @@ final class AppState: ObservableObject {
                     rotoColors = decoded
                 }
                 if let tempo = partial.tempoSync { tempoSyncEnabled = tempo }
+                if let bank = DrumOrbitBank.decode(json: partial.drumOrbits) { drumOrbits.restore(bank) }
             }
             updateRouting()
             pushBaseColors()
@@ -2614,6 +2735,7 @@ final class AppState: ObservableObject {
 
     func panic() {
         storyController.stop()
+        drumOrbits.stop()  // STOP / パニックは Drum Pad Orbits も止める（音を残さない）
         router.panic()
         for slot in rack.slots where slot.audioUnit != nil {
             slot.allNotesOff()
@@ -2883,6 +3005,7 @@ final class AppState: ObservableObject {
             ?? slot
         router.setKeyboardTarget(delivery: synth1Slot.midiDeliveryTarget(), track: synth1Slot.index)
         router.setDrumsTarget(delivery: rack.drumSlot.midiDeliveryTarget())
+        wireDrumOrbitTransport()
 
         // ROTO の面も塗り直す（選択・ロード・割当の変更はすべてここを通る）
         roto.refresh()

@@ -137,12 +137,28 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         get { lock.lock(); defer { lock.unlock() }; return markSnapStorage }
         set { lock.lock(); markSnapStorage = newValue; lock.unlock() }
     }
+    // ⚠️ コールバックは main が差し替え、制御スレッドが読む — クロージャ（2 語）を素で持つと
+    // 読み書きが裂ける。`lock` で守り、呼ぶときはロックの外で取り出した値を呼ぶ
+    // （呼び出し箇所はすべてロック外。NSLock は再入できない）
+    private var onStateChangedStorage: (() -> Void)?
+    private var onTransportStorage: ((FlowTransportAction) -> Void)?
+    private var fgdpOutputStorage: ([UInt8]) -> Bool = LadyMultiSampler.sendToFingerDrumPad
+
     /// 保存の節目をホストへ知らせる（`fullState` を取り直してもらう）
-    var onStateChanged: (() -> Void)?
+    var onStateChanged: (() -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onStateChangedStorage }
+        set { lock.lock(); onStateChangedStorage = newValue; lock.unlock() }
+    }
     /// Slice B（Drum Pad Orbits）が購読する A4–A7 のトランスポート
-    var onTransport: ((FlowTransportAction) -> Void)?
+    var onTransport: ((FlowTransportAction) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onTransportStorage }
+        set { lock.lock(); onTransportStorage = newValue; lock.unlock() }
+    }
     /// FGDP-50 への送信口（既定は CoreMIDI の `"Finger Drum Pad"` 宛。テストで差し替える）
-    var fgdpOutput: ([UInt8]) -> Bool = LadyMultiSampler.sendToFingerDrumPad
+    var fgdpOutput: ([UInt8]) -> Bool {
+        get { lock.lock(); defer { lock.unlock() }; return fgdpOutputStorage }
+        set { lock.lock(); fgdpOutputStorage = newValue; lock.unlock() }
+    }
 
     enum MarkSnap: String, CaseIterable, Sendable {
         case off, zeroCross, transient
@@ -753,6 +769,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         return flow.padMap
     }
 
+    /// Slice B 用: Drum Pad Orbits の状態を FLOW へ写す（`A4` / `A6` / `A7` の巡回の起点を揃える）
+    func syncOrbitState(recording: Bool? = nil, quantize: FlowQuantize? = nil, cycle: FlowCycle? = nil) {
+        lock.lock()
+        flow.syncOrbit(recording: recording, quantize: quantize, cycle: cycle)
+        lock.unlock()
+    }
+
     /// Slice B 用: ERASE を押しているか
     var isEraseHeld: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -900,7 +923,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             case let .retrigger(pad, velocity):
                 retrigger(pad, velocity: velocity)
             case let .transport(action):
-                onTransport?(action)
+                let handler = onTransport  // ロック下で取り出し、ロック外で呼ぶ
+                handler?(action)
             case .modeChanged:
                 break
             case let .focus(pad):

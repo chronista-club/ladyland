@@ -457,21 +457,39 @@ struct PatternSeedPillView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject var story: PatternStoryController
     let trackIndex: Int
+    var part: BandPart? = nil
     let size: CGSize
 
+    /// `Drums` は Edit へ飛ばさず、Compose の下段に `◎ Drum Pad Orbits` を出す（design/21 §6）
+    private var opensDrumOrbits: Bool { part == .drums }
+
+    /// Orbits は常に Drum 席（64）— FGDP-50 / LPD8 の打鍵が届く席と一致させる
+    /// （パートのフォーカスが名前推論の通常トラックでも、Overdub / ERASE が見えている面に入る）
+    private var orbitsTrack: Int { StoryDocument.drumTrackIndex }
+
+    private func openInEdit() {
+        if let first = patterns.first { story.selectedPatternID = first.id }
+        appState.windowPlacement.workspaceTab = .edit
+    }
+
     private var patterns: [StoryKit.Pattern] {
-        story.document.patterns.filter { $0.trackIndex == trackIndex }
+        // Drums は Drum 席（Orbits の投影先）の件数を見せる
+        let track = opensDrumOrbits ? orbitsTrack : trackIndex
+        return story.document.patterns.filter { $0.trackIndex == track }
     }
 
     var body: some View {
         let count = patterns.count
         let playing = story.isPlaying && count > 0
         Button {
-            if let first = patterns.first { story.selectedPatternID = first.id }
-            appState.windowPlacement.workspaceTab = .edit
+            if opensDrumOrbits {
+                appState.openDrumPadOrbits(track: orbitsTrack)
+            } else {
+                openInEdit()
+            }
         } label: {
             HStack(spacing: 2) {
-                Image(systemName: playing ? "play.fill" : "play")
+                Image(systemName: opensDrumOrbits ? "circle.circle" : (playing ? "play.fill" : "play"))
                     .font(.system(size: 8, weight: .bold))
                 Text(count > 0 ? "P\(count)" : "P")
                     .font(LadylandFont.chipBold)
@@ -486,7 +504,26 @@ struct PatternSeedPillView: View {
                     .strokeBorder(count > 0 ? theme.brandPrimary : theme.surfaceBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help(count > 0
+        // ダブルクリックでピン留め（シングルクリックはプレビュー枠）
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            if opensDrumOrbits { appState.openDrumPadOrbits(track: orbitsTrack, pin: true) }
+        })
+        .contextMenu {
+            if opensDrumOrbits {
+                Button(language.text("Open Drum Pad Orbits", "Drum Pad Orbits を開く", "Drum Pad Orbits öffnen")) {
+                    appState.openDrumPadOrbits(track: orbitsTrack)
+                }
+                Button(language.text("Pin Drum Pad Orbits", "Drum Pad Orbits をピン留め", "Drum Pad Orbits anheften")) {
+                    appState.openDrumPadOrbits(track: orbitsTrack, pin: true)
+                }
+            }
+            Button(language.text("Open in Edit Stage", "Edit ステージで開く", "In der Edit-Bühne öffnen")) { openInEdit() }
+        }
+        .help(opensDrumOrbits
+            ? language.text("Drum Pad Orbits — open below (double-click to pin)",
+                            "Drum Pad Orbits — 下段に表示（ダブルクリックでピン留め）",
+                            "Drum Pad Orbits — unten öffnen (Doppelklick zum Anheften)")
+            : count > 0
             ? language.text("\(count) pattern(s) — edit in the Edit stage", "パターン \(count) 件 — Edit ステージで編集", "\(count) Pattern(s) — in der Edit-Bühne bearbeiten")
             : language.text("No patterns yet — create one in the Edit stage", "パターンなし — Edit ステージで作成", "Noch keine Pattern — in der Edit-Bühne anlegen"))
     }

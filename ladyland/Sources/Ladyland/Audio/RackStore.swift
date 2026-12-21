@@ -222,6 +222,9 @@ struct RackSnapshot: Codable {
 
     /// 表示窓の左端 a（nil = 選択追従で決める）
     var windowStart: Int?
+
+    /// Drum Pad Orbits（`DrumOrbitBank` の JSON。design/21）。nil = 未使用
+    var drumOrbits: String?
 }
 
 enum RackStore {

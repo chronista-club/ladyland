@@ -5,6 +5,7 @@
 //! - どのノードを貸すかは `ComposeFocusCustody` が決める — **`rack.selected`（鍵盤の演奏対象）は奪わない**
 
 import CreoUI
+import StoryKit
 import SwiftUI
 
 struct FocusGroupView: View {
@@ -17,22 +18,30 @@ struct FocusGroupView: View {
     var body: some View {
         let tabs = appState.composeFocusTabState
         let nodes = PerformerFlowCanvasView.nodeIndex(appState: appState)
-        let items = tabs.orderedIDs.compactMap { id -> CUPinnableTabItem<UUID>? in
-            // 消えたノードは描かない（掃除は AppState.pruneComposeFocusTabs が節目で行う）
-            guard let node = nodes[id] else { return nil }
-            return CUPinnableTabItem(
-                id: id, title: node.name, subtitle: appState.composeOwnerTitle(of: id),
-                systemImage: icon(for: node.kind), isPinned: tabs.isPinned(id))
+        let items = tabs.orderedIDs.compactMap { id -> CUPinnableTabItem<ComposeFocusTabID>? in
+            switch id {
+            case .plugin(let nodeID):
+                // 消えたノードは描かない（掃除は AppState.pruneComposeFocusTabs が節目で行う）
+                guard let node = nodes[nodeID] else { return nil }
+                return CUPinnableTabItem(
+                    id: id, title: node.name, subtitle: appState.composeOwnerTitle(of: nodeID),
+                    systemImage: icon(for: node.kind), isPinned: tabs.isPinned(id))
+            case .drumOrbits(let track):
+                return CUPinnableTabItem(
+                    id: id, title: "Drum Pad Orbits", subtitle: drumTrackTitle(track),
+                    systemImage: "circle.circle", isPinned: tabs.isPinned(id))
+            }
         }
-        let activeNode = tabs.activeID.flatMap { nodes[$0] }
+        let activeNode = tabs.activeID?.pluginID.flatMap { nodes[$0] }
+        let activeOrbitsTrack = tabs.activeID?.drumOrbitsTrack
         VStack(spacing: 0) {
             CUPinnableTabBar(
                 items: items,
                 activeID: tabs.activeID,
                 rhythm: rhythm.rhythm(.interaction),
-                onSelect: { appState.composeFocus($0) },
-                onTogglePin: { appState.composeTogglePin($0) },
-                onClose: { appState.composeCloseTab($0) },
+                onSelect: { appState.composeFocus(tab: $0) },
+                onTogglePin: { appState.composeTogglePin(tab: $0) },
+                onClose: { appState.composeCloseTab(tab: $0) },
                 leading: {
                     Text(language.text("Focus", "Focus", "Fokus"))
                         .font(LadylandFont.chipHeading)
@@ -42,13 +51,17 @@ struct FocusGroupView: View {
                 trailing: {
                     HStack(spacing: CreoUITokens.spacingXs) {
                         Button {
-                            if let activeNode { openWindow(activeNode) }
+                            if let activeNode {
+                                openWindow(activeNode)
+                            } else if let activeOrbitsTrack {
+                                DrumOrbitWindows.shared.open(track: activeOrbitsTrack, appState: appState)
+                            }
                         } label: {
                             Label(language.text("Window", "別窓", "Fenster"), systemImage: "macwindow.badge.plus")
                                 .font(LadylandFont.chip)
                         }
                         .buttonStyle(.borderless)
-                        .disabled(activeNode == nil)
+                        .disabled(activeNode == nil && activeOrbitsTrack == nil)
                         .help(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen"))
                         Button(action: onCollapse) {
                             Label(language.text("Collapse", "畳む", "Einklappen"), systemImage: "chevron.down")
@@ -60,7 +73,10 @@ struct FocusGroupView: View {
                 })
 
             Group {
-                if let activeNode {
+                if let activeOrbitsTrack {
+                    // SwiftUI ネイティブの面 — AU VC は誰にも貸さない（custody = composeEmpty）
+                    DrumPadOrbitsFocusView(orbits: appState.drumOrbits, track: activeOrbitsTrack)
+                } else if let activeNode {
                     let isReceded = appState.metaFocus.isFocused || appState.isFocusPaneReceded
                     FocusPaneNodeView(
                         activeNode: activeNode,
@@ -81,6 +97,11 @@ struct FocusGroupView: View {
             .background(Rectangle().fill(theme.surfaceBgBase))
         }
         .background(Rectangle().fill(theme.surfaceSurface))
+    }
+
+    private func drumTrackTitle(_ track: Int) -> String {
+        guard let slot = appState.storySlot(track) else { return "Drum" }
+        return slot.customName ?? (track == StoryDocument.drumTrackIndex ? "Drum" : "T\(track + 1)")
     }
 
     private var emptyState: some View {

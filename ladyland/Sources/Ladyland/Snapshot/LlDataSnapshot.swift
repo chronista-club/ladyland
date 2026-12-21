@@ -25,6 +25,7 @@ struct LlDataSnapshot {
         var rotoColors: String? = nil
         var tempoSync: Bool? = nil
         var lpd8KnobJack: String? = nil
+        var drumOrbits: String? = nil
     }
 
     var globals = Globals()
@@ -99,6 +100,9 @@ struct LlDataSnapshot {
         }
         if let value = snapshot.tempoSync {
             rack.children.append(KDLNode(name: "tempoSync", props: ["enabled": .bool(value)]))
+        }
+        if let value = snapshot.drumOrbits {
+            rack.children.append(KDLNode(name: "drumOrbits", props: ["json": .string(value)]))
         }
         nodes.append(rack)
 
@@ -385,7 +389,8 @@ struct LlDataSnapshot {
                 keystage: rack.child(named: "keystage")?["json"]?.stringValue,
                 rotoColors: rack.child(named: "rotoColors")?["json"]?.stringValue,
                 tempoSync: rack.child(named: "tempoSync")?["enabled"]?.boolValue,
-                lpd8KnobJack: rack.child(named: "lpd8Knobs")?["jack"]?.stringValue)
+                lpd8KnobJack: rack.child(named: "lpd8Knobs")?["jack"]?.stringValue,
+                drumOrbits: rack.child(named: "drumOrbits")?["json"]?.stringValue)
             if let stamp = rack["exportedAt"]?.stringValue,
                let date = timestampFormatter.date(from: stamp)
             {
@@ -485,6 +490,7 @@ struct LlDataSnapshot {
             snapshot.rotoColors = globals.rotoColors
             snapshot.tempoSync = globals.tempoSync
             snapshot.lpd8KnobJack = globals.lpd8KnobJack
+            snapshot.drumOrbits = globals.drumOrbits
         }
         return snapshot
     }

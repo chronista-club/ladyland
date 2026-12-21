@@ -1,0 +1,764 @@
+// mem_1CiF7S6oEZWspkEhyvgKro — Slice B: Drum Pad Orbits（design/21）
+import AudioToolbox
+import BuiltinDSP
+import CreoUI
+import Foundation
+import StoryKit
+import Testing
+@testable import Ladyland
+
+private let drum = StoryDocument.drumTrackIndex
+
+// MARK: - 純関数
+
+@Suite("Drum Pad Orbits — 位相・角度・クオンタイズ")
+struct DrumOrbitMathTests {
+    @Test("拍 → 位相 / 角度（12 時起点・時計回り、周期で一周）")
+    func phaseAndAngle() {
+        #expect(DrumOrbitMath.phase(atBeat: 0, cycleBeats: 4) == 0)
+        #expect(DrumOrbitMath.phase(atBeat: 1, cycleBeats: 4) == 0.25)
+        #expect(DrumOrbitMath.phase(atBeat: 5, cycleBeats: 4) == 0.25)
+        #expect(abs(DrumOrbitMath.phase(atBeat: 4.5, cycleBeats: 3) - 0.5) < 1e-12)
+        #expect(abs(DrumOrbitMath.angle(atBeat: 2, cycleBeats: 4) - .pi) < 1e-12)
+        #expect(DrumOrbitMath.normalized(-0.25) == 0.75)
+        #expect(DrumOrbitMath.normalized(.nan) == 0)
+    }
+
+    @Test("Quantize Off は生の位相を保つ（マイクロタイミング）")
+    func quantizeOff() {
+        #expect(DrumOrbitMath.quantizedPhase(rawPhase: 0.2671, steps: 16, quantize: .off) == 0.2671)
+    }
+
+    @Test("1/16 は steps 等分の最寄りへスナップし、末尾は 0 へ回り込む")
+    func quantizeSixteenth() {
+        #expect(DrumOrbitMath.quantizedPhase(rawPhase: 0.27, steps: 16, quantize: .sixteenth) == 0.25)
+        #expect(DrumOrbitMath.quantizedPhase(rawPhase: 0.29, steps: 16, quantize: .sixteenth) == 0.3125)
+        #expect(DrumOrbitMath.quantizedPhase(rawPhase: 0.99, steps: 16, quantize: .sixteenth) == 0)
+        // 3 拍周期（12 分割）は 1/12 格子
+        #expect(abs(DrumOrbitMath.quantizedPhase(rawPhase: 0.34, steps: 12, quantize: .sixteenth) - 4.0 / 12) < 1e-12)
+    }
+
+    @Test("1/16 Swing は奇数ステップだけ後ろへずらす")
+    func quantizeSwing() {
+        let even = DrumOrbitMath.quantizedPhase(rawPhase: 0.126, steps: 16, quantize: .sixteenthSwing)
+        #expect(even == 0.125)
+        let odd = DrumOrbitMath.quantizedPhase(rawPhase: 0.0625, steps: 16, quantize: .sixteenthSwing)
+        #expect(abs(odd - (1 + DrumOrbitMath.swingOffset) / 16) < 1e-12)
+        #expect(odd > 1.0 / 16)
+    }
+
+    @Test("針の通過区間: 通常の区間とラップアラウンド（0.98 → 0.02）")
+    func sweptInterval() {
+        #expect(DrumOrbitMath.swept(0.3, from: 0.25, to: 0.35, window: 0))
+        #expect(!DrumOrbitMath.swept(0.4, from: 0.25, to: 0.35, window: 0))
+        #expect(DrumOrbitMath.swept(0.99, from: 0.98, to: 0.02, window: 0))
+        #expect(DrumOrbitMath.swept(0.0, from: 0.98, to: 0.02, window: 0))
+        #expect(DrumOrbitMath.swept(0.01, from: 0.98, to: 0.02, window: 0))
+        #expect(!DrumOrbitMath.swept(0.5, from: 0.98, to: 0.02, window: 0))
+        #expect(!DrumOrbitMath.swept(0.9, from: 0.98, to: 0.02, window: 0.01))
+        #expect(DrumOrbitMath.swept(0.975, from: 0.98, to: 0.02, window: 0.01))
+        #expect(DrumOrbitMath.swept(0.025, from: 0.98, to: 0.02, window: 0.01))
+    }
+}
+
+@Suite("Drum Pad Orbits — PadOrbit")
+struct PadOrbitTests {
+    @Test("周期ごとの既定分割（1b→4 / 2b→8 / 3b→12 / 1Bar 以上→16）と範囲")
+    func defaultSteps() {
+        #expect(FlowCycle.allCases.map(PadOrbit.defaultSteps) == [4, 8, 12, 16, 16, 16])
+        #expect(PadOrbit().cycle == .bar1 && PadOrbit().steps == 16)
+        var orbit = PadOrbit()
+        orbit.setSteps(64)
+        #expect(orbit.steps == 32)
+        orbit.setSteps(1)
+        #expect(orbit.steps == 4)
+    }
+
+    @Test("周期を替えると既定分割は追従し、手で変えた分割は保つ")
+    func cycleChange() {
+        var orbit = PadOrbit()
+        orbit.setCycle(.beats3)
+        #expect(orbit.steps == 12)
+        orbit.setSteps(9)
+        orbit.setCycle(.bar1)
+        #expect(orbit.steps == 9)
+    }
+
+    @Test("Overdub 刻印: クオンタイズして刻み、極近傍はベロシティ上書きで重複させない")
+    func recordDedup() {
+        var orbit = PadOrbit()
+        orbit.record(rawPhase: 0.26, velocity: 80, quantize: .sixteenth)
+        orbit.record(rawPhase: 0.245, velocity: 120, quantize: .sixteenth)
+        #expect(orbit.hits.count == 1)
+        #expect(orbit.hits[0].phase == 0.25 && orbit.hits[0].velocity == 120)
+        orbit.record(rawPhase: 0.5, velocity: 90, quantize: .off)
+        #expect(orbit.hits.map(\.phase) == [0.25, 0.5])
+    }
+
+    @Test("ステップドットの ON / OFF")
+    func toggleStep() {
+        var orbit = PadOrbit(cycle: .beat1)  // 4 分割
+        orbit.toggleStep(2, velocity: 99)
+        #expect(orbit.hits == [OrbitHit(phase: 0.5, velocity: 99)])
+        #expect(orbit.hitIndex(atStep: 2) == 0)
+        orbit.toggleStep(2)
+        #expect(orbit.hits.isEmpty)
+    }
+
+    @Test("ERASE: ラップアラウンド区間（0.98 → 0.02）の打点だけが消える")
+    func eraseWraparound() {
+        var orbit = PadOrbit(hits: [OrbitHit(phase: 0, velocity: 100), OrbitHit(phase: 0.25, velocity: 100),
+                                    OrbitHit(phase: 0.99, velocity: 100)])
+        let erased = orbit.erase(sweptFrom: 0.98, to: 0.02)
+        #expect(erased == 2)
+        #expect(orbit.hits.map(\.phase) == [0.25])
+    }
+
+    @Test("発音の展開: [start, end) の半開区間・周期をまたぐ・ミュート中は空")
+    func events() {
+        var orbit = PadOrbit(cycle: .beat1, hits: [OrbitHit(phase: 0, velocity: 100), OrbitHit(phase: 0.5, velocity: 60)])
+        #expect(orbit.events(from: 0, to: 2).map(\.beat) == [0, 0.5, 1, 1.5])
+        #expect(orbit.events(from: 0.5, to: 1).map(\.beat) == [0.5])
+        #expect(orbit.events(from: 0.6, to: 1).isEmpty)
+        orbit.muted = true
+        #expect(orbit.events(from: 0, to: 2).isEmpty)
+    }
+
+    @Test("独立周期のポリリズム: 3 拍（M1）× 4 拍（K）を 12 拍で展開すると 4 回 × 3 回")
+    func polyrhythm() {
+        var document = DrumOrbitDocument()
+        document.update(37) { $0.setCycle(.beats3); $0.record(rawPhase: 0, velocity: 100, quantize: .sixteenth) }
+        document.update(36) { $0.record(rawPhase: 0, velocity: 110, quantize: .sixteenth) }
+        #expect(document.projectionLengthBeats == 12)
+        let notes = document.projectedNotes()
+        #expect(notes.filter { $0.note == 37 }.map(\.beat) == [0, 3, 6, 9])
+        #expect(notes.filter { $0.note == 36 }.map(\.beat) == [0, 4, 8])
+    }
+
+    @Test("Story 投影は 16 小節で頭打ち・小節単位へ切り上げ")
+    func projectionCap() {
+        var document = DrumOrbitDocument()
+        document.update(37) { $0.setCycle(.beats3); $0.toggleStep(0) }
+        document.update(36) { $0.setCycle(.bars4); $0.toggleStep(0) }  // lcm(3, 16) = 48 拍
+        #expect(document.projectionLengthBeats == 48)
+        document.update(38) { $0.setCycle(.beats2); $0.toggleStep(0) }
+        document.update(39) { orbit in orbit = PadOrbit(cycle: .beats3) }  // 打点なしは数えない
+        #expect(document.projectionLengthBeats == 48)
+        var odd = DrumOrbitDocument()
+        odd.update(40) { $0.setCycle(.beats3); $0.toggleStep(0) }
+        #expect(odd.projectionLengthBeats == 4)  // 3 拍 → 1 小節へ切り上げ
+    }
+}
+
+// MARK: - レイアウト
+
+@Suite("Drum Pad Orbits — 物理シルエット")
+struct DrumOrbitLayoutTests {
+    @Test("FGDP-50 は 26 パッド（上部 A1–A8 + アーチ 18）、ノートは padMap に従う")
+    func fgdpCells() {
+        let cells = DrumOrbitLayout.fgdp50.cells()
+        #expect(cells.count == 26)
+        #expect(cells.filter(\.isTopRow).map(\.label) == FgdpPadID.topRow.map(\.rawValue))
+        #expect(Set(cells.map(\.note)).count == 26)
+        #expect(cells.first { $0.label == "K" }?.shape == .arc)
+        #expect(cells.first { $0.label == "S1" }?.shape == .arc)
+        var map = FgdpPadMap.p01
+        map.learn(.k, note: 35)
+        #expect(DrumOrbitLayout.fgdp50.cells(padMap: map).first { $0.label == "K" }?.note == 35)
+    }
+
+    @Test("Right / Left 反転は下部 18 だけ（A1–A8 は対象外）")
+    func mirror() {
+        let normal = DrumOrbitLayout.fgdp50.cells()
+        let mirrored = DrumOrbitLayout.fgdp50.cells(mirrored: true)
+        for (a, b) in zip(normal, mirrored) {
+            if a.isTopRow {
+                #expect(a.center == b.center)
+            } else {
+                #expect(abs(a.center.x + b.center.x - 1) < 1e-9)
+                #expect(a.center.y == b.center.y)
+            }
+        }
+    }
+
+    @Test("4×4（36–51）と 4×2（LPD8 PROG 1）")
+    func grids() {
+        #expect(Set(DrumOrbitLayout.grid4x4.cells().map(\.note)) == Set(36...51))
+        #expect(DrumOrbitLayout.grid4x2.cells().map(\.note) == Lpd8DefaultPadNotes.program1)
+    }
+
+    @Test("自動選択: Finger Drum Pad → FGDP-50、LPD8 のみ → 4×2")
+    func autoSelect() {
+        #expect(DrumOrbitLayout.autoSelect(connectedSources: ["LPD8", "Finger Drum Pad"]) == .fgdp50)
+        #expect(DrumOrbitLayout.autoSelect(connectedSources: ["LPD8 mk2"]) == .grid4x2)
+        #expect(DrumOrbitLayout.autoSelect(connectedSources: []) == .fgdp50)
+    }
+}
+
+// MARK: - 再生 / Overdub / ERASE エンジン
+
+@MainActor
+private final class Harness {
+    let controller = DrumOrbitController()
+    var sent: [(track: Int, bytes: [UInt8])] = []
+    var clock: TimeInterval = 100
+
+    init(bpm: Double = 120) {
+        controller.tempo = { bpm }
+        controller.now = { [unowned self] in clock }
+        controller.send = { [unowned self] track, bytes in sent.append((track, bytes)) }
+    }
+
+    var noteOns: [UInt8] { sent.filter { $0.bytes[0] & 0xf0 == 0x90 }.map { $0.bytes[1] } }
+}
+
+@Suite("Drum Pad Orbits — 再生・Overdub・ERASE")
+@MainActor
+struct DrumOrbitControllerTests {
+    @Test("再生: 打点を拍どおりに Drum 席へ送り、長さの後で Note Off")
+    func playback() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 36)
+        h.controller.toggleStep(8, track: drum, note: 36)  // 1 Bar / 16 分割 → 2 拍目
+        h.controller.play()
+        h.controller.advance(to: 1)
+        #expect(h.sent.map(\.bytes) == [[0x90, 36, 100]])
+        #expect(h.sent.allSatisfy { $0.track == drum })
+        h.controller.advance(to: 2.5)
+        #expect(h.noteOns == [36, 36])
+        #expect(h.sent.contains { $0.bytes == [0x80, 36, 0] })
+        h.controller.stop()
+        #expect(!h.controller.isPlaying)
+    }
+
+    @Test("時計: tempo（playbackBPM）で拍が進む")
+    func clock() {
+        let h = Harness(bpm: 120)
+        h.controller.play()
+        h.clock += 1  // 120 BPM で 1 秒 = 2 拍
+        #expect(abs(h.controller.beat(at: h.clock) - 2) < 1e-9)
+    }
+
+    @Test("Overdub: 再生中の打鍵を刻み、刻んだその打点は直後の tick で二重発音しない")
+    func overdubSkipsJustRecorded() {
+        let h = Harness()
+        h.controller.play()
+        h.controller.setRecording(true)
+        h.controller.advance(to: 0.95)
+        // 拍 0.98 で叩く → 1/16 で拍 1.0 へ。発音はもう実機の打鍵で鳴っている
+        h.controller.record(track: drum, note: 38, velocity: 110, atBeat: 0.98)
+        #expect(h.controller.document(for: drum).orbit(for: 38).hits == [OrbitHit(phase: 0.25, velocity: 110)])
+        h.controller.advance(to: 1.5)
+        #expect(!h.noteOns.contains(38))
+        // 次の周回では鳴る
+        h.controller.advance(to: 5.5)
+        #expect(h.noteOns.filter { $0 == 38 }.count == 1)
+    }
+
+    @Test("Overdub: 録音中でないとき・停止中は刻まない。FLOW の操作子ノートは無視")
+    func overdubGuards() {
+        let h = Harness()
+        h.controller.isControlNote = { _, note in note == 67 }
+        h.controller.padInput(track: drum, status: 0x99, note: 36, velocity: 100, time: h.clock)
+        #expect(!h.controller.document(for: drum).hasHits)
+        #expect(h.controller.selectedNote(for: drum) == 36)  // Last-Hit 追従は効く
+        h.controller.setRecording(true)  // 録音を入れると回り出す
+        #expect(h.controller.isPlaying)
+        h.controller.padInput(track: drum, status: 0x99, note: 67, velocity: 100, time: h.clock)
+        #expect(h.controller.selectedNote(for: drum) == 36)
+        #expect(!h.controller.document(for: drum).hasHits)
+        h.controller.padInput(track: drum, status: 0x99, note: 36, velocity: 100, time: h.clock)
+        #expect(h.controller.document(for: drum).orbit(for: 36).hits.count == 1)
+    }
+
+    @Test("FLOW の操作子ノート（A1–A8）はシーケンサーから鳴らさない（サンプラーの操作を誤発火させない）")
+    func controlNotesAreNotFired() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 67)
+        h.controller.toggleStep(0, track: drum, note: 36)
+        var flow = true
+        h.controller.isControlNote = { _, note in flow && note == 67 }
+        h.controller.play()
+        h.controller.advance(to: 0.5)
+        h.controller.audition(track: drum, note: 67)
+        #expect(h.noteOns == [36])
+        flow = false  // PLAY モードでは 26 パッドすべて発音
+        h.controller.advance(to: 4.5)
+        #expect(h.noteOns == [36, 67, 36] || h.noteOns == [36, 36, 67])
+    }
+
+    @Test("ERASE: 押している間に叩いたパッドだけ、針が通過した打点（ラップアラウンド含む）を消す")
+    func eraseHoldAndPad() {
+        let h = Harness()
+        for step in [0, 4, 15] { h.controller.toggleStep(step, track: drum, note: 36) }
+        h.controller.toggleStep(0, track: drum, note: 38)
+        h.controller.play()
+        h.controller.advance(to: 3.9)
+        h.controller.handleTransport(.eraseHeld(true), track: drum)
+        h.controller.padInput(track: drum, status: 0x99, note: 36, velocity: 100, time: h.clock)
+        // 拍 3.9 → 4.1（位相 0.975 → 0.025）: 15 ステップ目（0.9375）は通過済み、0 は消える
+        h.controller.advance(to: 4.1)
+        #expect(h.controller.document(for: drum).orbit(for: 36).hits.map(\.phase) == [0.25, 0.9375])
+        #expect(h.controller.document(for: drum).orbit(for: 38).hits.count == 1)  // 叩いていないパッドは残る
+        h.controller.handleTransport(.eraseHeld(false), track: drum)
+        #expect(h.controller.eraseArmed.isEmpty)
+        h.controller.advance(to: 5.5)
+        #expect(h.controller.document(for: drum).orbit(for: 36).hits.count == 2)
+    }
+
+    @Test("A4–A7: ORBIT REC / QUANTIZE / CYCLE（フォーカス中のパッドの周期）")
+    func transportActions() {
+        let h = Harness()
+        h.controller.handleTransport(.orbitRecord(true), track: drum)
+        #expect(h.controller.isRecording && h.controller.isPlaying)
+        h.controller.handleTransport(.quantize(.sixteenthSwing), track: drum)
+        #expect(h.controller.document(for: drum).quantize == .sixteenthSwing)
+        h.controller.handleTransport(.cycle(.beats3), track: drum)  // 選択なし → 何もしない
+        #expect(h.controller.document(for: drum).notes.isEmpty)
+        h.controller.select(track: drum, note: 37)
+        h.controller.handleTransport(.cycle(.beats3), track: drum)
+        #expect(h.controller.document(for: drum).orbit(for: 37).cycle == .beats3)
+        #expect(h.controller.document(for: drum).orbit(for: 36).cycle == .bar1)
+        h.controller.handleTransport(.orbitRecord(false), track: drum)
+        #expect(!h.controller.isRecording)
+    }
+
+    @Test("画面の操作はサンプラーへ写る（Rec / Quantize / 選択パッドの周期）")
+    func samplerSync() {
+        let h = Harness()
+        var syncs: [DrumOrbitController.SamplerSync] = []
+        h.controller.onSamplerSync = { _, sync in syncs.append(sync) }
+        h.controller.setQuantize(.off, track: drum)
+        h.controller.select(track: drum, note: 36)
+        h.controller.setCycle(.bars2, track: drum, note: 36)
+        h.controller.setRecording(true)
+        #expect(syncs.contains(.init(quantize: .off)))
+        #expect(syncs.contains(.init(cycle: .bar1)))
+        #expect(syncs.contains(.init(cycle: .bars2)))
+        #expect(syncs.contains(.init(recording: true)))
+    }
+
+    @Test("打点ドットの減衰点灯は約 180ms で 0 へ")
+    func flashDecays() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 36)
+        h.controller.play()
+        h.controller.advance(to: 0.1, at: 50)
+        #expect(h.controller.flashLevel(track: drum, note: 36, phase: 0, at: 50) == 1)
+        #expect(h.controller.flashLevel(track: drum, note: 36, phase: 0, at: 50.09) > 0.4)
+        #expect(h.controller.flashLevel(track: drum, note: 36, phase: 0, at: 50.2) == 0)
+    }
+}
+
+// MARK: - Lady MultiSampler 結合
+
+@Suite("Drum Pad Orbits × Lady MultiSampler（A4–A7）")
+@MainActor
+struct DrumOrbitSamplerIntegrationTests {
+    private func makeSampler() throws -> LadyMultiSampler {
+        let sampler = try LadyMultiSampler(componentDescription: LadyMultiSampler.registeredDescription)
+        sampler.samplesDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ldms-orbit-\(UUID().uuidString)", isDirectory: true)
+        sampler.fgdpOutput = { _ in false }
+        return sampler
+    }
+
+    private func press(_ sampler: LadyMultiSampler, _ bytes: [UInt8]) {
+        var bytes = bytes
+        sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+        sampler.processControlEvents()
+    }
+
+    @Test("A4 ORBIT REC / A5 ERASE（9n kk 00 で解除）/ A6 QUANTIZE / A7 CYCLE が Orbit の状態を動かす")
+    func samplerTransportDrivesOrbit() throws {
+        let sampler = try makeSampler()
+        let h = Harness()
+        sampler.onTransport = { action in
+            MainActor.assumeIsolated { h.controller.handleTransport(action, track: drum) }
+        }
+        h.controller.onSamplerSync = { _, sync in
+            sampler.syncOrbitState(recording: sync.recording, quantize: sync.quantize, cycle: sync.cycle)
+        }
+        let map = FgdpPadMap.p01
+        press(sampler, [0x99, map.note(for: .a4), 100])
+        #expect(h.controller.isRecording && h.controller.isPlaying)
+
+        press(sampler, [0x99, map.note(for: .a5), 100])
+        #expect(h.controller.samplerEraseHeld && h.controller.isEraseActive)
+        press(sampler, [0x99, map.note(for: .a5), 0])  // FGDP-50 の Note Off
+        #expect(!h.controller.samplerEraseHeld)
+
+        h.controller.setQuantize(.off, track: drum)  // 画面 → サンプラーへ写す
+        press(sampler, [0x99, map.note(for: .a6), 100])
+        #expect(h.controller.document(for: drum).quantize == .sixteenth)
+
+        // K を選ぶとサンプラーの CYCLE の起点が K の周期（1 Bar）へ揃い、A7 で次（2 Bars）へ
+        h.controller.select(track: drum, note: map.note(for: .k))
+        h.controller.setCycle(.beats2, track: drum, note: map.note(for: .k))
+        press(sampler, [0x99, map.note(for: .a7), 100])
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .k)).cycle == .beats3)
+
+        // A4 をもう一度 → 止める（サンプラーと Orbit の Rec が食い違わない）
+        press(sampler, [0x99, map.note(for: .a4), 100])
+        #expect(!h.controller.isRecording)
+    }
+}
+
+// MARK: - Compose FocusGroup
+
+@Suite("Drum Pad Orbits — Compose FocusGroup のタブ")
+struct ComposeFocusTabIDTests {
+    @Test("`.drumOrbits` 表示中は AU を誰にも貸さない（composeEmpty）。`.plugin` は従来どおり")
+    func custody() {
+        let id = UUID()
+        #expect(ComposeFocusCustody.resolve(
+            workspaceTab: .compose, focusGroupCollapsed: false,
+            activeID: .drumOrbits(trackIndex: drum), isLive: { _ in true }) == .composeEmpty)
+        #expect(ComposeFocusCustody.resolve(
+            workspaceTab: .compose, focusGroupCollapsed: false,
+            activeID: .plugin(id), isLive: { $0 == id }) == .composeTab(id))
+        #expect(ComposeFocusCustody.resolve(
+            workspaceTab: .play, focusGroupCollapsed: false,
+            activeID: .drumOrbits(trackIndex: drum), isLive: { _ in true }) == .legacy)
+    }
+
+    @Test("`.plugin` と `.drumOrbits` のピン留め同居。prune はノードだけ掃除し Orbits タブは残す")
+    func pinnedTogether() {
+        let a = UUID(), dead = UUID()
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(a))
+        tabs.pin(.drumOrbits(trackIndex: drum))
+        tabs.pin(.plugin(dead))
+        tabs.focus(.drumOrbits(trackIndex: drum))
+        let pruned = ComposeFocusCustody.pruned(tabs, liveIDs: [a])
+        #expect(pruned.pinnedIDs == [.plugin(a), .drumOrbits(trackIndex: drum)])
+        #expect(pruned.activeID == .drumOrbits(trackIndex: drum))
+    }
+
+    @Test("永続化: プラグインは UUID のまま（後方互換）、Orbits は drum-orbits:<track>")
+    func persistence() throws {
+        let id = UUID()
+        #expect(ComposeFocusTabID.plugin(id).persistedString == id.uuidString)
+        #expect(ComposeFocusTabID(persistedString: id.uuidString) == .plugin(id))
+        #expect(ComposeFocusTabID.drumOrbits(trackIndex: 64).persistedString == "drum-orbits:64")
+        #expect(ComposeFocusTabID(persistedString: "drum-orbits:64") == .drumOrbits(trackIndex: 64))
+        #expect(ComposeFocusTabID(persistedString: "drum-orbits:x") == nil)
+        #expect(ComposeFocusTabID(persistedString: "garbage") == nil)
+
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(id))
+        tabs.focus(.drumOrbits(trackIndex: drum))
+        var prefs = WindowPreferences(mode: .windowed)
+        prefs.composeFocusTabs = tabs
+        let text = KDLMini.emit([prefs.kdlNode()])
+        #expect(text.contains("drum-orbits:64"))
+        let back = try #require(WindowPreferences.decodeKDL(try KDLMini.parse(text)))
+        #expect(back.composeFocusTabs == tabs)
+        let json = try JSONDecoder().decode(WindowPreferences.self, from: JSONEncoder().encode(prefs))
+        #expect(json.composeFocusTabs == tabs)
+    }
+
+    @Test("AppState: Drums のピルから開くと Compose のまま下段に出て、畳んでいれば開く。AU は貸さない")
+    @MainActor
+    func openFromAppState() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-orbits-tab-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        app.windowPlacement.workspaceTab = .compose
+        let limiter = PluginNode.makeDefaultMasterPeakLimiter(hostTempo: app.rack.hostTempo)
+        app.rack.masterStrip.setAudioFXNodes([limiter])
+        app.composePin(limiter.id)
+        #expect(app.focusPaneNodeID == limiter.id)
+
+        app.setComposeFocusCollapsed(true)
+        app.openDrumPadOrbits(track: drum)
+        #expect(!app.windowPlacement.composeFocusCollapsed)
+        #expect(app.windowPlacement.workspaceTab == .compose)
+        #expect(app.composeFocusTabState.activeID == .drumOrbits(trackIndex: drum))
+        #expect(app.composeFocusCustody == .composeEmpty)
+        #expect(app.focusPaneNodeID == nil)
+
+        app.openDrumPadOrbits(track: drum, pin: true)
+        #expect(app.composeFocusTabState.pinnedIDs == [.plugin(limiter.id), .drumOrbits(trackIndex: drum)])
+        app.composeFocus(limiter.id)
+        #expect(app.focusPaneNodeID == limiter.id)
+        app.pruneComposeFocusTabs()
+        #expect(app.composeFocusTabState.pinnedIDs.contains(.drumOrbits(trackIndex: drum)))
+    }
+}
+
+// MARK: - StoryKit Drum 席 & 永続化
+
+@Suite("Drum Pad Orbits — StoryKit Drum 席（index 64）と永続化")
+struct DrumOrbitStoryAndPersistenceTests {
+    @Test("Drum 席のパターンが KDL で往復する（track=\"drum\"）。既存の 1..64 は不変")
+    func storyKDLRoundTrip() throws {
+        let drumPattern = Pattern(id: "d", name: "Drums", trackIndex: StoryDocument.drumTrackIndex, lengthBeats: 4,
+                                  kind: .midi(notes: [MIDINoteEvent(beat: 0, durationBeats: 0.2, note: 36, velocity: 100)]))
+        let last = Pattern(id: "t64", name: "T64", trackIndex: 63, lengthBeats: 4, kind: .midi(notes: []))
+        let document = StoryDocument(patterns: [drumPattern, last], steps: [StoryStep(id: "s", patternID: "d")])
+        let text = document.encodeKDL()
+        #expect(text.contains("track=\"drum\""))
+        #expect(text.contains("track=64 "))
+        #expect(try StoryDocument.decodeKDL(text) == document)
+        // 65 も Drum 席として読む / 66 は不正
+        let numeric = text.replacingOccurrences(of: "track=\"drum\"", with: "track=65")
+        #expect(try StoryDocument.decodeKDL(numeric) == document)
+        let invalid = text.replacingOccurrences(of: "track=\"drum\"", with: "track=66")
+        #expect(throws: (any Error).self) { try StoryDocument.decodeKDL(invalid) }
+        #expect(StoryDocument.trackIndices == 0...64)
+    }
+
+    @Test("Story 再生は Drum 席のノートも解決する / 録音（StoryCapture）も Drum 席を受ける")
+    func storyResolveAndCapture() {
+        let pattern = Pattern(id: "d", name: "Drums", trackIndex: drum, lengthBeats: 4,
+                              kind: .midi(notes: [MIDINoteEvent(beat: 0, durationBeats: 1, note: 36, velocity: 100)]))
+        let document = StoryDocument(patterns: [pattern], steps: [StoryStep(id: "s", patternID: "d")])
+        #expect(document.resolve(atStoryBeat: 0.5).midi.map(\.trackIndex) == [drum])
+
+        var capture = StoryCapture(mode: .pattern)
+        capture.note(track: drum, status: 0x99, note: 38, velocity: 90, at: 0)
+        capture.note(track: drum, status: 0x89, note: 38, velocity: 0, at: 0.5)
+        var story = StoryDocument()
+        capture.commit(to: &story, elapsed: 1)
+        #expect(story.patterns.first?.trackIndex == drum)
+    }
+
+    @Test("オービット → Story: Drum パターン + 全長を覆う layer Override（他トラックと同時に鳴る）。更新は 1 組、空なら取り除く")
+    func storyProjection() {
+        var orbit = DrumOrbitDocument()
+        orbit.update(36) { $0.toggleStep(0) }
+        var story = StoryDocument.starter
+        let storyLength = story.totalStoryBeats
+        #expect(storyLength > 4)
+        story.upsertDrumOrbitProjection(orbit)
+        let id = StoryDocument.drumOrbitPatternID(track: drum)
+        #expect(story.pattern(id)?.trackIndex == drum)
+        #expect(story.pattern(id)?.lengthBeats == storyLength)
+        #expect(!story.steps.contains { $0.patternID == id })
+        let layer = story.overrides.filter { $0.overridePatternID == id }
+        #expect(layer.count == 1 && layer.first?.mode == .layer && layer.first?.startBeat == 0)
+        #expect(story.totalStoryBeats == storyLength)  // Story は伸びない
+        #expect(story.referencesDrumOrbitProjection(track: drum))
+        // 頭の小節で、元のトラック 1 のノートと Drum 席のキックが同時に解決される
+        let tracks = Set(story.resolve(atStoryBeat: 0.05).midi.map(\.trackIndex))
+        #expect(tracks.contains(0) && tracks.contains(drum))
+        // 後半の小節でも鳴る（周期を全長へ敷き詰める）
+        #expect(story.resolve(atStoryBeat: 4.05).midi.contains { $0.trackIndex == drum })
+
+        orbit.update(37) { $0.setCycle(.beats3); $0.toggleStep(0) }
+        story.upsertDrumOrbitProjection(orbit)
+        #expect(story.patterns.filter { $0.id == id }.count == 1)
+        #expect(story.overrides.filter { $0.overridePatternID == id }.count == 1)
+        #expect(story.pattern(id)?.lengthBeats == max(12, storyLength))
+
+        orbit.clearAll()
+        story.upsertDrumOrbitProjection(orbit)
+        #expect(story.pattern(id) == nil && !story.referencesDrumOrbitProjection(track: drum))
+
+        // 空の Story では周期の長さで 1 組（Story の長さ = 投影の長さ）
+        var empty = StoryDocument()
+        orbit.update(36) { $0.toggleStep(0) }
+        empty.upsertDrumOrbitProjection(orbit)
+        #expect(empty.totalStoryBeats == orbit.projectionLengthBeats)
+    }
+
+    @Test("Story が投影を再生している間は Orbits から同じトラックを鳴らさない（二重発音防止）")
+    @MainActor
+    func suppressedWhileStoryPlaysProjection() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 36)
+        var storyPlaysProjection = true
+        h.controller.isTrackSuppressed = { _ in storyPlaysProjection }
+        h.controller.play()
+        h.controller.advance(to: 1)
+        #expect(h.noteOns.isEmpty)
+        storyPlaysProjection = false
+        h.controller.advance(to: 4.5)
+        #expect(h.noteOns == [36])
+    }
+
+    private func sampleBank() -> DrumOrbitBank {
+        var bank = DrumOrbitBank()
+        bank.update(drum) { document in
+            document.layout = .grid4x4
+            document.mirrored = true
+            document.quantize = .sixteenthSwing
+            document.update(37) { $0.setCycle(.beats3); $0.record(rawPhase: 1.0 / 3, velocity: 77, quantize: .off) }
+            document.update(36) { $0.toggleStep(0, velocity: 120); $0.muted = true }
+        }
+        return bank
+    }
+
+    @Test("DrumOrbitBank の JSON 往復（M1 = 3 拍 × K = 4 拍の独立周期を欠落なく）")
+    func bankJSON() throws {
+        let bank = sampleBank()
+        let json = try #require(bank.persistedJSON)
+        let back = try #require(DrumOrbitBank.decode(json: json))
+        #expect(back == bank)
+        #expect(back.document(for: drum).orbit(for: 37).cycle == .beats3)
+        #expect(back.encodedJSON() == json)  // 正準（キー順・パッド順が固定）
+        #expect(DrumOrbitBank().persistedJSON == nil)
+        #expect(DrumOrbitBank.decode(json: "{nope") == nil)
+    }
+
+    @Test("SQLite（RackDatabase）往復")
+    func databaseRoundTrip() throws {
+        let db = try RackDatabase.inMemory()
+        var snapshot = RackSnapshot(slots: [], selected: 0)
+        snapshot.drumOrbits = sampleBank().persistedJSON
+        try db.save(snapshot, includeBlobs: false)
+        let loaded = try #require(try db.load())
+        #expect(DrumOrbitBank.decode(json: loaded.drumOrbits) == sampleBank())
+    }
+
+    @Test(".lldata（KDL スナップショット）往復")
+    func lldataRoundTrip() throws {
+        var snapshot = RackSnapshot(slots: [], selected: 0)
+        snapshot.drumOrbits = sampleBank().persistedJSON
+        let imported = try LlDataSnapshot.import(LlDataSnapshot.export(snapshot, at: Date(timeIntervalSince1970: 0)))
+        #expect(imported.globals.drumOrbits == snapshot.drumOrbits)
+        let partial = imported.partial(slotIndices: [], includeGlobals: true)
+        #expect(DrumOrbitBank.decode(json: partial.drumOrbits) == sampleBank())
+    }
+
+    @Test("AppState: 空の Drum 席に Lady MultiSampler + Starter Kit を 1 回で載せる。FLOW の A1–A8 は操作子として判定")
+    @MainActor
+    func loadStarterKitAndControlNotes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-orbits-kit-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        #expect(app.multiSampler(on: drum) == nil)
+        await app.loadMultiSamplerStarterKit(track: drum)
+        let sampler = try #require(app.multiSampler(on: drum))
+        sampler.fgdpOutput = { _ in false }
+        #expect(Set(sampler.allZones().compactMap(\.pad)) == Set(FgdpPadID.allCases))
+        let map = sampler.padMap
+        #expect(app.isSamplerControlNote(track: drum, note: map.note(for: .a4)))
+        #expect(!app.isSamplerControlNote(track: drum, note: map.note(for: .k)))
+        #expect(!app.isSamplerControlNote(track: 0, note: map.note(for: .a4)))  // サンプラーの無い席
+        sampler.setMode(.play)
+        #expect(!app.isSamplerControlNote(track: drum, note: map.note(for: .a4)))
+    }
+
+    @Test("AppState: 保存 → 復元でオービットが戻る")
+    @MainActor
+    func appStateRoundTrip() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-orbits-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try RackDatabase.inMemory()
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: db))?.value
+        app.drumOrbits.restore(sampleBank())
+        app.saveRack(synchronous: true)
+
+        let next = AppState(supportDirectory: dir)
+        await (try next.restoreSession(from: db))?.value
+        #expect(next.drumOrbits.bank == sampleBank())
+    }
+}
+
+// MARK: - Santa R1（Sticky Fingers）の回帰
+
+private func renderSampler(_ sampler: LadyMultiSampler, frames: Int) {
+    var left = [Float](repeating: 0, count: frames)
+    var right = [Float](repeating: 0, count: frames)
+    left.withUnsafeMutableBufferPointer { l in
+        right.withUnsafeMutableBufferPointer { r in
+            let list = AudioBufferList.allocate(maximumBuffers: 2)
+            defer { free(list.unsafeMutablePointer) }
+            list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: l.baseAddress)
+            list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: r.baseAddress)
+            _ = LLMSRender(sampler.kernel, UInt32(frames), list.unsafeMutablePointer, 0, nil, 0)
+        }
+    }
+}
+
+@Suite("Drum Pad Orbits — Santa R1 の回帰（Note Off の素通し・コールバックの競合）")
+struct DrumOrbitSantaRegressionTests {
+    private func makeSampler() throws -> LadyMultiSampler {
+        let sampler = try LadyMultiSampler(componentDescription: LadyMultiSampler.registeredDescription)
+        sampler.samplesDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ldms-santa-\(UUID().uuidString)", isDirectory: true)
+        sampler.fgdpOutput = { _ in false }
+        return sampler
+    }
+
+    private func midi(_ sampler: LadyMultiSampler, _ bytes: [UInt8]) {
+        var bytes = bytes
+        sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+    }
+
+    @Test("Story の送出: 操作子への Note On だけ止め、Note Off は常に通す")
+    func storyGate() {
+        #expect(!AppState.storyNoteShouldSend(velocity: 100, isControl: true))
+        #expect(AppState.storyNoteShouldSend(velocity: 0, isControl: true))
+        #expect(AppState.storyNoteShouldSend(velocity: 100, isControl: false))
+        #expect(AppState.storyNoteShouldSend(velocity: 0, isControl: false))
+    }
+
+    @Test("PLAY で鳴らし始めた A1 の Loop は、FLOW へ戻した後の Note Off（9n kk 00）で止まる")
+    func loopReleasedAfterReturningToFlow() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.updateZone(for: .a1) { $0.triggerMode = .loop }
+        sampler.setMode(.play)
+        let a1 = sampler.padMap.note(for: .a1)
+        midi(sampler, [0x99, a1, 110])
+        renderSampler(sampler, frames: 44100)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)  // Loop は押している間鳴り続ける
+        sampler.setMode(.flow)
+        midi(sampler, [0x99, a1, 0])
+        sampler.processControlEvents()
+        renderSampler(sampler, frames: 44100)
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+        // 押していない操作子の Note Off は FLOW の状態を動かさない
+        #expect(!sampler.flowState.orbitRecording && !sampler.flowState.isEraseHeld)
+    }
+
+    @Test("SP303Flow: 押していない A4–A7 の Note Off では遷移しない")
+    func unpairedNoteOffsAreInert() {
+        var flow = SP303Flow()
+        for pad in [FgdpPadID.a4, .a5, .a6, .a7] {
+            #expect(flow.handle(.noteOff(FgdpPadMap.p01.note(for: pad))).isEmpty)
+        }
+        #expect(!flow.orbitRecording && !flow.isEraseHeld && flow.quantize == .off && flow.cycle == .bar1)
+    }
+
+    @Test("onTransport / onStateChanged / fgdpOutput: main の差し替えと制御スレッドの読み出しが並走しても壊れない")
+    func callbacksAreLockProtected() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let a4 = sampler.padMap.note(for: .a4)
+        let counter = Counter()
+        // 制御リングは単一コンシューマ — 読み手（制御スレッド役）は 1 本、差し替え（main 役）はこのスレッド
+        let reader = DispatchGroup()
+        DispatchQueue.global(qos: .userInteractive).async(group: reader) {
+            for _ in 0..<300 {
+                var bytes: [UInt8] = [0x99, a4, 100]
+                sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+                sampler.processControlEvents()
+            }
+        }
+        for _ in 0..<300 {
+            sampler.onTransport = { _ in counter.bump() }
+            sampler.onStateChanged = {}
+            sampler.fgdpOutput = { _ in false }
+        }
+        reader.wait()
+        sampler.processControlEvents()
+        #expect(counter.value > 0)
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+}

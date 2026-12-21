@@ -248,6 +248,14 @@ struct SP303Flow: Equatable, Sendable {
         return [.modeChanged(.flow)]
     }
 
+    /// Drum Pad Orbits 側の状態を写す（画面の ● Rec / Quantize や、フォーカスしたパッドの周期）。
+    /// 次の `A4` / `A6` / `A7` がこの値から巡回する（双方向同期）
+    mutating func syncOrbit(recording: Bool? = nil, quantize: FlowQuantize? = nil, cycle: FlowCycle? = nil) {
+        if let recording { orbitRecording = recording }
+        if let quantize { self.quantize = quantize }
+        if let cycle { self.cycle = cycle }
+    }
+
     mutating func startLearn() { learnIndex = 0 }
     mutating func cancelLearn() { learnIndex = nil }
 
