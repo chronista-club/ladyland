@@ -90,6 +90,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
   - 長さ = 鳴る周期の最小公倍数（小節へ切り上げ、**16 小節で頭打ち**）と Story 全長の長い方（上限 1024 拍）。周期は全長へ敷き詰める。空の Story ではこの組が Story の長さになる。
   - 何度押しても 1 組（古いパターンと参照を消してから入れ直す）。打点が無ければパターンと参照を取り除く。
   - **二重発音防止**: Story が再生中かつこのトラックの投影を参照している間、Orbits はそのトラックを鳴らさない（`isTrackSuppressed`。針・ERASE・刻印は動く）。
+  - ⚠️ 投影は**押した時点のスナップショット**。Story 再生中に Overdub / ERASE した打点や、後から伸ばした Story の尾は、もう一度 `[Sync to Story]` を押すまで Story 側に反映されない（その間 Orbits 側は抑止されているので聴こえない）。周期の最小公倍数が Story より長いと、Sync で Story がその長さまで伸びる。
   - Edit の `story.kdl` / Produce の Master WAV Bounce はこの Override を通常どおり再生する。Story Pane のトラック表記は Drum 席を `Drum` と出し、Track ピッカーでも選べる。
 - **永続化**: `RackSnapshot.drumOrbits`（`DrumOrbitBank` の正準 JSON。キー順・ノート順固定で常時保存の dedup を壊さない）→ SQLite `rackState.drumOrbits`（migration `v17-drum-orbits`）/ `.lldata` の `rack { drumOrbits json=… }`。
 

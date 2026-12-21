@@ -473,7 +473,9 @@ struct PatternSeedPillView: View {
     }
 
     private var patterns: [StoryKit.Pattern] {
-        story.document.patterns.filter { $0.trackIndex == trackIndex }
+        // Drums は Drum 席（Orbits の投影先）の件数を見せる
+        let track = opensDrumOrbits ? orbitsTrack : trackIndex
+        return story.document.patterns.filter { $0.trackIndex == track }
     }
 
     var body: some View {
