@@ -52,7 +52,7 @@ enum BandPart: String, CaseIterable, Codable, Sendable, Identifiable {
     // MARK: - 既存トラックの推論
 
     private static let drumKeywords = [
-        "drum", "perc", "sampler", "slicer", "kit", "beat", "808", "909",
+        "drum", "perc", "sampler", "multisampler", "slicer", "kit", "beat", "808", "909",
         "recife", "tokyo", "abu dhabi", "london", "gladstone",
     ]
     private static let bassKeywords = ["bass", "acid", "wobble", "303", "sub", "madrid", "miami", "chicago"]
