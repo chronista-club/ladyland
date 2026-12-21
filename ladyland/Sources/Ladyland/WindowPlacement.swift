@@ -42,7 +42,7 @@ enum WorkspaceTab: String, CaseIterable, Sendable {
         switch self {
         case .compose: "square.stack.3d.up"
         case .play: "pianokeys.inverse"
-        case .mix: "slider.horizontal.3"
+        case .mix: "slider.vertical.3"
         case .edit: "waveform.path.ecg"
         case .produce: "waveform.badge.mic"
         }
@@ -50,11 +50,11 @@ enum WorkspaceTab: String, CaseIterable, Sendable {
 
     func localizedTitle(in language: AppLanguage) -> String {
         switch self {
-        case .compose: language.text("Compose", "Compose（仕込み）", "Compose")
-        case .play: language.text("Play", "Play（演奏）", "Play")
-        case .mix: language.text("Mix", "Mix（ミキサー）", "Mix")
-        case .edit: language.text("Edit", "Edit（ストーリー）", "Edit")
-        case .produce: language.text("Produce", "Produce（仕上げ）", "Produce")
+        case .compose: language.text("Compose", "Compose", "Compose")
+        case .play: language.text("Play", "Play", "Play")
+        case .mix: language.text("Mix", "Mix", "Mix")
+        case .edit: language.text("Edit", "Edit", "Edit")
+        case .produce: language.text("Produce", "Produce", "Produce")
         }
     }
 
@@ -63,31 +63,31 @@ enum WorkspaceTab: String, CaseIterable, Sendable {
         case .compose:
             return language.text(
                 "Compose — Build chains, load plug-ins & map macros",
-                "Compose（仕込み）— 直列チェーン構築・音源ロード・マクロ割当",
+                "Compose — 直列チェーン構築・音源ロード・マクロ割当",
                 "Compose — Ketten aufbauen, Plug-ins laden & Makros zuweisen"
             )
         case .play:
             return language.text(
                 "Play — Maximized live stage (destructive edits & text fields locked)",
-                "Play（本番演奏）— 最大化ステージ（破壊的編集・テキスト入力をロック）",
+                "Play — 最大化ステージ（破壊的編集・テキスト入力をロック）",
                 "Play — Maximierte Live-Bühne (destruktive Änderungen & Textfelder gesperrt)"
             )
         case .mix:
             return language.text(
                 "Mix — 64-Track ⇄ Bus 1–8 + Master mixer",
-                "Mix（ミキサー）— 64 Track ⇄ Bus 1–8 + Master フルミキサー",
+                "Mix — 64 Track ⇄ Bus 1–8 + Master フルミキサー",
                 "Mix — 64-Track ⇄ Bus 1–8 + Master-Mixer"
             )
         case .edit:
             return language.text(
                 "Edit — Story pattern & timeline editor",
-                "Edit（ストーリー）— パターン・タイムライン編集",
+                "Edit — パターン・タイムライン編集",
                 "Edit — Story-Pattern- & Timeline-Editor"
             )
         case .produce:
             return language.text(
                 "Produce — Master WAV Bounce, Mini Mixer & Snapshot finalize",
-                "Produce（仕上げ）— Master WAV バウンス・Mini Mixer・スナップショット確定",
+                "Produce — Master WAV バウンス・Mini Mixer・スナップショット確定",
                 "Produce — Master-WAV-Bounce, Mini-Mixer & Snapshot-Finalisierung"
             )
         }
