@@ -132,7 +132,7 @@ struct StoryPatternView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                                 Text(pattern.name).lineLimit(1).font(LadylandFont.bodyBold)
-                                Text("\(pattern.kind.label)  ·  T\(pattern.trackIndex + 1)  ·  \(bars(pattern.lengthBeats)) bars")
+                                Text("\(pattern.kind.label)  ·  \(StoryDocument.trackLabel(pattern.trackIndex))  ·  \(bars(pattern.lengthBeats)) bars")
                                     .foregroundStyle(theme.textSecondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -160,7 +160,7 @@ struct StoryPatternView: View {
                 Picker(language.text("Track", "トラック", "Track"), selection: Binding(get: { pattern.trackIndex }, set: { track in
                     edit(pattern.id) { $0.trackIndex = track }
                 })) {
-                    ForEach(0..<StoryDocument.trackCount, id: \.self) { Text("T\($0 + 1)").tag($0) }
+                    ForEach(Array(StoryDocument.trackIndices), id: \.self) { Text(StoryDocument.trackLabel($0)).tag($0) }
                 }
                 .fixedSize()
                 switch pattern.kind {
@@ -434,7 +434,7 @@ struct StoryPatternView: View {
                 Text(language.text("Partial Overrides", "区間オーバーライド", "Abschnitts-Overrides")).foregroundStyle(theme.textSecondary)
                     .padding(.leading, 4).offset(y: rowHeight * 2 + 4)
                 ForEach(Array(controller.timeline.overrides.enumerated()), id: \.element.id) { index, region in
-                    block("\(region.pattern.name) · T\(region.pattern.trackIndex + 1) \(region.pattern.kind.label) · \(region.mode?.localizedTitle(in: language) ?? "")",
+                    block("\(region.pattern.name) · \(StoryDocument.trackLabel(region.pattern.trackIndex)) \(region.pattern.kind.label) · \(region.mode?.localizedTitle(in: language) ?? "")",
                           step: region, width: width, total: total, row: index + 3,
                           selected: region.id == selectedOverride, color: theme.brandSecondary) {
                         selectedOverride = region.id

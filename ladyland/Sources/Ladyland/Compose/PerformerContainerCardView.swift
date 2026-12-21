@@ -460,10 +460,12 @@ struct PatternSeedPillView: View {
     var part: BandPart? = nil
     let size: CGSize
 
-    /// `Drums` は Edit へ飛ばさず、Compose の下段に `◎ Drum Pad Orbits` を出す（design/21 §5）
+    /// `Drums` は Edit へ飛ばさず、Compose の下段に `◎ Drum Pad Orbits` を出す（design/21 §6）
     private var opensDrumOrbits: Bool { part == .drums }
 
-    private var drumOrbitsTab: ComposeFocusTabID { .drumOrbits(trackIndex: trackIndex) }
+    /// Orbits は常に Drum 席（64）— FGDP-50 / LPD8 の打鍵が届く席と一致させる
+    /// （パートのフォーカスが名前推論の通常トラックでも、Overdub / ERASE が見えている面に入る）
+    private var orbitsTrack: Int { StoryDocument.drumTrackIndex }
 
     private func openInEdit() {
         if let first = patterns.first { story.selectedPatternID = first.id }
@@ -479,7 +481,7 @@ struct PatternSeedPillView: View {
         let playing = story.isPlaying && count > 0
         Button {
             if opensDrumOrbits {
-                appState.openDrumPadOrbits(track: trackIndex)
+                appState.openDrumPadOrbits(track: orbitsTrack)
             } else {
                 openInEdit()
             }
@@ -502,15 +504,15 @@ struct PatternSeedPillView: View {
         .buttonStyle(.plain)
         // ダブルクリックでピン留め（シングルクリックはプレビュー枠）
         .simultaneousGesture(TapGesture(count: 2).onEnded {
-            if opensDrumOrbits { appState.openDrumPadOrbits(track: trackIndex, pin: true) }
+            if opensDrumOrbits { appState.openDrumPadOrbits(track: orbitsTrack, pin: true) }
         })
         .contextMenu {
             if opensDrumOrbits {
                 Button(language.text("Open Drum Pad Orbits", "Drum Pad Orbits を開く", "Drum Pad Orbits öffnen")) {
-                    appState.openDrumPadOrbits(track: trackIndex)
+                    appState.openDrumPadOrbits(track: orbitsTrack)
                 }
                 Button(language.text("Pin Drum Pad Orbits", "Drum Pad Orbits をピン留め", "Drum Pad Orbits anheften")) {
-                    appState.openDrumPadOrbits(track: trackIndex, pin: true)
+                    appState.openDrumPadOrbits(track: orbitsTrack, pin: true)
                 }
             }
             Button(language.text("Open in Edit Stage", "Edit ステージで開く", "In der Edit-Bühne öffnen")) { openInEdit() }

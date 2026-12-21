@@ -38,6 +38,8 @@ final class DrumOrbitController: ObservableObject {
     var send: (Int, [UInt8]) -> Void = { _, _ in }
     /// FLOW の `A1–A8` のように、打鍵が操作子で発音・刻印の対象でないノート
     var isControlNote: (Int, UInt8) -> Bool = { _, _ in false }
+    /// Story がこのトラックの投影を再生中（二重発音を避けて Orbits からは鳴らさない）
+    var isTrackSuppressed: (Int) -> Bool = { _ in false }
     /// 永続状態が変わった（常時保存へ）
     var onChange: () -> Void = {}
     /// `Lady MultiSampler` へ状態を写す
@@ -200,7 +202,10 @@ final class DrumOrbitController: ObservableObject {
         // 3. 発音
         for document in bank.documents {
             let track = document.trackIndex
+            if isTrackSuppressed(track) { continue }
             for note in document.notes {
+                // ⚠️ FLOW の A1–A8 は操作子。鳴らすとサンプラーが「押された」と解釈する（A4 で Rec が切り替わる等）
+                if isControlNote(track, note) { continue }
                 let orbit = document.orbit(for: note)
                 for occurrence in orbit.events(from: from, to: beat) {
                     if consumeSkip(track: track, note: note, beat: occurrence.beat) { continue }
@@ -360,6 +365,7 @@ final class DrumOrbitController: ObservableObject {
 
     /// 試聴（Option+クリック / 試打ボタン）
     func audition(track: Int, note: UInt8, velocity: UInt8 = 100) {
+        guard !isControlNote(track, note) else { return }
         send(track, [0x90, note, velocity])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.send(track, [0x80, note, 0])
@@ -385,29 +391,35 @@ final class DrumOrbitController: ObservableObject {
 // MARK: - Story への投影
 
 extension StoryDocument {
-    static func drumOrbitPatternID(track: Int) -> String { "drum-orbits-\(track)" }
+    /// 投影の上限（Story がこれより長くても、ここで打ち切る）
+    static let maxDrumOrbitLayerBeats = 1024.0
 
-    /// オービットの打点群を Drum トラックの `.midi` パターンへ書き出す（同じ ID があれば更新）。
-    /// どの Step / Override からも参照されていなければ Step を 1 つ足して再生対象にする。
-    /// 打点が無ければパターンと参照を取り除く
+    static func drumOrbitPatternID(track: Int) -> String { "drum-orbits-\(track)" }
+    static func drumOrbitLayerID(track: Int) -> String { "drum-orbits-\(track)-layer" }
+
+    /// このトラックの投影が Story から再生される状態か
+    func referencesDrumOrbitProjection(track: Int) -> Bool {
+        let id = Self.drumOrbitPatternID(track: track)
+        return steps.contains { $0.patternID == id } || overrides.contains { $0.overridePatternID == id }
+    }
+
+    /// オービットの打点群を Drum トラックの `.midi` パターンへ書き出し、Story の頭から全長を覆う
+    /// **layer Override** で重ねる（Step の後ろに並べない — 他のトラックと同時に鳴る）。
+    /// 長さ = 周期の最小公倍数（≤ 16 小節）と Story 全長の長い方（上限 `maxDrumOrbitLayerBeats`）。
+    /// 打点が無ければパターンと参照を取り除く。何度呼んでも 1 組だけ
     mutating func upsertDrumOrbitProjection(_ orbit: DrumOrbitDocument) {
         let id = Self.drumOrbitPatternID(track: orbit.trackIndex)
-        guard orbit.hasHits else {
-            patterns.removeAll { $0.id == id }
-            steps.removeAll { $0.patternID == id }
-            overrides.removeAll { $0.overridePatternID == id }
-            return
-        }
-        let length = orbit.projectionLengthBeats
-        let pattern = Pattern(
+        patterns.removeAll { $0.id == id }
+        steps.removeAll { $0.patternID == id }
+        overrides.removeAll { $0.overridePatternID == id }
+        guard orbit.hasHits else { return }
+        let storyLength = totalStoryBeats
+        let length = min(max(orbit.projectionLengthBeats, storyLength), Self.maxDrumOrbitLayerBeats)
+        patterns.append(Pattern(
             id: id, name: "Drum Pad Orbits", trackIndex: orbit.trackIndex, lengthBeats: length,
-            kind: .midi(notes: orbit.projectedNotes(lengthBeats: length)))
-        if let index = patterns.firstIndex(where: { $0.id == id }) {
-            patterns[index] = pattern
-        } else {
-            patterns.append(pattern)
-        }
-        let referenced = steps.contains { $0.patternID == id } || overrides.contains { $0.overridePatternID == id }
-        if !referenced { steps.append(StoryStep(id: "\(id)-step", patternID: id)) }
+            kind: .midi(notes: orbit.projectedNotes(lengthBeats: length))))
+        overrides.append(StoryOverride(
+            id: Self.drumOrbitLayerID(track: orbit.trackIndex), startBeat: 0, lengthBeats: length,
+            overridePatternID: id, mode: .layer))
     }
 }

@@ -270,6 +270,22 @@ struct DrumOrbitControllerTests {
         #expect(h.controller.document(for: drum).orbit(for: 36).hits.count == 1)
     }
 
+    @Test("FLOW の操作子ノート（A1–A8）はシーケンサーから鳴らさない（サンプラーの操作を誤発火させない）")
+    func controlNotesAreNotFired() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 67)
+        h.controller.toggleStep(0, track: drum, note: 36)
+        var flow = true
+        h.controller.isControlNote = { _, note in flow && note == 67 }
+        h.controller.play()
+        h.controller.advance(to: 0.5)
+        h.controller.audition(track: drum, note: 67)
+        #expect(h.noteOns == [36])
+        flow = false  // PLAY モードでは 26 パッドすべて発音
+        h.controller.advance(to: 4.5)
+        #expect(h.noteOns == [36, 67, 36] || h.noteOns == [36, 36, 67])
+    }
+
     @Test("ERASE: 押している間に叩いたパッドだけ、針が通過した打点（ラップアラウンド含む）を消す")
     func eraseHoldAndPad() {
         let h = Harness()
@@ -509,23 +525,58 @@ struct DrumOrbitStoryAndPersistenceTests {
         #expect(story.patterns.first?.trackIndex == drum)
     }
 
-    @Test("オービット → Story の Drum パターンへ投影（同じ ID を更新、空なら取り除く）")
+    @Test("オービット → Story: Drum パターン + 全長を覆う layer Override（他トラックと同時に鳴る）。更新は 1 組、空なら取り除く")
     func storyProjection() {
         var orbit = DrumOrbitDocument()
         orbit.update(36) { $0.toggleStep(0) }
         var story = StoryDocument.starter
+        let storyLength = story.totalStoryBeats
+        #expect(storyLength > 4)
         story.upsertDrumOrbitProjection(orbit)
         let id = StoryDocument.drumOrbitPatternID(track: drum)
         #expect(story.pattern(id)?.trackIndex == drum)
-        #expect(story.steps.filter { $0.patternID == id }.count == 1)
+        #expect(story.pattern(id)?.lengthBeats == storyLength)
+        #expect(!story.steps.contains { $0.patternID == id })
+        let layer = story.overrides.filter { $0.overridePatternID == id }
+        #expect(layer.count == 1 && layer.first?.mode == .layer && layer.first?.startBeat == 0)
+        #expect(story.totalStoryBeats == storyLength)  // Story は伸びない
+        #expect(story.referencesDrumOrbitProjection(track: drum))
+        // 頭の小節で、元のトラック 1 のノートと Drum 席のキックが同時に解決される
+        let tracks = Set(story.resolve(atStoryBeat: 0.05).midi.map(\.trackIndex))
+        #expect(tracks.contains(0) && tracks.contains(drum))
+        // 後半の小節でも鳴る（周期を全長へ敷き詰める）
+        #expect(story.resolve(atStoryBeat: 4.05).midi.contains { $0.trackIndex == drum })
+
         orbit.update(37) { $0.setCycle(.beats3); $0.toggleStep(0) }
         story.upsertDrumOrbitProjection(orbit)
-        #expect(story.pattern(id)?.lengthBeats == 12)
-        #expect(story.steps.filter { $0.patternID == id }.count == 1)
         #expect(story.patterns.filter { $0.id == id }.count == 1)
+        #expect(story.overrides.filter { $0.overridePatternID == id }.count == 1)
+        #expect(story.pattern(id)?.lengthBeats == max(12, storyLength))
+
         orbit.clearAll()
         story.upsertDrumOrbitProjection(orbit)
-        #expect(story.pattern(id) == nil && !story.steps.contains { $0.patternID == id })
+        #expect(story.pattern(id) == nil && !story.referencesDrumOrbitProjection(track: drum))
+
+        // 空の Story では周期の長さで 1 組（Story の長さ = 投影の長さ）
+        var empty = StoryDocument()
+        orbit.update(36) { $0.toggleStep(0) }
+        empty.upsertDrumOrbitProjection(orbit)
+        #expect(empty.totalStoryBeats == orbit.projectionLengthBeats)
+    }
+
+    @Test("Story が投影を再生している間は Orbits から同じトラックを鳴らさない（二重発音防止）")
+    @MainActor
+    func suppressedWhileStoryPlaysProjection() {
+        let h = Harness()
+        h.controller.toggleStep(0, track: drum, note: 36)
+        var storyPlaysProjection = true
+        h.controller.isTrackSuppressed = { _ in storyPlaysProjection }
+        h.controller.play()
+        h.controller.advance(to: 1)
+        #expect(h.noteOns.isEmpty)
+        storyPlaysProjection = false
+        h.controller.advance(to: 4.5)
+        #expect(h.noteOns == [36])
     }
 
     private func sampleBank() -> DrumOrbitBank {
@@ -570,6 +621,27 @@ struct DrumOrbitStoryAndPersistenceTests {
         #expect(imported.globals.drumOrbits == snapshot.drumOrbits)
         let partial = imported.partial(slotIndices: [], includeGlobals: true)
         #expect(DrumOrbitBank.decode(json: partial.drumOrbits) == sampleBank())
+    }
+
+    @Test("AppState: 空の Drum 席に Lady MultiSampler + Starter Kit を 1 回で載せる。FLOW の A1–A8 は操作子として判定")
+    @MainActor
+    func loadStarterKitAndControlNotes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-orbits-kit-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        #expect(app.multiSampler(on: drum) == nil)
+        await app.loadMultiSamplerStarterKit(track: drum)
+        let sampler = try #require(app.multiSampler(on: drum))
+        sampler.fgdpOutput = { _ in false }
+        #expect(Set(sampler.allZones().compactMap(\.pad)) == Set(FgdpPadID.allCases))
+        let map = sampler.padMap
+        #expect(app.isSamplerControlNote(track: drum, note: map.note(for: .a4)))
+        #expect(!app.isSamplerControlNote(track: drum, note: map.note(for: .k)))
+        #expect(!app.isSamplerControlNote(track: 0, note: map.note(for: .a4)))  // サンプラーの無い席
+        sampler.setMode(.play)
+        #expect(!app.isSamplerControlNote(track: drum, note: map.note(for: .a4)))
     }
 
     @Test("AppState: 保存 → 復元でオービットが戻る")

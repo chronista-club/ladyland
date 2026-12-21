@@ -1765,8 +1765,12 @@ final class AppState: ObservableObject {
         }
         drumOrbits.send = { [weak self] track, bytes in self?.storySlot(track)?.sendMIDI(bytes) }
         drumOrbits.isControlNote = { [weak self] track, note in
-            guard let flow = self?.multiSampler(on: track)?.flowState else { return false }
-            return flow.padMap.pad(forNote: note).map(flow.isControl) ?? false
+            self?.isSamplerControlNote(track: track, note: note) ?? false
+        }
+        // Story がこのトラックの投影（Sync to Story）を再生している間は Orbits から同じ打点を鳴らさない
+        drumOrbits.isTrackSuppressed = { [weak self] track in
+            guard let story = self?.storyController, story.isPlaying else { return false }
+            return story.document.referencesDrumOrbitProjection(track: track)
         }
         drumOrbits.onChange = { [weak self] in self?.scheduleAutosave() }
         drumOrbits.onSamplerSync = { [weak self] track, sync in
@@ -1780,6 +1784,12 @@ final class AppState: ObservableObject {
                     track: StoryDocument.drumTrackIndex, status: status, note: note, velocity: velocity, time: time)
             }
         }
+    }
+
+    /// FLOW モードの `A1–A8`（SP-303 の操作子）か — 鳴らす・録る経路から外す
+    func isSamplerControlNote(track: Int, note: UInt8) -> Bool {
+        guard let flow = multiSampler(on: track)?.flowState else { return false }
+        return flow.padMap.pad(forNote: note).map(flow.isControl) ?? false
     }
 
     /// 席に載っている `Lady MultiSampler`（無ければ nil）
@@ -1815,7 +1825,9 @@ final class AppState: ObservableObject {
     private func configureStory() {
         storyController.tempo = { [weak self] in self?.playbackBPM ?? 120 }
         storyController.sendNote = { [weak self] track, note, velocity in
-            guard let slot = self?.storySlot(track) else { return }
+            // ⚠️ FLOW の A1–A8 は操作子 — Story から鳴らすとサンプラーが押下と解釈する（design/21 §5）
+            guard let self, !isSamplerControlNote(track: track, note: note),
+                  let slot = storySlot(track) else { return }
             slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
         }
         storyController.setParameter = { [weak self] track, knob, value in
@@ -1833,7 +1845,9 @@ final class AppState: ObservableObject {
             if recording {
                 router.observeNotes { [weak self] track, status, note, velocity, source, time in
                     DispatchQueue.main.async {
-                        self?.storyController.captureNote(track: track, status: status, note: note,
+                        // FLOW の A1–A8（ORBIT REC / ERASE …）はテイクに入れない
+                        guard let self, !self.isSamplerControlNote(track: track, note: note) else { return }
+                        self.storyController.captureNote(track: track, status: status, note: note,
                             velocity: velocity, source: source, time: time)
                     }
                 }
@@ -2714,6 +2728,7 @@ final class AppState: ObservableObject {
 
     func panic() {
         storyController.stop()
+        drumOrbits.stop()  // STOP / パニックは Drum Pad Orbits も止める（音を残さない）
         router.panic()
         for slot in rack.slots where slot.audioUnit != nil {
             slot.allNotesOff()

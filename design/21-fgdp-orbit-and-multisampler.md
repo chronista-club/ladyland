@@ -52,7 +52,8 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - **送り先**: `send(track, bytes)` → `AppState.storySlot(track)?.sendMIDI`。シーケンサー自身の発音は router を通らないので、**Overdub に自分の音が混ざらない**。
 - **Overdub**: `MIDIRouter.observeDrumHits`（`routeDrums` / `routeFingerDrum` の Note On / Off をロック下で観測）→ main。**router が受けた時刻**の拍から位相を出して刻む。
   - ⚠️ **二重発音防止（`justRecorded`）**: 刻んだ打点の「打鍵に最も近い 1 回」を `events` と同じ式で拍に直して記録し、その 1 回だけ飛ばす。実機の打鍵ですでに鳴っているため。次の周回からは鳴る。
-  - FLOW モードの `A1–A8`（操作子）は刻まない（`isControlNote` = サンプラーの `SP303Flow.isControl`）。
+  - FLOW モードの `A1–A8`（操作子）は**刻まない・鳴らさない・Story にも録らない・Story からも送らない**（`AppState.isSamplerControlNote` = サンプラーの `SP303Flow.isControl`）。鳴らすとサンプラーが「押された」と解釈し、`A4` で Rec が切り替わる等の誤発火になる。PLAY モードでは 26 パッドすべて通常どおり。
+- **STOP / パニック**: `AppState.panic()` は Orbits も止める（保留中の Note Off を即送る）。
 - **ERASE**: `A5` を押している間（`9n kk 00` / `8n` で解除）または画面の `⌫ Erase` が入っている間に**叩いた / 選んだパッド**へ消しゴムが掛かり、針が通過した区間（± `0.25 / steps`）の打点を消す。区間はラップアラウンド（`0.98 → 0.02`）を 1 本の連続区間として扱う。1 tick で周期を超えたら全消し。
   - 設計判断: 指ドラムの Note Off は叩いた直後に来るので、「パッドを押している間」ではなく **ERASE を離すまでラッチ**する。
 - **Last-Hit**: 叩いた / クリックしたパッドがそのトラックの選択パッドになる（右ペインと `A7` の対象）。
@@ -75,7 +76,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - ⚠️ **AU VC 貸出の不変条件**: `ComposeFocusCustody.resolve` はアクティブが `.plugin` のときだけ `.composeTab(nodeID)`。`.drumOrbits` は `.composeEmpty`（誰も AU VC を借りない。中身は SwiftUI ネイティブの `DrumPadOrbitsFocusView`）。0ms 貸出の機構は変えていない。
 - `prune` はノードのタブだけを掃除し、`Drum Pad Orbits` タブ（席の範囲内）は残す。
 - **永続化**（`window.kdl` の `focus-tabs`）: プラグイン = UUID 文字列（導入前と同一 → 旧ファイルはそのまま読める）、Orbits = `drum-orbits:<track>`。読めない値は捨てる（fail-open）。
-- **入口**: 上段 `Drums` のパターンピル（`◎`）をクリック → Compose に留まったまま下段のプレビュー枠に表示（畳んでいたら開く）。ダブルクリックでピン留め、右クリックで `Edit ステージで開く`。他のパートのピルは従来どおり Edit へ。
+- **入口**: 上段 `Drums` のパターンピル（`◎`）をクリック → Compose に留まったまま下段のプレビュー枠に **Drum 席（64）の** Orbits を表示（畳んでいたら開く）。パートのフォーカスが名前推論で Drums に入った通常トラック（例: スターターセットの T4 `Drums`）でも Drum 席を開く — FGDP-50 / LPD8 の打鍵が届くのは Drum 席なので、Overdub / ERASE / Last-Hit が見えている面に入ることを優先した。ダブルクリックでピン留め、右クリックで `Edit ステージで開く`。他のパートのピルは従来どおり Edit へ。
 - **別窓**: 下段の `別窓` で `DrumOrbitWindows`（NSWindow 直接管理）に同じ View を開く。
 - **空の席**: 音源が無ければ `[Load Lady MultiSampler + Starter Kit]` 1 つで即鳴る状態にする。
 - **隣のタブ**: `[サンプラー]` / `[Edit Sample / Chop]` で、その席の音源ノード（`🎛 Lady MultiSampler`）を下段にピン留めする。
@@ -85,7 +86,11 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - `StoryDocument.drumTrackIndex = 64`（= `InstrumentRack.trackCount`、Drum 席）、`trackIndices = 0...64`。検証・`StoryCapture` はこの範囲を受ける。
 - KDL は `track="drum"`。`track=65` も Drum 席として読む。既存の `track=1..64` は**1 バイトも変わらない**。StoryCLI の `--track` は従来どおり 1–64（Drum 席は対象外）。
 - `AppState.storySlot(track)`: `64` → `rack.drumSlot`。Story の `sendNote` / `setParameter` は Drum 席にも届く。Drum 経路の打鍵は Story 録音にも Drum 席として入る。
-- **`[Sync to Story]`**: オービットを `pattern "drum-orbits-<track>"`（`.midi`、Drum トラック）へ展開する。長さ = 鳴る周期の最小公倍数を小節へ切り上げ、**16 小節で頭打ち**。同じ ID は更新、どの Step / Override からも参照されていなければ Step を 1 つ足す。打点が無ければパターンと参照を取り除く。Edit の `story.kdl` / Produce の Master WAV Bounce はこのパターンを通常どおり再生する。
+- **`[Sync to Story]`**: オービットを `pattern "drum-orbits-<track>"`（`.midi`、Drum トラック）へ展開し、Story の頭から全長を覆う **layer Override**（`drum-orbits-<track>-layer`）で重ねる。Step の後ろに並べない（並べると Story の最後に単独で鳴る）ので、他のトラックと同時に鳴る。
+  - 長さ = 鳴る周期の最小公倍数（小節へ切り上げ、**16 小節で頭打ち**）と Story 全長の長い方（上限 1024 拍）。周期は全長へ敷き詰める。空の Story ではこの組が Story の長さになる。
+  - 何度押しても 1 組（古いパターンと参照を消してから入れ直す）。打点が無ければパターンと参照を取り除く。
+  - **二重発音防止**: Story が再生中かつこのトラックの投影を参照している間、Orbits はそのトラックを鳴らさない（`isTrackSuppressed`。針・ERASE・刻印は動く）。
+  - Edit の `story.kdl` / Produce の Master WAV Bounce はこの Override を通常どおり再生する。Story Pane のトラック表記は Drum 席を `Drum` と出し、Track ピッカーでも選べる。
 - **永続化**: `RackSnapshot.drumOrbits`（`DrumOrbitBank` の正準 JSON。キー順・ノート順固定で常時保存の dedup を壊さない）→ SQLite `rackState.drumOrbits`（migration `v17-drum-orbits`）/ `.lldata` の `rack { drumOrbits json=… }`。
 
 ## 8. やらないこと（Non-goals）
