@@ -1786,6 +1786,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Story の送出判定: 操作子への Note On だけ止め、Note Off（velocity 0）は常に通す
+    nonisolated static func storyNoteShouldSend(velocity: UInt8, isControl: Bool) -> Bool {
+        velocity == 0 || !isControl
+    }
+
     /// FLOW モードの `A1–A8`（SP-303 の操作子）か — 鳴らす・録る経路から外す
     func isSamplerControlNote(track: Int, note: UInt8) -> Bool {
         guard let flow = multiSampler(on: track)?.flowState else { return false }
@@ -1825,9 +1830,11 @@ final class AppState: ObservableObject {
     private func configureStory() {
         storyController.tempo = { [weak self] in self?.playbackBPM ?? 120 }
         storyController.sendNote = { [weak self] track, note, velocity in
-            // ⚠️ FLOW の A1–A8 は操作子 — Story から鳴らすとサンプラーが押下と解釈する（design/21 §5）
-            guard let self, !isSamplerControlNote(track: track, note: note),
-                  let slot = storySlot(track) else { return }
+            guard let self, let slot = storySlot(track) else { return }
+            // ⚠️ FLOW の A1–A8 は操作子 — Story から Note On を送るとサンプラーが押下と解釈する（design/21 §5）。
+            // Note Off は必ず通す: PLAY で鳴らし始めた Gate / Loop が FLOW へ戻した後も解放されるように
+            guard Self.storyNoteShouldSend(
+                velocity: velocity, isControl: isSamplerControlNote(track: track, note: note)) else { return }
             slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
         }
         storyController.setParameter = { [weak self] track, knob, value in

@@ -1,5 +1,6 @@
 // mem_1CiF7S6oEZWspkEhyvgKro — Slice B: Drum Pad Orbits（design/21）
 import AudioToolbox
+import BuiltinDSP
 import CreoUI
 import Foundation
 import StoryKit
@@ -660,4 +661,104 @@ struct DrumOrbitStoryAndPersistenceTests {
         await (try next.restoreSession(from: db))?.value
         #expect(next.drumOrbits.bank == sampleBank())
     }
+}
+
+// MARK: - Santa R1（Sticky Fingers）の回帰
+
+private func renderSampler(_ sampler: LadyMultiSampler, frames: Int) {
+    var left = [Float](repeating: 0, count: frames)
+    var right = [Float](repeating: 0, count: frames)
+    left.withUnsafeMutableBufferPointer { l in
+        right.withUnsafeMutableBufferPointer { r in
+            let list = AudioBufferList.allocate(maximumBuffers: 2)
+            defer { free(list.unsafeMutablePointer) }
+            list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: l.baseAddress)
+            list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: r.baseAddress)
+            _ = LLMSRender(sampler.kernel, UInt32(frames), list.unsafeMutablePointer, 0, nil, 0)
+        }
+    }
+}
+
+@Suite("Drum Pad Orbits — Santa R1 の回帰（Note Off の素通し・コールバックの競合）")
+struct DrumOrbitSantaRegressionTests {
+    private func makeSampler() throws -> LadyMultiSampler {
+        let sampler = try LadyMultiSampler(componentDescription: LadyMultiSampler.registeredDescription)
+        sampler.samplesDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ldms-santa-\(UUID().uuidString)", isDirectory: true)
+        sampler.fgdpOutput = { _ in false }
+        return sampler
+    }
+
+    private func midi(_ sampler: LadyMultiSampler, _ bytes: [UInt8]) {
+        var bytes = bytes
+        sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+    }
+
+    @Test("Story の送出: 操作子への Note On だけ止め、Note Off は常に通す")
+    func storyGate() {
+        #expect(!AppState.storyNoteShouldSend(velocity: 100, isControl: true))
+        #expect(AppState.storyNoteShouldSend(velocity: 0, isControl: true))
+        #expect(AppState.storyNoteShouldSend(velocity: 100, isControl: false))
+        #expect(AppState.storyNoteShouldSend(velocity: 0, isControl: false))
+    }
+
+    @Test("PLAY で鳴らし始めた A1 の Loop は、FLOW へ戻した後の Note Off（9n kk 00）で止まる")
+    func loopReleasedAfterReturningToFlow() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.updateZone(for: .a1) { $0.triggerMode = .loop }
+        sampler.setMode(.play)
+        let a1 = sampler.padMap.note(for: .a1)
+        midi(sampler, [0x99, a1, 110])
+        renderSampler(sampler, frames: 44100)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)  // Loop は押している間鳴り続ける
+        sampler.setMode(.flow)
+        midi(sampler, [0x99, a1, 0])
+        sampler.processControlEvents()
+        renderSampler(sampler, frames: 44100)
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+        // 押していない操作子の Note Off は FLOW の状態を動かさない
+        #expect(!sampler.flowState.orbitRecording && !sampler.flowState.isEraseHeld)
+    }
+
+    @Test("SP303Flow: 押していない A4–A7 の Note Off では遷移しない")
+    func unpairedNoteOffsAreInert() {
+        var flow = SP303Flow()
+        for pad in [FgdpPadID.a4, .a5, .a6, .a7] {
+            #expect(flow.handle(.noteOff(FgdpPadMap.p01.note(for: pad))).isEmpty)
+        }
+        #expect(!flow.orbitRecording && !flow.isEraseHeld && flow.quantize == .off && flow.cycle == .bar1)
+    }
+
+    @Test("onTransport / onStateChanged / fgdpOutput: main の差し替えと制御スレッドの読み出しが並走しても壊れない")
+    func callbacksAreLockProtected() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let a4 = sampler.padMap.note(for: .a4)
+        let counter = Counter()
+        // 制御リングは単一コンシューマ — 読み手（制御スレッド役）は 1 本、差し替え（main 役）はこのスレッド
+        let reader = DispatchGroup()
+        DispatchQueue.global(qos: .userInteractive).async(group: reader) {
+            for _ in 0..<300 {
+                var bytes: [UInt8] = [0x99, a4, 100]
+                sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
+                sampler.processControlEvents()
+            }
+        }
+        for _ in 0..<300 {
+            sampler.onTransport = { _ in counter.bump() }
+            sampler.onStateChanged = {}
+            sampler.fgdpOutput = { _ in false }
+        }
+        reader.wait()
+        sampler.processControlEvents()
+        #expect(counter.value > 0)
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }
