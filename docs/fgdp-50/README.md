@@ -9,8 +9,8 @@
 > **一次資料**（このディレクトリ内）:
 > - `fgdp50_ja_ug_a0.pdf`（gear-docs） — ユーザーガイド（121p）。以下 `ug p.76` は本書のページ
 > - `fgdp50_ja_om_a0.pdf`（gear-docs） — スタートアップガイド（31p、仕様表 p.21-23）
-> - ⚠ **MIDI インプリメンテーションチャート / チャンネルメッセージ / SysEx は別配布**（ug p.115）:
->   [download.yamaha.com](https://download.yamaha.com/jp/) で「FGDP」検索。MIDI 詳細が要る時に取得する
+> - `FGDP_50_30_DL_En_B0_Web.pdf`（Yamaha 公式 Data List p.56-58） — MIDI チャンネルメッセージ / SysEx / 実装チャート（詳細は **[midi-implementation.md](midi-implementation.md)** に収録）
+> - 全機材横断の外部コントロール比較は **[../midi-gear-capabilities.md](../midi-gear-capabilities.md)** を参照
 >
 > **役割**: 飛び道具（メインは Keystage）。**自身の音源を使う**（cortex はドラム音源を持たない）。
 > 検証日: 2026-07-26。
@@ -73,8 +73,17 @@ FGDP-50 ─ステレオミニ(アナログ)→ L6max ライン入力 ─→ 会�
 - パネルロック機能あり（EXIT 長押し、ug p.37）— 演奏中の誤操作防止に使える
 - 接続は「ステレオミニ → L6max ライン入力」のケーブル1本。予備ケーブル推奨
 
-## 6. 未確認 / 将来調べる事項
+## 6. MIDI 仕様・実機検証結果（2026-12-21 確定）
 
-1. MIDI インプリメンテーションチャート（別配布）の取得 — cortex に MIDI を繋ぐ判断をした時
-2. USB オーディオ I/F としての正確なチャンネル構成・サンプルレート（実測で確認可）
-3. パッドのポリ AT が MIDI 1.0 `0xA0` で送出されるか（Keystage と同様のはず。実測で確認）
+公式 Data List（p.56–58）および実機 USB 接続プローブにより確定。完全なバイト仕様表は **[midi-implementation.md](midi-implementation.md)** を参照。
+
+1. **CoreMIDI ポート名**: `"Finger Drum Pad"`（Manufacturer: `"Yamaha Corporation"`。文字列 `"FGDP"` は含まれない）
+2. **SysEx Identity（実機応答確認済）**: `F0 7E 7F 06 01 F7` → `F0 7E 7F 06 02 43 00 41 6B 06 00 00 00 7F F7`（`6B 06` = FGDP-50）。独自パラメータダンプや RGB LED 外部制御の SysEx は非搭載
+3. **Note Off と Poly AT**: 送信 Note Off は **`9n kk 00` 固定**（`8n` は送信しない）。**Polyphonic AT (`An kk vv`) 送受信対応**。Active Sensing (`FE`) を約 300ms ごとに送出
+4. **ホストからの外部コントロール**:
+   - **`Bn 7A 00 / 7F`（CC 122: Local Control Off / On）受信対応** — 本体メニューを触らずにホストから内蔵音源を切り離し可能
+   - **Ch 10 Bank Select (`B9 00 7D`, `B9 20 00|01`) + PC (`C9 00..31`) 送受信対応** — Preset 48 / User 50 キットの双方向切替が可能
+   - **MIDI Clock (`F8`) 送受信 / Start (`FA`) 受信対応**
+
+### 残る実機確認項目
+- USB オーディオ I/F としての正確なチャンネル構成・サンプルレート（将来 USB 音声を使う場合のみ）
