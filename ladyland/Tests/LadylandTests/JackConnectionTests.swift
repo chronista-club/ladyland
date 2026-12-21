@@ -26,6 +26,8 @@ struct MIDISourceRouteTests {
         #expect(MIDIInput.route(forSourceName: "Keystage KBD/CTRL", hasKeystage: true) == .keystage)
         #expect(MIDIInput.route(forSourceName: "Keystage DAW IN", hasKeystage: true) == .keystage)
         #expect(MIDIInput.route(forSourceName: "LPD8 mk2", hasKeystage: true) == .drums)
+        #expect(MIDIInput.route(forSourceName: "Finger Drum Pad", hasKeystage: true) == .fgdp)
+        #expect(MIDIInput.route(forSourceName: "Finger Drum Pad", hasKeystage: false) == .fgdp)
         #expect(MIDIInput.route(forSourceName: "Arturia MiniLab mkII", hasKeystage: true) == .miniLab)
         #expect(MIDIInput.route(forSourceName: "NCXse keyboard", hasKeystage: true) == .secondKeyboard)
         #expect(MIDIInput.route(forSourceName: "NCXse controller", hasKeystage: true) == nil, "意図的に繋がない")
@@ -185,6 +187,29 @@ struct Lpd8FaceKnobsTests {
             .drums(status: 0x99, data1: 44, data2: 120, hasTarget: false),
         ])
         #expect(got.events.map(\.0) == [79, 94])
+    }
+
+    @Test("FGDP-50 は LPD8 PROG4 パッド選択やノブ CC 横取りを通さず drumsTarget へ素通し")
+    func fgdpBypassesLpd8Interceptions() {
+        let router = MIDIRouter()
+        let box = TraceBox()
+        final class PadBox: @unchecked Sendable { var pads: [Int] = [] }
+        let padBox = PadBox()
+        router.setTraceHandler { box.routes.append($0) }
+        router.setPadSelectHandler { padBox.pads.append($0) }
+        router.setLpd8FaceRouting(ccs: [79]) { _, _ in padBox.pads.append(99) }
+
+        let prog4Note = Lpd8DefaultPadNotes.byProgram[3][0]
+        router.routeFingerDrum(0x92, prog4Note, 110)  // Default ch 3
+        router.routeFingerDrum(0xA2, 38, 64)          // Poly AT
+        router.routeFingerDrum(0xB0, 79, 100)         // LPD8 K1 と同じ CC
+
+        #expect(padBox.pads.isEmpty)
+        #expect(box.routes == [
+            .drums(status: 0x92, data1: prog4Note, data2: 110, hasTarget: false),
+            .drums(status: 0xA2, data1: 38, data2: 64, hasTarget: false),
+            .drums(status: 0xB0, data1: 79, data2: 100, hasTarget: false),
+        ])
     }
 
     @Test("刺し先は raw 値で保存される（drums / face）")

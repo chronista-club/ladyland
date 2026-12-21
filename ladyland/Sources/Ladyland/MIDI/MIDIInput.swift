@@ -1119,6 +1119,17 @@ final class MIDIRouter: @unchecked Sendable {
         trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
         sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
     }
+
+    /// FGDP-50 など汎用フィンガードラムパッド → drums 経路。
+    /// LPD8 専用の PROG 4 パッド選択やノブ CC 横取りを通さず、純粋にドラムスロットへ流す。
+    func routeFingerDrum(_ status: UInt8, _ data1: UInt8, _ data2: UInt8, deviceID: String = "fgdp") {
+        lock.lock()
+        let trace = traceHandler
+        let target = drumsTarget
+        lock.unlock()
+        trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
+        sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
+    }
 }
 
 /// ソースが刺さる経路（接続表の答え。spec/09 Jack の「機材セクション → Jack」）
@@ -1129,6 +1140,8 @@ enum MIDISourceRoute: Equatable, Sendable {
     case genericKeyboard
     /// LPD8 → drums 経路
     case drums
+    /// YAMAHA FGDP-50（CoreMIDI ポート名 `"Finger Drum Pad"`）→ drumsTarget へ直通（LPD8 固有の横取りなし）
+    case fgdp
     /// NCXse / （Keystage が居るときの）汎用鍵盤 → 鍵盤 2 経路
     case secondKeyboard
     case miniLab
@@ -1201,6 +1214,7 @@ final class MIDIInput {
     static func route(forSourceName name: String, hasKeystage: Bool) -> MIDISourceRoute? {
         if name.contains("Keystage") { return .keystage }
         if name.contains("LPD8") { return .drums }
+        if name.contains("Finger Drum Pad") { return .fgdp }
         if name.contains("nanoKONTROL") { return .surface }
         if name.lowercased().contains("x-touch") {
             return name.hasSuffix("X-Touch INT") ? .xtouch : nil
@@ -1283,6 +1297,8 @@ final class MIDIInput {
                                 relay.emit(frame, accepting: { access.allowsInput(name) && gate.stamp == stamp })
                             }
                         })
+                    case .fgdp:
+                        Self.handle(eventList, route: { router.routeFingerDrum($0, $1, $2, deviceID: deviceID) })
                     case .secondKeyboard, .miniLab:
                         Self.handle(eventList, route: { router.routeSecondKeyboard($0, $1, $2, input: entry.route == .miniLab ? .miniLab : .numa, deviceID: deviceID) })
                     case .xtouch:
