@@ -753,6 +753,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         return flow.padMap
     }
 
+    /// Slice B 用: Drum Pad Orbits の状態を FLOW へ写す（`A4` / `A6` / `A7` の巡回の起点を揃える）
+    func syncOrbitState(recording: Bool? = nil, quantize: FlowQuantize? = nil, cycle: FlowCycle? = nil) {
+        lock.lock()
+        flow.syncOrbit(recording: recording, quantize: quantize, cycle: cycle)
+        lock.unlock()
+    }
+
     /// Slice B 用: ERASE を押しているか
     var isEraseHeld: Bool {
         lock.lock(); defer { lock.unlock() }

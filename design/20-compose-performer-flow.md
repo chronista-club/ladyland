@@ -112,6 +112,7 @@ window mode="fullscreen" workspace-tab="compose" {
     compose split=0.58 focus-collapsed=#true {  // 上段の高さ比率（0.2〜0.85）/ 下段の 0pt 折りたたみ
         focus-tabs active="…uuid…" preview="…uuid…" {
             pin "…uuid…"                          // ピン留め（PluginNode.id）
+            pin "drum-orbits:64"                  // Drum Pad Orbits（design/21 §6）
         }
     }
 }
@@ -125,9 +126,11 @@ window mode="fullscreen" workspace-tab="compose" {
 |---|---|
 | `workspaceTab == .compose` かつ下段展開中かつ `composeFocusTabState.activeID` がラック内の生存ノード（Track / Drum / Bus / Master） | **その activeID のノード**（`rack.selected` は変えない） |
 | `.compose` だがタブ無し・死んだノード・折りたたみ中 | **何も借りない**（別窓エディタが custody を保つ） |
+| `.compose` でアクティブが `.drumOrbits`（SwiftUI ネイティブの面。design/21 §6） | **何も借りない** |
 | それ以外のステージ | 従来どおり（Master / 選択 Bus / 選択 Track のフォーカスノード） |
 
 - 貸出・返却は従来の `PluginEditorWindows.borrowFocusPaneView` / `reclaimFocusPaneView`（0ms）。ステージ切替（`workspaceTab` の変化）とタブ操作のたびに `refreshFocusPane` で付け替える。
+- タブは `ComposeFocusTabID`（`.plugin(UUID)` / `.drumOrbits(trackIndex:)`）。AU を貸すのは `.plugin` だけ。
 - タブの掃除（`prune(keeping:)`）はプラグイン削除・音源差替・起動時の復元完了・スナップショット適用・スターターセットの節目で行う。**復元が終わるまで掃除しない**（途中のラックで全タブを消さない）。
 
 ## 7. やってはいけない

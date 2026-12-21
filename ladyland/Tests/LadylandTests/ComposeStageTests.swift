@@ -10,10 +10,10 @@ struct ComposeWindowPersistenceTests {
     @Test("KDL 往復: 出口アンカー・上下比率・折りたたみ・ピン留め UUID がすべて戻る")
     func kdlRoundTrip() throws {
         let a = UUID(), b = UUID(), c = UUID()
-        var tabs = CUPinnableTabState<UUID>()
-        tabs.pin(a)
-        tabs.pin(b)
-        tabs.focus(c)  // c は未ピンのプレビュー枠
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(a))
+        tabs.pin(.plugin(b))
+        tabs.focus(.plugin(c))  // c は未ピンのプレビュー枠
         var prefs = WindowPreferences(mode: .windowed)
         prefs.composeDestination = .top
         prefs.composeSplit = 0.42
@@ -28,9 +28,9 @@ struct ComposeWindowPersistenceTests {
         #expect(back.composeSplit == 0.42)
         #expect(back.composeFocusCollapsed == true)
         #expect(back.composeFocusTabs == tabs)
-        #expect(back.composeFocusTabs?.pinnedIDs == [a, b])
-        #expect(back.composeFocusTabs?.previewID == c)
-        #expect(back.composeFocusTabs?.activeID == c)
+        #expect(back.composeFocusTabs?.pinnedIDs == [.plugin(a), .plugin(b)])
+        #expect(back.composeFocusTabs?.previewID == .plugin(c))
+        #expect(back.composeFocusTabs?.activeID == .plugin(c))
     }
 
     @Test("欠落は既定（middle / 比率未設定 / 展開 / タブなし）— 導入前の window.kdl もそのまま読める")
@@ -69,9 +69,9 @@ struct ComposeWindowPersistenceTests {
         #expect(prefs.composeDestination == nil)
         #expect(prefs.composeSplit == nil)
         #expect(prefs.composeFocusCollapsed == nil)
-        #expect(prefs.composeFocusTabs?.pinnedIDs == [good])  // 重複は正規化で 1 つ
+        #expect(prefs.composeFocusTabs?.pinnedIDs == [.plugin(good)])  // 重複は正規化で 1 つ
         #expect(prefs.composeFocusTabs?.previewID == nil)
-        #expect(prefs.composeFocusTabs?.activeID == good)
+        #expect(prefs.composeFocusTabs?.activeID == .plugin(good))
     }
 
     @Test("JSON（旧 window.json）でも往復し、導入前の JSON も読める")
@@ -80,8 +80,8 @@ struct ComposeWindowPersistenceTests {
         prefs.composeDestination = .bottom
         prefs.composeSplit = 0.7
         prefs.composeFocusCollapsed = false
-        var tabs = CUPinnableTabState<UUID>()
-        tabs.pin(UUID())
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(UUID()))
         prefs.composeFocusTabs = tabs
         let back = try JSONDecoder().decode(WindowPreferences.self, from: JSONEncoder().encode(prefs))
         #expect(back == prefs)
@@ -102,11 +102,11 @@ struct ComposeWindowPersistenceTests {
         #expect(controller.composeDestinationAnchor == .middle)
         #expect(controller.composeSplitRatio == WindowPlacementController.defaultComposeSplit)
         #expect(!controller.composeFocusCollapsed)
-        #expect(controller.composeFocusTabs == CUPinnableTabState<UUID>())
+        #expect(controller.composeFocusTabs == CUPinnableTabState<ComposeFocusTabID>())
 
         let pinned = UUID()
-        var tabs = CUPinnableTabState<UUID>()
-        tabs.pin(pinned)
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(pinned))
         controller.composeDestinationAnchor = .bottom
         controller.composeSplitRatio = 0.35
         controller.composeFocusCollapsed = true
@@ -117,7 +117,7 @@ struct ComposeWindowPersistenceTests {
         #expect(restored.composeDestinationAnchor == .bottom)
         #expect(restored.composeSplitRatio == 0.35)
         #expect(restored.composeFocusCollapsed)
-        #expect(restored.composeFocusTabs.pinnedIDs == [pinned])
+        #expect(restored.composeFocusTabs.pinnedIDs == [.plugin(pinned)])
 
         // 既定へ戻すと属性ごと消える（middle は省略 = 既定）
         restored.composeDestinationAnchor = .middle
@@ -148,7 +148,7 @@ struct ComposeFocusCustodyTests {
     func composeTabWins() {
         let id = UUID()
         let target = ComposeFocusCustody.resolve(
-            workspaceTab: .compose, focusGroupCollapsed: false, activeID: id, isLive: { $0 == id })
+            workspaceTab: .compose, focusGroupCollapsed: false, activeID: .plugin(id), isLive: { $0 == id })
         #expect(target == .composeTab(id))
     }
 
@@ -158,9 +158,9 @@ struct ComposeFocusCustodyTests {
         #expect(ComposeFocusCustody.resolve(
             workspaceTab: .compose, focusGroupCollapsed: false, activeID: nil, isLive: { _ in true }) == .composeEmpty)
         #expect(ComposeFocusCustody.resolve(
-            workspaceTab: .compose, focusGroupCollapsed: false, activeID: dead, isLive: { _ in false }) == .composeEmpty)
+            workspaceTab: .compose, focusGroupCollapsed: false, activeID: .plugin(dead), isLive: { _ in false }) == .composeEmpty)
         #expect(ComposeFocusCustody.resolve(
-            workspaceTab: .compose, focusGroupCollapsed: true, activeID: dead, isLive: { _ in true }) == .composeEmpty)
+            workspaceTab: .compose, focusGroupCollapsed: true, activeID: .plugin(dead), isLive: { _ in true }) == .composeEmpty)
     }
 
     @Test("Compose 以外のステージは従来どおり（選択ストリップのフォーカスノード）")
@@ -168,22 +168,22 @@ struct ComposeFocusCustodyTests {
         let id = UUID()
         for tab in WorkspaceTab.allCases where tab != .compose {
             #expect(ComposeFocusCustody.resolve(
-                workspaceTab: tab, focusGroupCollapsed: false, activeID: id, isLive: { _ in true }) == .legacy)
+                workspaceTab: tab, focusGroupCollapsed: false, activeID: .plugin(id), isLive: { _ in true }) == .legacy)
         }
     }
 
     @Test("prune: 削除・アンロードされたノードのタブを掃除し、表示中が消えたら隣へ寄せる")
     func pruneRemovesDeadTabs() {
         let a = UUID(), b = UUID(), c = UUID()
-        var tabs = CUPinnableTabState<UUID>()
-        tabs.pin(a)
-        tabs.pin(b)
-        tabs.focus(c)
-        tabs.focus(b)
+        var tabs = CUPinnableTabState<ComposeFocusTabID>()
+        tabs.pin(.plugin(a))
+        tabs.pin(.plugin(b))
+        tabs.focus(.plugin(c))
+        tabs.focus(.plugin(b))
         let pruned = ComposeFocusCustody.pruned(tabs, liveIDs: [a, c])
-        #expect(pruned.pinnedIDs == [a])
-        #expect(pruned.previewID == c)
-        #expect(pruned.activeID != nil && pruned.activeID != b)
+        #expect(pruned.pinnedIDs == [.plugin(a)])
+        #expect(pruned.previewID == .plugin(c))
+        #expect(pruned.activeID != nil && pruned.activeID != .plugin(b))
         // 生存ノードが無ければ空
         #expect(ComposeFocusCustody.pruned(tabs, liveIDs: []).orderedIDs.isEmpty)
         // 何も消えなければ同一（無駄な保存を起こさない）
@@ -240,7 +240,7 @@ struct ComposeAppStateCustodyTests {
         // 削除をラック側で再現 → 節目の掃除で隣（b）へ寄り、その場で借り直す
         app.rack.masterStrip.setAudioFXNodes([b])
         app.pruneComposeFocusTabs()
-        #expect(app.composeFocusTabState.activeID == b.id)
+        #expect(app.composeFocusTabState.activeID == .plugin(b.id))
         #expect(app.focusPaneNodeID == b.id)
         #expect(app.rack.selected == 5)
 
@@ -286,13 +286,13 @@ struct ComposeAppStateCustodyTests {
 
         // Track 1 を unload → slotInst のタブが消え、右隣の masterFX へ即座に借り直される
         app.unload(slot0)
-        #expect(app.composeFocusTabState.orderedIDs == [masterFX.id, busFX.id])
+        #expect(app.composeFocusTabState.orderedIDs == [.plugin(masterFX.id), .plugin(busFX.id)])
         #expect(app.focusPaneNodeID == masterFX.id)
         #expect(app.rack.selected == 3)
 
         // Master FX を全消去 → masterFX のタブが消え、生き残りの busFX へ即座に借り直される
         app.clearMasterAudioFX()
-        #expect(app.composeFocusTabState.orderedIDs == [busFX.id])
+        #expect(app.composeFocusTabState.orderedIDs == [.plugin(busFX.id)])
         #expect(app.focusPaneNodeID == busFX.id)
         #expect(app.rack.selected == 3)
     }

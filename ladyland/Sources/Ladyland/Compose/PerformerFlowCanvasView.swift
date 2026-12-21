@@ -140,7 +140,7 @@ struct PerformerFlowCanvasView: View {
     @ViewBuilder
     private func cardView(
         _ card: ComposeCardFrame, input: ComposeFlowInput, nodes: [UUID: PluginNode],
-        bindings: [UUID: [ComposeKnobBinding]], tabs: CUPinnableTabState<UUID>
+        bindings: [UUID: [ComposeKnobBinding]], tabs: CUPinnableTabState<ComposeFocusTabID>
     ) -> some View {
         let size = card.rect.size
         switch card.id {
@@ -157,15 +157,15 @@ struct PerformerFlowCanvasView: View {
                 onAddTrack: { addTrack(in: part) })
         case .patternPill(let part):
             if let track = input.performers.first(where: { $0.part == part })?.focusTrack {
-                PatternSeedPillView(story: appState.storyController, trackIndex: track, size: size)
+                PatternSeedPillView(story: appState.storyController, trackIndex: track, part: part, size: size)
             }
         case .module(let id):
             if let node = nodes[id] {
                 FlowModuleCardView(
                     node: node, size: size, zElevation: card.zElevation,
                     knobBindings: bindings[id] ?? [],
-                    isFocused: tabs.activeID == id,
-                    isPinned: tabs.isPinned(id),
+                    isFocused: tabs.activeID == .plugin(id),
+                    isPinned: tabs.isPinned(.plugin(id)),
                     isPerformanceLocked: isPerformanceLocked,
                     onFocus: { appState.composeFocus(id) },
                     onPin: { appState.composePin(id) },
@@ -183,8 +183,8 @@ struct PerformerFlowCanvasView: View {
         case .master:
             DestinationNodeCardView(
                 master: appState.rack.masterStrip, probe: probe,
-                size: size, anchor: input.anchor, focusedNodeID: tabs.activeID,
-                pinnedIDs: Set(tabs.pinnedIDs), isPerformanceLocked: isPerformanceLocked)
+                size: size, anchor: input.anchor, focusedNodeID: tabs.activeID?.pluginID,
+                pinnedIDs: Set(tabs.pinnedIDs.compactMap(\.pluginID)), isPerformanceLocked: isPerformanceLocked)
         case .vision(let kind):
             VisionPeerCardView(fieldLink: appState.fieldLink, kind: kind, size: size)
         case .field:

@@ -319,7 +319,7 @@ struct WindowPreferences: Codable, Equatable {
     var composeFocusCollapsed: Bool?
 
     /// Compose 下段 FocusGroup のピン留めタブ（`PluginNode.id`。nil = タブなし）
-    var composeFocusTabs: CUPinnableTabState<UUID>?
+    var composeFocusTabs: CUPinnableTabState<ComposeFocusTabID>?
 
     /// シン・Main Window の最後に選んでいた時間視点レンズ（nil = Compose）
     var stageLens: CUStageLens?
@@ -590,11 +590,11 @@ extension WindowPreferences {
             var composeChildren: [KDLNode] = []
             if let tabs = composeFocusTabs, !tabs.orderedIDs.isEmpty {
                 var tabProps: [String: KDLValue] = [:]
-                if let active = tabs.activeID { tabProps["active"] = .string(active.uuidString) }
-                if let preview = tabs.previewID { tabProps["preview"] = .string(preview.uuidString) }
+                if let active = tabs.activeID { tabProps["active"] = .string(active.persistedString) }
+                if let preview = tabs.previewID { tabProps["preview"] = .string(preview.persistedString) }
                 composeChildren.append(KDLNode(
                     name: "focus-tabs", props: tabProps,
-                    children: tabs.pinnedIDs.map { KDLNode(name: "pin", args: [.string($0.uuidString)]) }))
+                    children: tabs.pinnedIDs.map { KDLNode(name: "pin", args: [.string($0.persistedString)]) }))
             }
             children.append(KDLNode(name: "compose", props: composeProps, children: composeChildren))
         }
@@ -710,10 +710,10 @@ extension WindowPreferences {
             prefs.composeFocusCollapsed = compose["focus-collapsed"]?.boolValue
             if let tabsNode = compose.child(named: "focus-tabs") {
                 let pinned = tabsNode.children(named: "pin").compactMap {
-                    $0.args.first?.stringValue.flatMap(UUID.init(uuidString:))
+                    $0.args.first?.stringValue.flatMap(ComposeFocusTabID.init(persistedString:))
                 }
-                let preview = tabsNode["preview"]?.stringValue.flatMap(UUID.init(uuidString:))
-                let active = tabsNode["active"]?.stringValue.flatMap(UUID.init(uuidString:))
+                let preview = tabsNode["preview"]?.stringValue.flatMap(ComposeFocusTabID.init(persistedString:))
+                let active = tabsNode["active"]?.stringValue.flatMap(ComposeFocusTabID.init(persistedString:))
                 let tabs = CUPinnableTabState(pinnedIDs: pinned, previewID: preview, activeID: active)
                 prefs.composeFocusTabs = tabs.orderedIDs.isEmpty ? nil : tabs
             }
@@ -1049,10 +1049,10 @@ final class WindowPlacementController: ObservableObject {
     }
 
     /// Compose 下段 FocusGroup のピン留めタブ
-    var composeFocusTabs: CUPinnableTabState<UUID> {
+    var composeFocusTabs: CUPinnableTabState<ComposeFocusTabID> {
         get { prefs.composeFocusTabs ?? CUPinnableTabState() }
         set {
-            let stored: CUPinnableTabState<UUID>? = newValue.orderedIDs.isEmpty ? nil : newValue
+            let stored: CUPinnableTabState<ComposeFocusTabID>? = newValue.orderedIDs.isEmpty ? nil : newValue
             guard stored != prefs.composeFocusTabs else { return }
             objectWillChange.send()
             prefs.composeFocusTabs = stored

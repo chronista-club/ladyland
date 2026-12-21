@@ -17,6 +17,8 @@ Parametric は指定周期、位相、skew、段数から決定的に評価す�
 
 `StoryKit` は JSON モデル、区間の解決、CLI、テイク生成を持つ。Ladyland のコントローラは実時間を BPM で拍に換算し、進んだ範囲で MIDI 境界を順に処理する。Stop、シーク、ループのつなぎ目では進行中の Story 音を解放する。ノブ値は対象 Track の顔つまみ割当から AU へ渡す。Raw Audio は読み込んだファイルをラックのメインミキサーで原速再生し、Track の gain、pan、mute、solo に従う。
 
+Track は通常の `0..<64` に加えて **Drum 席 `64`**（`StoryDocument.drumTrackIndex` = `InstrumentRack.drumSlot`）を持つ。KDL では `track="drum"`（`65` も Drum 席として読む）で、既存の `track=1..64` はそのまま。Drum 経路（LPD8 / FGDP-50）の打鍵は Drum 席として録音される。Drum Pad Orbits の打点群は `pattern "drum-orbits-64"` へ投影できる（[design/21](21-fgdp-orbit-and-multisampler.md) §7）。
+
 MIDI 入力の観測は受信時に決まった Route を使う。テイク内のノートは送り先 Track ごと、顔つまみは Track とノブ席ごとに分かれる。Punch In は開始時の小節を基準にローカル拍を記録し、同じ区間に Replace を追加する。
 
 ## KDL の共有
@@ -31,3 +33,4 @@ MIDI 入力の観測は受信時に決まった Route を使う。テイク内�
 ## Status log
 
 - 2026-11-28 Step 2 のモデル、JSON 共有、トランスポート、Story Pane を追加。
+- 2026-12-22 Drum 席（index 64）を追加。Drum Pad Orbits からの投影（design/21）。

@@ -36,7 +36,7 @@ package struct StoryCapture: Sendable {
 
     package mutating func note(track: Int, status: UInt8, note: UInt8, velocity: UInt8,
                                at elapsed: Double, source: String = "local") {
-        guard (0..<StoryDocument.trackCount).contains(track), note < 128, velocity < 128 else { return }
+        guard StoryDocument.trackIndices.contains(track), note < 128, velocity < 128 else { return }
         let family = status & 0xf0
         guard family == 0x90 || family == 0x80 else { return }
         let beat = elapsed + leadIn
@@ -46,7 +46,7 @@ package struct StoryCapture: Sendable {
     }
 
     package mutating func knob(track: Int, knob: Int, value: Float, at elapsed: Double) {
-        guard (0..<StoryDocument.trackCount).contains(track), (0..<StoryDocument.knobCount).contains(knob) else { return }
+        guard StoryDocument.trackIndices.contains(track), (0..<StoryDocument.knobCount).contains(knob) else { return }
         points[Knob(track: track, seat: knob), default: []]
             .append(ParametricPoint(beat: elapsed + leadIn, value: min(max(value, 0), 1)))
     }

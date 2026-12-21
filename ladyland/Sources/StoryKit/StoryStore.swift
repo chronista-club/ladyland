@@ -96,7 +96,7 @@ extension StoryDocument {
     package func encodeKDL() -> String {
         var lines: [String] = []
         for pattern in patterns {
-            let head = "pattern \(Self.kdlQuote(pattern.id)) name=\(Self.kdlQuote(pattern.name)) track=\(pattern.trackIndex + 1) beats=\(Self.kdlNumber(pattern.lengthBeats)) {"
+            let head = "pattern \(Self.kdlQuote(pattern.id)) name=\(Self.kdlQuote(pattern.name)) track=\(Self.kdlTrack(pattern.trackIndex)) beats=\(Self.kdlNumber(pattern.lengthBeats)) {"
             lines.append(head)
             switch pattern.kind {
             case let .midi(notes):
@@ -160,7 +160,7 @@ extension StoryDocument {
             case "pattern":
                 guard let id = node.args.first,
                       let name = node.props["name"],
-                      let track1 = node.props["track"].flatMap(Int.init),
+                      let track = node.props["track"].flatMap(Self.decodeKDLTrack),
                       let beats = node.props["beats"].flatMap(Double.init),
                       node.children.count == 1,
                       let kindNode = node.children.first else {
@@ -223,7 +223,7 @@ extension StoryDocument {
                 default:
                     throw StoryCLI.Error("Unknown pattern kind \(kindNode.name) in pattern \(id).")
                 }
-                patterns.append(Pattern(id: id, name: name, trackIndex: track1 - 1, lengthBeats: beats, kind: kind))
+                patterns.append(Pattern(id: id, name: name, trackIndex: track, lengthBeats: beats, kind: kind))
             case "story":
                 sawStory = true
                 for child in node.children {
@@ -262,6 +262,19 @@ extension StoryDocument {
         return doc
     }
 
+    /// KDL の `track=`: 通常トラックは 1 始まりの番号、Drum 席は `"drum"`（既存の `1..64` はそのまま）
+    private static func kdlTrack(_ index: Int) -> String {
+        index == drumTrackIndex ? kdlQuote(drumTrackKDL) : String(index + 1)
+    }
+
+    static let drumTrackKDL = "drum"
+
+    /// `track=` を 0 始まりの index へ。`"drum"` と `65` はどちらも Drum 席
+    package static func decodeKDLTrack(_ raw: String) -> Int? {
+        if raw == drumTrackKDL { return drumTrackIndex }
+        return Int(raw).map { $0 - 1 }
+    }
+
     private static func kdlQuote(_ string: String) -> String {
         var out = "\""
         for char in string {
@@ -297,7 +310,7 @@ extension StoryDocument {
             throw StoryCLI.Error("Pattern, Step, and Override IDs must be unique within their lists.")
         }
         for pattern in patterns {
-            guard (0..<Self.trackCount).contains(pattern.trackIndex),
+            guard Self.trackIndices.contains(pattern.trackIndex),
                   pattern.lengthBeats.isFinite, pattern.lengthBeats > 0 else {
                 throw StoryCLI.Error("Invalid track or beat length for pattern \(pattern.id).")
             }

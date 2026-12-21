@@ -16,6 +16,7 @@ import CoreMIDI
 import KeystageKit
 import Lpd8Kit
 import LnxClient
+import StoryKit
 
 /// UMP（Universal MIDI Packet）の解析 — 純関数（テスト対象）
 enum UMP {
@@ -209,6 +210,22 @@ final class MIDIRouter: @unchecked Sendable {
         noteObserver(track, status, note, velocity, deviceID, ProcessInfo.processInfo.systemUptime)
     }
     private var drumsTarget: MIDIDeliveryTarget?
+    /// Drum 経路の実演奏 Note On / Off を覗く口（Drum Pad Orbits の Overdub / ERASE）。
+    /// 引数 = (status, note, velocity, 受けた時刻 systemUptime)。シーケンサー自身の発音は
+    /// `InstrumentSlot.sendMIDI` 直行で router を通らないので、ここには来ない
+    private var drumHitObserver: (@Sendable (UInt8, UInt8, UInt8, Double) -> Void)?
+
+    func observeDrumHits(_ observer: (@Sendable (UInt8, UInt8, UInt8, Double) -> Void)?) {
+        lock.lock(); defer { lock.unlock() }
+        drumHitObserver = observer
+    }
+
+    /// Drum 経路のノート観測（ロック下で呼ぶ）。Story の録音には Drum 席（index 64）として渡す
+    private func observeDrumNoteLocked(status: UInt8, note: UInt8, velocity: UInt8, deviceID: String) {
+        guard status & 0xf0 == 0x90 || status & 0xf0 == 0x80 else { return }
+        observeNote(track: StoryDocument.drumTrackIndex, status: status, note: note, velocity: velocity, deviceID: deviceID)
+        drumHitObserver?(status, note, velocity, ProcessInfo.processInfo.systemUptime)
+    }
 
     private struct VoiceState {
         var target: MIDIDeliveryTarget?
@@ -1115,6 +1132,7 @@ final class MIDIRouter: @unchecked Sendable {
             return
         }
         let target = drumsTarget
+        observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
         lock.unlock()
         trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
         sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
@@ -1126,6 +1144,7 @@ final class MIDIRouter: @unchecked Sendable {
         lock.lock()
         let trace = traceHandler
         let target = drumsTarget
+        observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
         lock.unlock()
         trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
         sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)

@@ -215,6 +215,13 @@ final class RackDatabase: @unchecked Sendable {
             }
         }
 
+        // Drum Pad Orbits（design/21）— パッド別周期の円周シーケンサー（JSON 1 列）
+        migrator.registerMigration("v17-drum-orbits") { db in
+            try db.alter(table: "rackState") { t in
+                t.add(column: "drumOrbits", .text)
+            }
+        }
+
         return migrator
     }
 
@@ -535,6 +542,7 @@ private struct RackStateRow: Codable, FetchableRecord, PersistableRecord {
     var tempoSync: Bool?
     var lpd8KnobJack: String?
     var masterFXConfigured: Bool?
+    var drumOrbits: String?
 
     static let legacyTrackCount = 8
 
@@ -557,6 +565,7 @@ private struct RackStateRow: Codable, FetchableRecord, PersistableRecord {
         tempoSync = snapshot.tempoSync
         lpd8KnobJack = snapshot.lpd8KnobJack
         masterFXConfigured = snapshot.masterFX != nil ? true : nil
+        drumOrbits = snapshot.drumOrbits
     }
 
     func snapshot(
@@ -583,6 +592,7 @@ private struct RackStateRow: Codable, FetchableRecord, PersistableRecord {
         snapshot.theme = theme
         snapshot.tempoSync = tempoSync
         snapshot.lpd8KnobJack = lpd8KnobJack
+        snapshot.drumOrbits = drumOrbits
         return snapshot
     }
 }
