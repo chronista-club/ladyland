@@ -207,7 +207,7 @@ struct ComposeFXChip: View {
     }
 }
 
-/// `+ FX` のカタログメニュー（Bus / Master 共通）
+/// `+ FX` のカタログメニュー（Bus / Master 共通）。AppKit NSMenu で開くので、展開中の再描画で二段目が閉じない
 struct ComposeAddFXMenu: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
@@ -215,24 +215,18 @@ struct ComposeAddFXMenu: View {
     let onPick: (InstrumentComponent) -> Void
 
     var body: some View {
-        Menu {
-            if catalog.isEmpty {
-                Text(language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"))
+        Text(language.text("+ FX", "+ FX", "+ FX"))
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+            .fixedSize()
+            .popUpMenu { [catalog, onPick, language] in
+                PluginCatalogMenu.items(
+                    catalog, emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"),
+                    onPick: onPick)
             }
-            let grouped = Dictionary(grouping: catalog, by: \.manufacturer)
-            ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                Menu(vendor) {
-                    ForEach(grouped[vendor] ?? []) { comp in
-                        Button(comp.name) { onPick(comp) }
-                    }
-                }
-            }
-        } label: {
-            Text(language.text("+ FX", "+ FX", "+ FX"))
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 }

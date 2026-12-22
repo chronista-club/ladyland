@@ -429,14 +429,18 @@ final class BusStrip: ObservableObject, Identifiable {
     }
 
     func ingestSampledPeak(_ postFaderPeak: Float) {
-        level = AudioMeterMath.decayedLevel(current: level, newPeak: postFaderPeak)
-        peakHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
-        clipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
+        // 値が変わったときだけ書く（無音アイドルで objectWillChange を空撃ちしない — fix-menu-stability）
+        let nextLevel = AudioMeterMath.nextLevel(current: level, newPeak: postFaderPeak)
+        if nextLevel != level { level = nextLevel }
+        let nextHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
+        if nextHold != peakHold { peakHold = nextHold }
+        let nextClipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
+        if nextClipped != clipped { clipped = nextClipped }
     }
 
     func resetPeakHold() {
-        peakHold = 0
-        clipped = false
+        if peakHold != 0 { peakHold = 0 }
+        if clipped { clipped = false }
     }
 
     func resetMeterState() {
@@ -534,14 +538,18 @@ final class MasterStrip: ObservableObject {
     let outputMixer = AVAudioMixerNode()
 
     func ingestSampledPeak(_ peak: Float) {
-        level = AudioMeterMath.decayedLevel(current: level, newPeak: peak)
-        peakHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: peak)
-        clipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: peak)
+        // 値が変わったときだけ書く（無音アイドルで objectWillChange を空撃ちしない — fix-menu-stability）
+        let nextLevel = AudioMeterMath.nextLevel(current: level, newPeak: peak)
+        if nextLevel != level { level = nextLevel }
+        let nextHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: peak)
+        if nextHold != peakHold { peakHold = nextHold }
+        let nextClipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: peak)
+        if nextClipped != clipped { clipped = nextClipped }
     }
 
     func resetPeakHold() {
-        peakHold = 0
-        clipped = false
+        if peakHold != 0 { peakHold = 0 }
+        if clipped { clipped = false }
     }
 
     func resetMeterState() {

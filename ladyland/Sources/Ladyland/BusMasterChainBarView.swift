@@ -93,43 +93,33 @@ struct PlayStripHeaderBar: View {
             .buttonStyle(.plain)
 
             // 2. Bus 1–8 クイックフォーカス選択
-            Menu {
-                ForEach(rack.buses) { bus in
-                    Button {
-                        appState.selectBus(bus.index)
-                    } label: {
-                        let label = "B\(bus.index + 1): \(bus.busName) (\(bus.audioFXNodes.count) FX)"
-                        if activeBusIndex == bus.index {
-                            Label(label, systemImage: "checkmark")
-                        } else {
-                            Text(label)
-                        }
-                    }
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 10))
+                if let idx = activeBusIndex, rack.buses.indices.contains(idx) {
+                    Text("B\(idx + 1): \(rack.buses[idx].busName)")
+                        .font(LadylandFont.chipBold)
+                } else {
+                    Text(language.text("Buses (1–8)", "Bus (1〜8)", "Busse (1–8)"))
+                        .font(LadylandFont.chip)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 10))
-                    if let idx = activeBusIndex, rack.buses.indices.contains(idx) {
-                        Text("B\(idx + 1): \(rack.buses[idx].busName)")
-                            .font(LadylandFont.chipBold)
-                    } else {
-                        Text(language.text("Buses (1–8)", "Bus (1〜8)", "Busse (1–8)"))
-                            .font(LadylandFont.chip)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8))
-                }
-                .foregroundColor(activeBusIndex != nil ? theme.brandPrimary : theme.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(activeBusIndex != nil ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
-                )
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8))
             }
-            .menuStyle(.borderlessButton)
+            .foregroundColor(activeBusIndex != nil ? theme.brandPrimary : theme.textSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(activeBusIndex != nil ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+            )
             .fixedSize()
+            .popUpMenu { [rack, appState, activeBusIndex] in
+                rack.buses.map { bus in
+                    .action("B\(bus.index + 1): \(bus.busName) (\(bus.audioFXNodes.count) FX)",
+                            checked: activeBusIndex == bus.index) { appState.selectBus(bus.index) }
+                }
+            }
 
             // 3. Master スタックフォーカス
             Button {
@@ -315,86 +305,62 @@ struct BusChainBarView: View {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
                 .stroke(isFocused ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
-        .contextMenu {
-            Button(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
+        .contextPopUpMenu { fxChipMenuItems(node: node, index: index) }
+    }
+
+    private func fxChipMenuItems(node: PluginNode, index: Int) -> [PopUpMenuItem] {
+        let bus = bus, appState = appState
+        var items: [PopUpMenuItem] = [
+            .action(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
                 appState.selectFocusedPlugin(node.id, on: bus)
-            }
-            Button(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
+            },
+            .action(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
                 appState.openEditor(for: node, slotIndex: nil)
-            }
-            Button(node.bypassed
+            },
+            .action(node.bypassed
                 ? language.text("Enable", "有効化", "Aktivieren")
                 : language.text("Bypass", "バイパス", "Bypass")) {
                 appState.togglePluginBypass(node, in: bus)
-            }
-            if !isPerformanceLocked {
-                Divider()
-                Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                    catalogMenuItems(appState.rack.audioFXCatalog) { comp in
-                        appState.insertBusAudioFX(comp, into: bus, at: index)
-                    }
-                }
-                Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                    catalogMenuItems(appState.rack.audioFXCatalog) { comp in
-                        appState.insertBusAudioFX(comp, into: bus, at: index + 1)
-                    }
-                }
-                if index > 0 {
-                    Button(language.text("Move Earlier", "前へ移動", "Nach vorne")) {
-                        appState.moveBusAudioFX(in: bus, from: index, to: index - 1)
-                    }
-                }
-                if index < bus.audioFXNodes.count - 1 {
-                    Button(language.text("Move Later", "後ろへ移動", "Nach hinten")) {
-                        appState.moveBusAudioFX(in: bus, from: index, to: index + 1)
-                    }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    appState.removePlugin(node, from: bus)
-                } label: {
-                    Text(language.text("Remove", "削除", "Entfernen"))
-                }
-            }
+            },
+        ]
+        guard !isPerformanceLocked else { return items }
+        var moveEarlier: (@MainActor () -> Void)?
+        var moveLater: (@MainActor () -> Void)?
+        if index > 0 {
+            moveEarlier = { appState.moveBusAudioFX(in: bus, from: index, to: index - 1) }
         }
+        if index < bus.audioFXNodes.count - 1 {
+            moveLater = { appState.moveBusAudioFX(in: bus, from: index, to: index + 1) }
+        }
+        let insertBefore: @MainActor (InstrumentComponent) -> Void = { appState.insertBusAudioFX($0, into: bus, at: index) }
+        let insertAfter: @MainActor (InstrumentComponent) -> Void = { appState.insertBusAudioFX($0, into: bus, at: index + 1) }
+        items += PluginChainMenus.insertAndMove(
+            language: language, catalog: appState.rack.audioFXCatalog,
+            onInsertBefore: insertBefore, onInsertAfter: insertAfter,
+            onMoveEarlier: moveEarlier, onMoveLater: moveLater,
+            onRemove: { appState.removePlugin(node, from: bus) })
+        return items
     }
 
-    @ViewBuilder
-    private func addFXMenu(onPick: @escaping (InstrumentComponent) -> Void) -> some View {
-        Menu {
-            if appState.rack.audioFXCatalog.isEmpty {
-                Text(language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"))
-            } else {
-                catalogMenuItems(appState.rack.audioFXCatalog, onPick: onPick)
+    /// メーカー別 2 段のカタログ（AppKit NSMenu。展開中の再描画で二段目が閉じない）
+    private func addFXMenu(onPick: @escaping @MainActor (InstrumentComponent) -> Void) -> some View {
+        Text(language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"))
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(theme.surfaceBgSubtle)
+            )
+            .fixedSize()
+            .popUpMenu { [appState, language] in
+                PluginCatalogMenu.items(
+                    appState.rack.audioFXCatalog,
+                    emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"),
+                    onPick: onPick)
             }
-        } label: {
-            Text(language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"))
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(theme.surfaceBgSubtle)
-                )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-    }
-
-    @ViewBuilder
-    private func catalogMenuItems(
-        _ catalog: [InstrumentComponent],
-        onPick: @escaping (InstrumentComponent) -> Void
-    ) -> some View {
-        let grouped = Dictionary(grouping: catalog, by: \.manufacturer)
-        ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-            Menu(vendor) {
-                ForEach(grouped[vendor] ?? []) { comp in
-                    Button(comp.name) { onPick(comp) }
-                }
-            }
-        }
     }
 
     private var outputTitle: String {
@@ -424,49 +390,22 @@ struct BusChainBarView: View {
                     .fill(theme.surfaceBgSubtle)
             )
         } else {
-            Menu {
-                Button {
-                    _ = appState.setBusOutput(bus.index, to: .master)
-                } label: {
-                    if bus.outputTarget == .master {
-                        Label("Master", systemImage: "checkmark")
-                    } else {
-                        Text("Master")
-                    }
-                }
-                Divider()
-                ForEach(appState.rack.buses) { target in
-                    if target.index != bus.index {
-                        let allowed = appState.rack.canRouteBusOutput(from: bus.index, to: target.index)
-                        Button {
-                            _ = appState.setBusOutput(bus.index, to: .bus(target.index))
-                        } label: {
-                            if bus.outputTarget == .bus(target.index) {
-                                Label(target.busName, systemImage: "checkmark")
-                            } else {
-                                Text(target.busName)
-                            }
-                        }
-                        .disabled(!allowed)
-                    }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 10))
-                    Text(outputTitle)
-                        .font(LadylandFont.chip)
-                }
-                .foregroundColor(theme.textSecondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(theme.surfaceBgSubtle)
-                )
+            HStack(spacing: 3) {
+                Image(systemName: "speaker.wave.2")
+                    .font(.system(size: 10))
+                Text(outputTitle)
+                    .font(LadylandFont.chip)
+                PopUpMenuIndicator()
             }
-            .menuStyle(.borderlessButton)
+            .foregroundColor(theme.textSecondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(theme.surfaceBgSubtle)
+            )
             .fixedSize()
+            .popUpMenu { [bus, appState] in TrackRoutingMenu.busOutputItems(bus: bus, appState: appState) }
         }
     }
 }
@@ -493,30 +432,23 @@ struct MasterChainBarView: View {
                 }
 
                 if !isPerformanceLocked {
-                    Menu {
-                        let grouped = Dictionary(grouping: appState.rack.audioFXCatalog, by: \.manufacturer)
-                        ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                            Menu(vendor) {
-                                ForEach(grouped[vendor] ?? []) { comp in
-                                    Button(comp.name) {
-                                        appState.insertMasterAudioFX(comp)
-                                    }
-                                }
-                            }
+                    Text(language.text("+ Master FX", "+ Master FX", "+ Master-FX"))
+                        .font(LadylandFont.chip)
+                        .foregroundColor(theme.textSecondary)
+                        .withPopUpMenuIndicator()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                .fill(theme.surfaceBgSubtle)
+                        )
+                        .fixedSize()
+                        .popUpMenu { [appState, language] in
+                            PluginCatalogMenu.items(
+                                appState.rack.audioFXCatalog,
+                                emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert")
+                            ) { appState.insertMasterAudioFX($0) }
                         }
-                    } label: {
-                        Text(language.text("+ Master FX", "+ Master FX", "+ Master-FX"))
-                            .font(LadylandFont.chip)
-                            .foregroundColor(theme.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                                    .fill(theme.surfaceBgSubtle)
-                            )
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
                     flowArrow
                 }
 
@@ -601,60 +533,40 @@ struct MasterChainBarView: View {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
                 .stroke(isFocused ? theme.brandSecondary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
-        .contextMenu {
-            Button(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
+        .contextPopUpMenu { fxChipMenuItems(node: node, index: index) }
+    }
+
+    private func fxChipMenuItems(node: PluginNode, index: Int) -> [PopUpMenuItem] {
+        let master = master, appState = appState
+        var items: [PopUpMenuItem] = [
+            .action(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
                 appState.selectFocusedMasterPlugin(node.id)
-            }
-            Button(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
+            },
+            .action(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
                 appState.openEditor(for: node, slotIndex: nil)
-            }
-            Button(node.bypassed
+            },
+            .action(node.bypassed
                 ? language.text("Enable", "有効化", "Aktivieren")
                 : language.text("Bypass", "バイパス", "Bypass")) {
                 appState.toggleMasterPluginBypass(node)
-            }
-            if !isPerformanceLocked {
-                Divider()
-                let grouped = Dictionary(grouping: appState.rack.audioFXCatalog, by: \.manufacturer)
-                Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                    ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                        Menu(vendor) {
-                            ForEach(grouped[vendor] ?? []) { comp in
-                                Button(comp.name) {
-                                    appState.insertMasterAudioFX(comp, at: index)
-                                }
-                            }
-                        }
-                    }
-                }
-                Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                    ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                        Menu(vendor) {
-                            ForEach(grouped[vendor] ?? []) { comp in
-                                Button(comp.name) {
-                                    appState.insertMasterAudioFX(comp, at: index + 1)
-                                }
-                            }
-                        }
-                    }
-                }
-                if index > 0 {
-                    Button(language.text("Move Earlier", "前へ移動", "Nach vorne")) {
-                        appState.moveMasterAudioFX(from: index, to: index - 1)
-                    }
-                }
-                if index < master.audioFXNodes.count - 1 {
-                    Button(language.text("Move Later", "後ろへ移動", "Nach hinten")) {
-                        appState.moveMasterAudioFX(from: index, to: index + 1)
-                    }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    appState.removeMasterPlugin(node)
-                } label: {
-                    Text(language.text("Remove", "削除", "Entfernen"))
-                }
-            }
+            },
+        ]
+        guard !isPerformanceLocked else { return items }
+        var moveEarlier: (@MainActor () -> Void)?
+        var moveLater: (@MainActor () -> Void)?
+        if index > 0 {
+            moveEarlier = { appState.moveMasterAudioFX(from: index, to: index - 1) }
         }
+        if index < master.audioFXNodes.count - 1 {
+            moveLater = { appState.moveMasterAudioFX(from: index, to: index + 1) }
+        }
+        let insertBefore: @MainActor (InstrumentComponent) -> Void = { appState.insertMasterAudioFX($0, at: index) }
+        let insertAfter: @MainActor (InstrumentComponent) -> Void = { appState.insertMasterAudioFX($0, at: index + 1) }
+        items += PluginChainMenus.insertAndMove(
+            language: language, catalog: appState.rack.audioFXCatalog,
+            onInsertBefore: insertBefore, onInsertAfter: insertAfter,
+            onMoveEarlier: moveEarlier, onMoveLater: moveLater,
+            onRemove: { appState.removeMasterPlugin(node) })
+        return items
     }
 }

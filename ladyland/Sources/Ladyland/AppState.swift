@@ -57,7 +57,7 @@ final class AppState: ObservableObject {
     @Published private(set) var isApplyingSnapshot = false
     /// ユーザーが空席を明示的に選んだか。false の間、選択中の空席は Compose の演者 / 左リストに出さない
     /// （クリーンな Workspace が本当に 0 トラックで開く・外した席が選択のせいで残らない — Santa R2-4）
-    private(set) var hasExplicitEmptySelection = false
+    @Published private(set) var hasExplicitEmptySelection = false
     @Published private(set) var isLoadingStarterSet = false
     @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）

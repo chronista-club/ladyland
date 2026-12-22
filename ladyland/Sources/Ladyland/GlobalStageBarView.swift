@@ -102,78 +102,28 @@ struct GlobalStageBarView: View {
 
     private var workspacePill: some View {
         let active = appState.activeWorkspace
-        return Menu {
-            ForEach(appState.activeWorkspaces) { workspace in
-                Button {
-                    Task { await appState.switchWorkspace(to: workspace.id) }
-                } label: {
-                    if workspace.id == active?.id {
-                        Label(workspace.name, systemImage: "checkmark")
-                    } else {
-                        Text(workspace.name)
-                    }
-                }
-                .disabled(workspace.id != active?.id && !canChangeWorkspace)
-            }
-            if let active, active.isArchived {
-                Label(language.text("\(active.name) (archived, open)", "\(active.name)（アーカイブ済み・閲覧中）",
-                                    "\(active.name) (archiviert, geöffnet)"), systemImage: "checkmark")
-            }
-            Divider()
-            Button(language.text("New Workspace…", "新規 Workspace…", "Neuer Workspace…")) {
-                presentWorkspacePrompt(.create, name: "")
-            }
-            .disabled(!canChangeWorkspace)
-            Button(language.text("Duplicate Current Workspace…", "現在の Workspace を複製…", "Aktuellen Workspace duplizieren…")) {
-                presentWorkspacePrompt(.duplicate, name: "\(active?.name ?? "workspace") Copy")
-            }
-            .disabled(!canChangeWorkspace || active == nil)
-            Button(language.text("Rename…", "名前を変更…", "Umbenennen…")) {
-                presentWorkspacePrompt(.rename, name: active?.name ?? "")
-            }
-            .disabled(stage.isPerformanceLocked || active == nil)
-            Button(language.text("Archive This Workspace", "この Workspace をアーカイブ", "Diesen Workspace archivieren")) {
-                guard let id = active?.id else { return }
-                Task { await appState.archiveWorkspace(id) }
-            }
-            .disabled(workspaceLocked || !appState.canArchiveActiveWorkspace)
-            Menu(language.text("Archived", "アーカイブ済み", "Archiviert")) {
-                if appState.archivedWorkspaces.isEmpty {
-                    Text(language.text("(None)", "（なし）", "(Keine)"))
-                }
-                ForEach(appState.archivedWorkspaces) { workspace in
-                    Menu(workspace.name) {
-                        Button(language.text("Open", "開く", "Öffnen")) {
-                            Task { await appState.switchWorkspace(to: workspace.id) }
-                        }
-                        .disabled(workspace.id == active?.id || !canChangeWorkspace)
-                        Button(language.text("Unarchive", "アーカイブ解除", "Wiederherstellen")) {
-                            appState.unarchiveWorkspace(workspace.id)
-                        }
-                        .disabled(stage.isPerformanceLocked)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: active?.isArchived == true ? "archivebox" : "house")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(active?.name ?? "—")
-                    .font(LadylandFont.caption.bold())
-                    .lineLimit(1)
-            }
+        // カプセル全体（padding・枠込み）を AppKit NSMenu のクリック受けにする。SwiftUI Menu + 外側 padding だと
+        // カプセル端が反応せず、展開中の再描画で「アーカイブ済み ▸ ws ▸」の二段目以降が閉じていた
+        return HStack(spacing: 4) {
+            Image(systemName: active?.isArchived == true ? "archivebox" : "house")
+                .font(.system(size: 10, weight: .semibold))
+            Text(active?.name ?? "—")
+                .font(LadylandFont.caption.bold())
+                .lineLimit(1)
+            PopUpMenuIndicator()
         }
-        .menuStyle(.borderlessButton)
         .fixedSize()
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(Capsule().fill(theme.surfaceBgSubtle))
         .overlay(Capsule().strokeBorder(theme.surfaceBorder, lineWidth: 1).allowsHitTesting(false))
-        .opacity(appState.isSwitchingWorkspace ? 0.6 : 1)
-        .help(language.text(
+        .popUpMenu(help: language.text(
             "Workspace — each has its own tracks, mix, BPM/key and story. Drafts shelf is shared.",
             "Workspace — トラック・ミックス・BPM/Key・Story を Workspace ごとに分けます（棚は共有）",
-            "Workspace — eigene Spuren, Mix, BPM/Tonart und Story. Das Entwurfsregal ist geteilt."))
+            "Workspace — eigene Spuren, Mix, BPM/Tonart und Story. Das Entwurfsregal ist geteilt.")) {
+            workspaceMenuItems()
+        }
+        .opacity(appState.isSwitchingWorkspace ? 0.6 : 1)
         .accessibilityLabel("Workspace \(active?.name ?? "")")
         .alert(workspacePromptTitle, isPresented: Binding(
             get: { workspacePrompt != nil },
@@ -183,6 +133,59 @@ struct GlobalStageBarView: View {
             Button(language.text("OK", "OK", "OK")) { commitWorkspacePrompt() }
             Button(language.text("Cancel", "キャンセル", "Abbrechen"), role: .cancel) { workspacePrompt = nil }
         }
+    }
+
+    /// クリックの瞬間に 1 回だけ組む（状態はその時点のもの）
+    private func workspaceMenuItems() -> [PopUpMenuItem] {
+        let appState = appState, language = language
+        let active = appState.activeWorkspace
+        let canChange = canChangeWorkspace, locked = workspaceLocked, performanceLocked = stage.isPerformanceLocked
+        var items: [PopUpMenuItem] = appState.activeWorkspaces.map { workspace in
+            .action(workspace.name, checked: workspace.id == active?.id,
+                    enabled: workspace.id == active?.id || canChange) {
+                Task { await appState.switchWorkspace(to: workspace.id) }
+            }
+        }
+        if let active, active.isArchived {
+            var current = PopUpMenuItem.label(language.text(
+                "\(active.name) (archived, open)", "\(active.name)（アーカイブ済み・閲覧中）", "\(active.name) (archiviert, geöffnet)"))
+            current.isChecked = true
+            items.append(current)
+        }
+        items.append(.separator)
+        items.append(.action(language.text("New Workspace…", "新規 Workspace…", "Neuer Workspace…"), enabled: canChange) {
+            presentWorkspacePrompt(.create, name: "")
+        })
+        items.append(.action(
+            language.text("Duplicate Current Workspace…", "現在の Workspace を複製…", "Aktuellen Workspace duplizieren…"),
+            enabled: canChange && active != nil
+        ) {
+            presentWorkspacePrompt(.duplicate, name: "\(active?.name ?? "workspace") Copy")
+        })
+        items.append(.action(language.text("Rename…", "名前を変更…", "Umbenennen…"), enabled: !performanceLocked && active != nil) {
+            presentWorkspacePrompt(.rename, name: active?.name ?? "")
+        })
+        items.append(.action(
+            language.text("Archive This Workspace", "この Workspace をアーカイブ", "Diesen Workspace archivieren"),
+            enabled: !locked && appState.canArchiveActiveWorkspace
+        ) {
+            guard let id = active?.id else { return }
+            Task { await appState.archiveWorkspace(id) }
+        })
+        let archived: [PopUpMenuItem] = appState.archivedWorkspaces.isEmpty
+            ? [.label(language.text("(None)", "（なし）", "(Keine)"))]
+            : appState.archivedWorkspaces.map { workspace in
+                .submenu(workspace.name, checked: workspace.id == active?.id, [
+                    .action(language.text("Open", "開く", "Öffnen"), enabled: workspace.id != active?.id && canChange) {
+                        Task { await appState.switchWorkspace(to: workspace.id) }
+                    },
+                    .action(language.text("Unarchive", "アーカイブ解除", "Wiederherstellen"), enabled: !performanceLocked) {
+                        appState.unarchiveWorkspace(workspace.id)
+                    },
+                ])
+            }
+        items.append(.submenu(language.text("Archived", "アーカイブ済み", "Archiviert"), archived))
+        return items
     }
 
     private var workspacePromptTitle: String {

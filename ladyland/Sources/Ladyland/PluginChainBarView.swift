@@ -173,27 +173,33 @@ struct PluginChainBarView: View {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
                 .stroke(isFocused ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
-        .contextMenu {
-            Button(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
+        .contextPopUpMenu { instrumentChipMenuItems(node) }
+    }
+
+    private func instrumentChipMenuItems(_ node: PluginNode) -> [PopUpMenuItem] {
+        let slot = slot, appState = appState
+        var items: [PopUpMenuItem] = [
+            .action(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
                 appState.selectFocusedPlugin(node.id, on: slot)
-            }
-            Button(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
+            },
+            .action(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
                 appState.openEditor(for: node, slotIndex: slot.index)
-            }
-            if !isPerformanceLocked {
-                Divider()
-                Menu(language.text("Replace Instrument…", "音源を差し替え…", "Instrument ersetzen …")) {
-                    catalogMenuItems(appState.rack.catalog) { comp in
-                        appState.load(comp, into: slot)
-                    }
-                }
-                Button(role: .destructive) {
-                    appState.removePlugin(node, from: slot)
-                } label: {
-                    Text(language.text("Remove Instrument", "音源を外す", "Instrument entfernen"))
-                }
-            }
-        }
+            },
+        ]
+        guard !isPerformanceLocked else { return items }
+        items += [
+            .separator,
+            .submenu(
+                language.text("Replace Instrument…", "音源を差し替え…", "Instrument ersetzen …"),
+                PluginCatalogMenu.items(
+                    appState.rack.catalog, emptyHint: language.text("No Instruments", "音源なし", "Keine Instrumente"),
+                    isChecked: { PluginCatalogMenu.matches($0, node) }
+                ) { appState.load($0, into: slot) }),
+            .action(language.text("Remove Instrument", "音源を外す", "Instrument entfernen")) {
+                appState.removePlugin(node, from: slot)
+            },
+        ]
+        return items
     }
 
     @ViewBuilder
@@ -257,84 +263,67 @@ struct PluginChainBarView: View {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
                 .stroke(isFocused ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
-        .contextMenu {
-            Button(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
-                appState.selectFocusedPlugin(node.id, on: slot)
-            }
-            Button(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
-                appState.openEditor(for: node, slotIndex: slot.index)
-            }
-            Button(node.bypassed
-                ? language.text("Enable", "有効化", "Aktivieren")
-                : language.text("Bypass", "バイパス", "Bypass")) {
-                appState.togglePluginBypass(node, in: slot)
-            }
-            if !isPerformanceLocked {
-                Divider()
-                Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                    catalogMenuItems(insertCatalog, onPick: onInsertBefore)
-                }
-                Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                    catalogMenuItems(insertCatalog, onPick: onInsertAfter)
-                }
-                if canMoveEarlier {
-                    Button(language.text("Move Earlier", "前へ移動", "Nach vorne")) { onMoveEarlier() }
-                }
-                if canMoveLater {
-                    Button(language.text("Move Later", "後ろへ移動", "Nach hinten")) { onMoveLater() }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    appState.removePlugin(node, from: slot)
-                } label: {
-                    Text(language.text("Remove", "削除", "Entfernen"))
-                }
-            }
+        .contextPopUpMenu {
+            pluginChipMenuItems(
+                node: node,
+                insertCatalog: insertCatalog,
+                onInsertBefore: onInsertBefore, onInsertAfter: onInsertAfter,
+                onMoveEarlier: canMoveEarlier ? onMoveEarlier : nil,
+                onMoveLater: canMoveLater ? onMoveLater : nil)
         }
     }
 
-    @ViewBuilder
+    private func pluginChipMenuItems(
+        node: PluginNode,
+        insertCatalog: [InstrumentComponent],
+        onInsertBefore: @escaping (InstrumentComponent) -> Void,
+        onInsertAfter: @escaping (InstrumentComponent) -> Void,
+        onMoveEarlier: (() -> Void)?,
+        onMoveLater: (() -> Void)?
+    ) -> [PopUpMenuItem] {
+        let slot = slot, appState = appState
+        var items: [PopUpMenuItem] = [
+            .action(language.text("Show in Center", "中央に表示", "Im Zentrum anzeigen")) {
+                appState.selectFocusedPlugin(node.id, on: slot)
+            },
+            .action(language.text("Open in Separate Window", "別ウィンドウで開く", "In eigenem Fenster öffnen")) {
+                appState.openEditor(for: node, slotIndex: slot.index)
+            },
+            .action(node.bypassed
+                ? language.text("Enable", "有効化", "Aktivieren")
+                : language.text("Bypass", "バイパス", "Bypass")) {
+                appState.togglePluginBypass(node, in: slot)
+            },
+        ]
+        guard !isPerformanceLocked else { return items }
+        items += PluginChainMenus.insertAndMove(
+            language: language, catalog: insertCatalog,
+            onInsertBefore: onInsertBefore, onInsertAfter: onInsertAfter,
+            onMoveEarlier: onMoveEarlier, onMoveLater: onMoveLater,
+            onRemove: { appState.removePlugin(node, from: slot) })
+        return items
+    }
+
+    /// メーカー別 2 段のカタログ（AppKit NSMenu。展開中の再描画で二段目が閉じない）
     private func addPluginMenu(
         title: String,
         catalog: [InstrumentComponent],
         emptyHint: String,
         emphasized: Bool = false,
-        onPick: @escaping (InstrumentComponent) -> Void
+        onPick: @escaping @MainActor (InstrumentComponent) -> Void
     ) -> some View {
-        Menu {
-            if catalog.isEmpty {
-                Text(emptyHint)
-            } else {
-                catalogMenuItems(catalog, onPick: onPick)
-            }
-        } label: {
-            Text(title)
-                .font(LadylandFont.chip)
-                .foregroundColor(emphasized ? theme.brandPrimary : theme.textSecondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(theme.surfaceBgSubtle)
-                )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-    }
-
-    @ViewBuilder
-    private func catalogMenuItems(
-        _ catalog: [InstrumentComponent],
-        onPick: @escaping (InstrumentComponent) -> Void
-    ) -> some View {
-        let grouped = Dictionary(grouping: catalog, by: \.manufacturer)
-        ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-            Menu(vendor) {
-                ForEach(grouped[vendor] ?? []) { comp in
-                    Button(comp.name) { onPick(comp) }
-                }
-            }
-        }
+        Text(title)
+            .font(LadylandFont.chip)
+            .foregroundColor(emphasized ? theme.brandPrimary : theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(theme.surfaceBgSubtle)
+            )
+            .fixedSize()
+            .popUpMenu { PluginCatalogMenu.items(catalog, emptyHint: emptyHint, onPick: onPick) }
     }
 
     private var outputTitle: String {
@@ -349,49 +338,27 @@ struct PluginChainBarView: View {
     }
 
     private var outputMenu: some View {
-        Menu {
-            Button {
-                appState.setTrackOutput(slot, to: .master)
-            } label: {
-                if slot.outputTarget == .master {
-                    Label("Master", systemImage: "checkmark")
-                } else {
-                    Text("Master")
-                }
-            }
-            Divider()
-            ForEach(appState.rack.buses) { bus in
-                Button {
-                    appState.setTrackOutput(slot, to: .bus(bus.index))
-                } label: {
-                    if slot.outputTarget == .bus(bus.index) {
-                        Label(bus.busName, systemImage: "checkmark")
-                    } else {
-                        Text(bus.busName)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "speaker.wave.2")
-                    .font(.system(size: 10))
-                Text(outputTitle)
-                    .font(LadylandFont.chip)
-            }
-            .foregroundColor(theme.textSecondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                    .fill(theme.surfaceBgSubtle)
-            )
+        HStack(spacing: 3) {
+            Image(systemName: "speaker.wave.2")
+                .font(.system(size: 10))
+            Text(outputTitle)
+                .font(LadylandFont.chip)
+            PopUpMenuIndicator()
         }
-        .menuStyle(.borderlessButton)
+        .foregroundColor(theme.textSecondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .fill(theme.surfaceBgSubtle)
+        )
         .fixedSize()
-        .help(language.text(
+        .popUpMenu(help: language.text(
             "Track Output Destination (Master or Bus 1–8)",
             "トラックの出力先（Master または Bus 1〜8）",
             "Track-Ausgangsziel (Master oder Bus 1–8)"
-        ))
+        )) { [slot, appState] in
+            TrackRoutingMenu.outputItems(slot: slot, appState: appState)
+        }
     }
 }

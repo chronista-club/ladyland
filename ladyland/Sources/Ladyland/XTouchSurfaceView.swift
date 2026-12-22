@@ -309,97 +309,16 @@ private struct XTouchChannelStrip: View {
 
     private var insertsMenu: some View {
         let count = slot.allNodes.count
-        return Menu {
-            ForEach(Array(slot.midiFXNodes.enumerated()), id: \.element.id) { idx, node in
-                Menu("[MIDI] \(node.name)") {
-                    Button(language.text("Open Plug-in Window", "画面を開く", "Fenster öffnen")) {
-                        appState.openEditor(for: node, slotIndex: slot.index)
-                    }
-                    Button(node.bypassed
-                        ? language.text("Enable", "有効化", "Aktivieren")
-                        : language.text("Bypass", "バイパス", "Bypass")) {
-                        appState.togglePluginBypass(node, in: slot)
-                    }
-                    if !isPerformanceLocked {
-                        Divider()
-                        Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                            catalogSubmenu(appState.rack.midiFXCatalog) { appState.insertMIDIFX($0, into: slot, at: idx) }
-                        }
-                        Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                            catalogSubmenu(appState.rack.midiFXCatalog) { appState.insertMIDIFX($0, into: slot, at: idx + 1) }
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            appState.removePlugin(node, from: slot)
-                        } label: {
-                            Text(language.text("Remove", "削除", "Entfernen"))
-                        }
-                    }
-                }
+        return Text("FX \(count)")
+            .font(LadylandFont.captionNumber)
+            .foregroundColor(count > 0 ? theme.textPrimary : theme.textTertiary)
+            .withPopUpMenuIndicator()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+            .popUpMenu { [slot, appState, language, isPerformanceLocked] in
+                InsertsMenu.track(slot: slot, appState: appState, language: language, isPerformanceLocked: isPerformanceLocked)
             }
-            if let inst = slot.instrumentNode {
-                Menu("[INST] \(inst.name)") {
-                    Button(language.text("Open Plug-in Window", "画面を開く", "Fenster öffnen")) {
-                        appState.openEditor(for: inst, slotIndex: slot.index)
-                    }
-                    if !isPerformanceLocked {
-                        Divider()
-                        Button(role: .destructive) {
-                            appState.removePlugin(inst, from: slot)
-                        } label: {
-                            Text(language.text("Remove", "削除", "Entfernen"))
-                        }
-                    }
-                }
-            }
-            ForEach(Array(slot.audioFXNodes.enumerated()), id: \.element.id) { idx, node in
-                Menu("[FX] \(node.name)") {
-                    Button(language.text("Open Plug-in Window", "画面を開く", "Fenster öffnen")) {
-                        appState.openEditor(for: node, slotIndex: slot.index)
-                    }
-                    Button(node.bypassed
-                        ? language.text("Enable", "有効化", "Aktivieren")
-                        : language.text("Bypass", "バイパス", "Bypass")) {
-                        appState.togglePluginBypass(node, in: slot)
-                    }
-                    if !isPerformanceLocked {
-                        Divider()
-                        Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                            catalogSubmenu(appState.rack.audioFXCatalog) { appState.insertAudioFX($0, into: slot, at: idx) }
-                        }
-                        Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                            catalogSubmenu(appState.rack.audioFXCatalog) { appState.insertAudioFX($0, into: slot, at: idx + 1) }
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            appState.removePlugin(node, from: slot)
-                        } label: {
-                            Text(language.text("Remove", "削除", "Entfernen"))
-                        }
-                    }
-                }
-            }
-            if !isPerformanceLocked {
-                Divider()
-                Menu(language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX")) {
-                    catalogSubmenu(appState.rack.midiFXCatalog) { appState.insertMIDIFX($0, into: slot) }
-                }
-                Menu(language.text("+ Instrument", "+ 音源", "+ Instrument")) {
-                    catalogSubmenu(appState.rack.catalog) { appState.load($0, into: slot) }
-                }
-                Menu(language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX")) {
-                    catalogSubmenu(appState.rack.audioFXCatalog) { appState.insertAudioFX($0, into: slot) }
-                }
-            }
-        } label: {
-            Text("FX \(count)")
-                .font(LadylandFont.captionNumber)
-                .foregroundColor(count > 0 ? theme.textPrimary : theme.textTertiary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
-        }
-        .menuStyle(.borderlessButton)
     }
 
     private var sendsButton: some View {
@@ -471,18 +390,6 @@ private struct XTouchChannelStrip: View {
                     .frame(maxWidth: .infinity)
             }
             .menuStyle(.borderlessButton)
-        }
-    }
-
-    @ViewBuilder
-    private func catalogSubmenu(_ catalog: [InstrumentComponent], onPick: @escaping (InstrumentComponent) -> Void) -> some View {
-        let grouped = Dictionary(grouping: catalog, by: \.manufacturer)
-        ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-            Menu(vendor) {
-                ForEach(grouped[vendor] ?? []) { comp in
-                    Button(comp.name) { onPick(comp) }
-                }
-            }
         }
     }
 
@@ -607,70 +514,16 @@ private struct XTouchBusChannelStrip: View {
 
     private var insertsMenu: some View {
         let count = bus.audioFXNodes.count
-        let grouped = Dictionary(grouping: appState.rack.audioFXCatalog, by: \.manufacturer)
-        return Menu {
-            ForEach(Array(bus.audioFXNodes.enumerated()), id: \.element.id) { idx, node in
-                Menu(node.name) {
-                    Button(language.text("Open Plug-in Window", "画面を開く", "Fenster öffnen")) {
-                        appState.openEditor(for: node, slotIndex: nil)
-                    }
-                    Button(node.bypassed
-                        ? language.text("Enable", "有効化", "Aktivieren")
-                        : language.text("Bypass", "バイパス", "Bypass")) {
-                        appState.togglePluginBypass(node, in: bus)
-                    }
-                    if !isPerformanceLocked {
-                        Divider()
-                        Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                            ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                                Menu(vendor) {
-                                    ForEach(grouped[vendor] ?? []) { comp in
-                                        Button(comp.name) { appState.insertBusAudioFX(comp, into: bus, at: idx) }
-                                    }
-                                }
-                            }
-                        }
-                        Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                            ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                                Menu(vendor) {
-                                    ForEach(grouped[vendor] ?? []) { comp in
-                                        Button(comp.name) { appState.insertBusAudioFX(comp, into: bus, at: idx + 1) }
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            appState.removePlugin(node, from: bus)
-                        } label: {
-                            Text(language.text("Remove", "削除", "Entfernen"))
-                        }
-                    }
-                }
+        return Text("FX \(count)")
+            .font(LadylandFont.captionNumber)
+            .foregroundColor(count > 0 ? theme.textPrimary : theme.textTertiary)
+            .withPopUpMenuIndicator()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+            .popUpMenu { [bus, appState, language, isPerformanceLocked] in
+                InsertsMenu.bus(bus: bus, appState: appState, language: language, isPerformanceLocked: isPerformanceLocked)
             }
-            if !isPerformanceLocked {
-                Divider()
-                Menu(language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX")) {
-                    ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                        Menu(vendor) {
-                            ForEach(grouped[vendor] ?? []) { comp in
-                                Button(comp.name) {
-                                    appState.insertBusAudioFX(comp, into: bus)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            Text("FX \(count)")
-                .font(LadylandFont.captionNumber)
-                .foregroundColor(count > 0 ? theme.textPrimary : theme.textTertiary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
-        }
-        .menuStyle(.borderlessButton)
     }
 
     private var sendsButton: some View {
@@ -777,68 +630,16 @@ private struct XTouchMasterChannelStrip: View {
             StripPeakHoldBadge(peakHold: master.peakHold, clipped: master.clipped) {
                 master.resetPeakHold()
             }
-            Menu {
-                let grouped = Dictionary(grouping: rack.audioFXCatalog, by: \.manufacturer)
-                ForEach(Array(master.audioFXNodes.enumerated()), id: \.element.id) { idx, node in
-                    Menu(node.name) {
-                        Button(language.text("Open Plug-in Window", "画面を開く", "Fenster öffnen")) {
-                            appState.openEditor(for: node, slotIndex: nil)
-                        }
-                        Button(node.bypassed
-                            ? language.text("Enable", "有効化", "Aktivieren")
-                            : language.text("Bypass", "バイパス", "Bypass")) {
-                            appState.toggleMasterPluginBypass(node)
-                        }
-                        if !isPerformanceLocked {
-                            Divider()
-                            Menu(language.text("Insert Before…", "この前に挿入…", "Davor einfügen …")) {
-                                ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                                    Menu(vendor) {
-                                        ForEach(grouped[vendor] ?? []) { comp in
-                                            Button(comp.name) { appState.insertMasterAudioFX(comp, at: idx) }
-                                        }
-                                    }
-                                }
-                            }
-                            Menu(language.text("Insert After…", "この後に挿入…", "Danach einfügen …")) {
-                                ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                                    Menu(vendor) {
-                                        ForEach(grouped[vendor] ?? []) { comp in
-                                            Button(comp.name) { appState.insertMasterAudioFX(comp, at: idx + 1) }
-                                        }
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                appState.removeMasterPlugin(node)
-                            } label: {
-                                Text(language.text("Remove", "削除", "Entfernen"))
-                            }
-                        }
-                    }
+            Text("FX \(master.audioFXNodes.count)")
+                .font(LadylandFont.captionNumber)
+                .foregroundColor(theme.textSecondary)
+                .withPopUpMenuIndicator()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+                .popUpMenu { [master, appState, language, isPerformanceLocked] in
+                    InsertsMenu.master(master: master, appState: appState, language: language, isPerformanceLocked: isPerformanceLocked)
                 }
-                if !isPerformanceLocked {
-                    Divider()
-                    Menu(language.text("+ Master FX", "+ Master FX", "+ Master-FX")) {
-                        ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                            Menu(vendor) {
-                                ForEach(grouped[vendor] ?? []) { comp in
-                                    Button(comp.name) { appState.insertMasterAudioFX(comp) }
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Text("FX \(master.audioFXNodes.count)")
-                    .font(LadylandFont.captionNumber)
-                    .foregroundColor(theme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
-            }
-            .menuStyle(.borderlessButton)
 
             Spacer().frame(height: 36)
 

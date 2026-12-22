@@ -27,6 +27,17 @@ enum AudioMeterMath {
         max(currentHold, newPeak)
     }
 
+    /// これ未満の表示レベルは無音とみなして 0 に落とし切る（-100 dBFS）。
+    /// 落とし切らないと `current * decay` が denormal まで数百フレーム尾を引き、
+    /// 無音でも `@Published level` が毎タップ書き換わって objectWillChange を空撃ちする
+    static let silenceFloor: Float = 1e-5
+
+    /// 次フレームの表示レベル。`decayedLevel` に silence floor の 0 丸めを足したもの（メーター表示用）
+    static func nextLevel(current: Float, newPeak: Float) -> Float {
+        let next = decayedLevel(current: current, newPeak: newPeak)
+        return next < silenceFloor ? 0 : next
+    }
+
     /// Clip ラッチを更新する（一度閾値を超えたら明示リセットまで保持）。
     static func isClipped(alreadyClipped: Bool, newPeak: Float) -> Bool {
         alreadyClipped || newPeak >= clipThreshold
