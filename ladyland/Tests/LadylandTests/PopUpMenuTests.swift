@@ -91,4 +91,30 @@ struct PopUpMenuTests {
         fire(menu.items[0])
         #expect(fired == 1)
     }
+
+    @Test("押せない説明行でもチェックは NSMenu に写る（アーカイブ済み・閲覧中の行）")
+    func labelKeepsCheckmark() {
+        var current = PopUpMenuItem.label("archived-studio（アーカイブ済み・閲覧中）")
+        current.isChecked = true
+        let menu = PopUpMenuBuilder.makeMenu([current, .label("（なし）")])
+        #expect(!menu.items[0].isEnabled)
+        #expect(menu.items[0].state == .on)
+        #expect(menu.items[1].state == .off)
+    }
+
+    @Test("SwiftUI の isEnabled = false はアンカーに伝わり、クリックを受けずメニューも組まない")
+    func disabledAnchorIgnoresClicks() {
+        let view = PopUpMenuAnchorView(frame: NSRect(x: 0, y: 0, width: 40, height: 20))
+        let anchor = PopUpMenuAnchor(trigger: .primaryClick, help: nil) { [.action("Master") {}] }
+        anchor.apply(to: view, isEnabled: true)
+        #expect(view.isEnabled)
+        #expect(view.hitTest(NSPoint(x: 10, y: 10)) === view)
+        #expect(view.builtMenu() != nil)
+
+        anchor.apply(to: view, isEnabled: false)
+        #expect(!view.isEnabled)
+        #expect(!view.isAccessibilityEnabled())
+        #expect(view.hitTest(NSPoint(x: 10, y: 10)) == nil)
+        #expect(view.builtMenu() == nil)
+    }
 }

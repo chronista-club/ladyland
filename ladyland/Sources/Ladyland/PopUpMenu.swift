@@ -186,6 +186,7 @@ enum PopUpMenuBuilder {
         case .label:
             let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
             menuItem.isEnabled = false
+            menuItem.state = item.isChecked ? .on : .off
             return menuItem
         case .action(let perform):
             let target = PopUpMenuActionTarget(perform)
@@ -218,12 +219,15 @@ enum PopUpMenuTrigger {
 final class PopUpMenuAnchorView: NSView {
     var trigger: PopUpMenuTrigger = .primaryClick
     var makeItems: (@MainActor () -> [PopUpMenuItem])?
+    /// SwiftUI の `.disabled(_:)`（`environment.isEnabled`）。false の間はクリックを受けず、メニューも組まない
+    var isEnabled: Bool = true
 
     override var isFlipped: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isEnabled else { return nil }
         guard let hit = super.hitTest(point) else { return nil }
         switch trigger {
         case .primaryClick:
@@ -257,7 +261,8 @@ final class PopUpMenuAnchorView: NSView {
         }
     }
 
-    private func builtMenu() -> NSMenu? {
+    func builtMenu() -> NSMenu? {
+        guard isEnabled else { return nil }
         guard let items = makeItems?(), !items.isEmpty else { return nil }
         return PopUpMenuBuilder.makeMenu(items)
     }
@@ -281,16 +286,18 @@ struct PopUpMenuAnchor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PopUpMenuAnchorView {
         let view = PopUpMenuAnchorView()
-        update(view)
+        apply(to: view, isEnabled: context.environment.isEnabled)
         return view
     }
 
     func updateNSView(_ view: PopUpMenuAnchorView, context: Context) {
         // 開いているメニューには触れない（次のクリックで組む材料を差し替えるだけ）
-        update(view)
+        apply(to: view, isEnabled: context.environment.isEnabled)
     }
 
-    private func update(_ view: PopUpMenuAnchorView) {
+    func apply(to view: PopUpMenuAnchorView, isEnabled: Bool) {
+        view.isEnabled = isEnabled
+        view.setAccessibilityEnabled(isEnabled)
         view.trigger = trigger
         view.makeItems = items
         if view.toolTip != help { view.toolTip = help }
