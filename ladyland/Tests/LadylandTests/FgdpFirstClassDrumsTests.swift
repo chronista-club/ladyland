@@ -5,6 +5,7 @@
 //!   - `Drums` パートで見えている席 = FGDP-50 / LPD8 が鳴らす席 = Overdub が刻む席 = `[◎ P]` が開く席
 //!   - 鍵盤の持ち替え（Kbd の席を選ぶ）でドラムの演奏先は奪われない
 
+import AudioToolbox
 import Foundation
 import StoryKit
 import Testing
@@ -329,4 +330,36 @@ struct DrumTargetSwitchTests {
         #expect(box.hits.map(\.0) == [32, 32, 26])
         #expect(box.hits[1].1 == 0x89 && box.hits[1].2 == 36 && box.hits[1].3 == 0)
     }
+
+    @Test("発音の途中（trace の中）で演奏先が替わっても、旧い席には On → Off の順で届き Note On が残らない")
+    func switchDuringDeliveryLeavesNoStuckNote() {
+        final class Sent: @unchecked Sendable {
+            var a: [[UInt8]] = []
+            var b: [[UInt8]] = []
+        }
+        let sent = Sent()
+        func target(_ id: String, _ record: @escaping @Sendable ([UInt8]) -> Void) -> MIDIDeliveryTarget {
+            let block: AUScheduleMIDIEventBlock = { _, _, count, bytes in
+                record(Array(UnsafeBufferPointer(start: bytes, count: count)))
+            }
+            return MIDIDeliveryTarget(
+                identityToken: AnyHashable(id), midiStages: [],
+                sinks: [.init(scheduleBlock: block, instrument: nil)])
+        }
+        let a = target("T33") { sent.a.append($0) }
+        let b = target("T27") { sent.b.append($0) }
+        let router = MIDIRouter()
+        router.setDrumsTarget(delivery: a, track: 32)
+        var switched = false
+        router.setTraceHandler { _ in
+            guard !switched else { return }
+            switched = true
+            router.setDrumsTarget(delivery: b, track: 26)  // 発音の直後に席が替わる
+        }
+        router.routeFingerDrum(0x99, 36, 110, deviceID: "fgdp")
+        router.routeFingerDrum(0x89, 36, 0, deviceID: "fgdp")
+        #expect(sent.a == [[0x99, 36, 110], [0x89, 36, 0]], "旧い席は On のあとに Off で閉じる")
+        #expect(sent.b == [[0x89, 36, 0]], "離した Off は新しい席へ（無害）")
+    }
+
 }

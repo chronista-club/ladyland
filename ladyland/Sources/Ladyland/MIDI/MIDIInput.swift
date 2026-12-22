@@ -243,6 +243,15 @@ final class MIDIRouter: @unchecked Sendable {
 
     private func sendDevice(_ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8) {
         lock.lock()
+        recordDeviceVoiceLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
+        lock.unlock()
+        target?.sendMIDIEvent(status, data1: data1, data2: data2)
+    }
+
+    /// 発音帳簿（`deviceVoices`）への登録だけ（ロック下で呼ぶ）
+    private func recordDeviceVoiceLocked(
+        _ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8
+    ) {
         let key = target?.identityToken
         var voice = deviceVoices[deviceID]?[key] ?? VoiceState(target: target)
         switch status & 0xf0 {
@@ -255,8 +264,24 @@ final class MIDIRouter: @unchecked Sendable {
         default: break
         }
         deviceVoices[deviceID, default: [:]][key] = voice
+    }
+
+    /// drums 経路の送信を直列にする（`lock` → `drumDeliveryLock` の順でだけ取る。逆順は取らない）。
+    /// ⚠️ 送り先の読み取り・帳簿登録（`lock` の中）と送信の間に `setDrumsTarget` が割り込むと、
+    /// 旧い席の Note Off が先に届き、遅れた Note On が旧い席に残る（Gate / Loop が鳴りっぱなし）。
+    /// `lock` を離す前にこちらを取り、`setDrumsTarget` の Note Off も同じ順で送ることで、
+    /// 旧い席には必ず On → Off の順で届く
+    private let drumDeliveryLock = NSLock()
+
+    /// drums 経路の発音（`lock` を握った状態で呼ぶ。戻るときには `lock` を離している）
+    private func deliverDrumLocked(
+        _ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8
+    ) {
+        recordDeviceVoiceLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
+        drumDeliveryLock.lock()
         lock.unlock()
         target?.sendMIDIEvent(status, data1: data1, data2: data2)
+        drumDeliveryLock.unlock()
     }
 
     /// 入力 gate を閉じ、その callback が戻ってから呼ぶ。結線先の割当は変えない。
@@ -686,8 +711,11 @@ final class MIDIRouter: @unchecked Sendable {
                 }
             }
         }
+        // 発音と同じ順（`lock` → `drumDeliveryLock`）で取る — 割り込まれた Note On より先に Off を届けない
+        drumDeliveryLock.lock()
         lock.unlock()
         for (status, note) in releases { oldTarget?.sendOrphanRelease(status, data1: note, data2: 0) }
+        drumDeliveryLock.unlock()
     }
 
     /// 顔つまみの横取り対象 CC と受け口を更新する（選択・ロード・割当変更時）
@@ -1170,9 +1198,8 @@ final class MIDIRouter: @unchecked Sendable {
         }
         let target = drumsTarget
         observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
-        lock.unlock()
+        deliverDrumLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
         trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
-        sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
     }
 
     /// FGDP-50 など汎用フィンガードラムパッド → drums 経路。
@@ -1182,9 +1209,8 @@ final class MIDIRouter: @unchecked Sendable {
         let trace = traceHandler
         let target = drumsTarget
         observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
-        lock.unlock()
+        deliverDrumLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
         trace?(.fingerDrum(status: status, data1: data1, data2: data2, hasTarget: target != nil))
-        sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
     }
 }
 
