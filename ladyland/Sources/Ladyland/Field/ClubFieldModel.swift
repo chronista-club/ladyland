@@ -128,7 +128,8 @@ struct ClubFieldAddress: Equatable, Sendable {
 struct ClubFieldConfig: Equatable, Sendable {
     let enabled: Bool
     let address: ClubFieldAddress
-    let target: ClubFieldTarget
+    let explicitTarget: ClubFieldTarget?
+    var target: ClubFieldTarget { explicitTarget ?? .defaultStudio }
 
     static func resolve(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -147,19 +148,13 @@ struct ClubFieldConfig: Equatable, Sendable {
             address = .defaultValue
         }
 
-        let target: ClubFieldTarget
-        if let rawTarget = environment["LADYLAND_FIELD_TARGET"], !rawTarget.isEmpty {
-            if let parsed = ClubFieldTarget(rawTarget) {
-                target = parsed
-            } else {
-                NSLog("field: LADYLAND_FIELD_TARGET が不正（%@）— 既定 #studio を使用", rawTarget)
-                target = .defaultStudio
-            }
-        } else {
-            target = .defaultStudio
+        let rawTarget = environment["LADYLAND_FIELD_TARGET"]
+        let explicitTarget = rawTarget.flatMap(ClubFieldTarget.init)
+        if let rawTarget, !rawTarget.isEmpty, explicitTarget == nil {
+            NSLog("field: LADYLAND_FIELD_TARGET が不正（%@）— 入場先を自動検出", rawTarget)
         }
 
-        return ClubFieldConfig(enabled: enabled, address: address, target: target)
+        return ClubFieldConfig(enabled: enabled, address: address, explicitTarget: explicitTarget)
     }
 }
 

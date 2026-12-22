@@ -6,14 +6,14 @@
 
 ## Abstract
 
-リポジトリ直下の旧 `field/`（同梱 `Helpers/fieldd` と `ladyland.field` 独自プロトコル）を撤去し、Ladyland を **`club-field`（`club.chronista.field`）の純粋な Slave クライアント** に刷新する。`Ladyland` と `DarkNight` が同じローカル `club-field`（既定 `[::1]:7879`、対象 `#studio` または `@<owner>#<name>`）に同格の Slave として入り、変動駆動で状態を共有する。
+リポジトリ直下の旧 `field/`（同梱 `Helpers/fieldd` と `ladyland.field` 独自プロトコル）を撤去し、Ladyland を **`club-field`（`club.chronista.field`）の純粋な Slave クライアント** に刷新する。`Ladyland` と `DarkNight` が同じローカル `club-field`（既定 `[::1]:7879`）に同格の Slave として入り、変動駆動で状態を共有する。
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph ClubField["club-field Daemon (QUIC :7879)"]
-        Origin["Origin (#studio / @anycreative#anycreative-hq)<br/>place: local | cloud"]
+        Origin["Origin (#hq / @anycreative#anycreative-hq)<br/>place: local | cloud"]
     end
 
     subgraph Ladyland["Ladyland (Swift)"]
@@ -28,7 +28,7 @@ flowchart LR
     Stems["AppState.fieldSoundStems()<br/>(4 パート束ね)"] --> Planner
     Planner -->|"sound.{guitar,bass,drums,kbd} / .pulse / .cue<br/>(changed only)"| Link
     Link -->|"ssot: ClubFieldSSOTSnapshot"| Compose["Compose ◈ FIELD / Vision カード"]
-    Link <-->|"presence (Join/Set) + feed (Update)"| Origin
+    Link <-->|"presence (List/Join/Set) + feed (Update)"| Origin
     DNSlave <-->|"presence (Join/Set) + feed (Update)"| Origin
 ```
 
@@ -39,7 +39,8 @@ flowchart LR
 - **環境変数**:
   - `LADYLAND_FIELD`: `"0"` で無効化（既定 ON）。旧 `LADYLAND_FIELD_SPAWN` は同梱 `fieldd` 廃止に伴い撤去。
   - `LADYLAND_FIELD_ADDR`: 接続先 `host:port` または `[IPv6]:port`（既定 `[::1]:7879` — `floor-burst` の `127.0.0.1:7880` と非衝突、かつ `lnx-server.toml` の `[[servers]]` が参照する Field エンドポイント `localhost:7879` と一致）。不正値はログ警告の上で既定値へフォールバック。
-  - `LADYLAND_FIELD_TARGET`: 入場先 Field アドレス（既定 `#studio`）。不正値はログ警告の上で既定値へフォールバック。
+  - `LADYLAND_FIELD_TARGET`: 入場先 Field アドレス。有効な明示指定があれば `List` を呼ばずに入場する。未指定・空文字は自動検出。不正値は警告を記録して自動検出する。
+  - 自動検出では接続先の `presence.List` に `{}` を送ってから `Join` する。応答の `fields` から空の `name` を除き、手元 Field（`owner == ""`）の先頭を優先する。手元 Field がなければ有効な先頭を使う。候補がないか `List` が失敗したら互換用の `#studio` に入る。リクエスト自体が失敗した場合は `presence` を開き直す。
 - **アドレス構文 (`ClubFieldTarget`)**:
   - `#<name>` → `owner = ""`, `name = "<name>"`（未ログイン・手元既定）
   - `@<owner>#<name>` → `owner = "<owner>"`, `name = "<name>"`（例: `@anycreative#anycreative-hq`）
@@ -71,6 +72,8 @@ flowchart LR
 ### 4. SSOT 投影（`ClubFieldSSOTSnapshot`）
 
 `FieldLink.remoteSlots` を `ClubFieldSSOTSnapshot.extract` で純粋にデコードし、`FieldLink.ssot` として Compose の Vision カード・FIELD カードへ渡す。壊れた slot・欠けたキーは lnx `FieldSSOTProjection.extract` と同じ既定値（`level` 0、`peak` は `level`、`blackout` / `released` は false）か nil に倒す。
+
+Compose の `◈ FIELD` カードは実際に Join した正規アドレス（例 `#hq`）とスコープを表示する。切断中も直近の入場先を表示し、まだ入場していないときは明示指定または `#studio` を表示する。
 
 > **D18 準拠**: `club-field` の `presence`（`Join` / `Set`）は JSON 経路を通るため、送出値は整形空白を含まない compact JSON としてエンコードする。
 

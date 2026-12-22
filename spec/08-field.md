@@ -20,7 +20,7 @@ Ladyland は独自 Field サーバ（旧 `fieldd`）を同梱・自動起動せ�
 
 - 旧 `field/`（独自 `fieldd` および `Helpers/fieldd` 同梱・自動 `spawn`）の廃止
 - Field 指定アドレス **`#<name>`** / **`@<owner>#<name>`**（`@local` 等の予約語は置かない）
-- ローカル `club-field`（既定 `[::1]:7879`、対象既定 `#studio`）への `UnisonClient` Slave 参加
+- ローカル `club-field`（既定 `[::1]:7879`）への `UnisonClient` Slave 参加。入場先は明示指定または `presence.List` で決める
 - 変動駆動での slot 送出（`sound.{guitar,bass,drums,kbd}`、`.pulse`、`.cue`）および手元 Slave からの他メンバー slot（`vision.camera` / `vision.light` / 他ピアの `.cue`）参照
 - 4 段階スコープ（Loopback / LAN / Hub Shared / Hub Public）の判定と表示
 - `club-field` 不在時の無音影響ゼロ・5 秒間隔の静かな再接続、`LADYLAND_FIELD=0` 退避路の維持
@@ -53,6 +53,9 @@ Ladyland は独自 Field サーバ（旧 `fieldd`）を同梱・自動起動せ�
 - Ladyland は `fieldd` プロセスを起動・終了させない。
 - 接続先 Field が未起動または切断された場合もオーディオ処理には一切影響を与えず、約 5 秒間隔で静かに再接続を試みる。
 - `LADYLAND_FIELD=0` 指定時は接続試行を行わない。
+- 有効な `LADYLAND_FIELD_TARGET` を明示指定した場合はその Field に直接 Join する。未指定・空文字・不正値の場合は `Join` 前に `presence.List`（入力 `{}`）で自動検出する。不正値は警告を記録する。
+- `List` の応答順に、`name` が空でない手元 Field（`owner == ""`）の先頭を選ぶ。手元 Field がなければ `name` が空でない先頭を選ぶ。候補がない、応答が不正、またはリクエストが失敗した場合は互換用の `#studio` に Join する。リクエストが失敗した場合は `presence` を開き直してから Join する。
+- Compose の `◈ FIELD` カードは入場先の正規アドレスとスコープを表示し、切断中も直近の入場先を保持する。初回入場前は明示指定または `#studio` を表示する。
 
 ### REQ-FIELD-003: 変動駆動の Slot 同期
 

@@ -19,6 +19,29 @@ struct ClubFieldInfo: Codable, Sendable, Equatable {
 enum ClubFieldProtocol {
     static let presenceChannel = "presence"
     static let feedChannel = "feed"
+    static let listMethod = "List"
+
+    private struct ListReply: Decodable {
+        struct Entry: Decodable {
+            let owner: String
+            let name: String
+        }
+
+        let fields: [Entry]
+        let error: String?
+    }
+
+    static func targetFromListReply(_ data: Data) -> ClubFieldTarget {
+        guard let reply = try? JSONDecoder().decode(ListReply.self, from: data),
+              reply.error?.isEmpty != false
+        else { return .defaultStudio }
+
+        let candidates = reply.fields.filter { !$0.name.isEmpty }
+        guard let entry = candidates.first(where: { $0.owner.isEmpty }) ?? candidates.first else {
+            return .defaultStudio
+        }
+        return ClubFieldTarget(owner: entry.owner, name: entry.name)
+    }
 
     private struct JoinPayload: Encodable {
         let owner: String
@@ -53,12 +76,31 @@ enum ClubFieldProtocol {
     /// ⚠️ `Join` 応答より先にサーバから `feed` stream が開かれるため、必ず `FeedAcceptor.register` を先行させる。
     static func join(
         connection: Connection,
-        target: ClubFieldTarget,
+        target explicitTarget: ClubFieldTarget?,
         feedPatience: Duration = UnisonSync.feedPatience
     ) async throws -> (info: ClubFieldInfo, slave: ConnectedSlave) {
-        let acceptor = await FeedAcceptor.register(on: connection, channel: feedChannel)
-        let presence = try await connection.openRawChannel(presenceChannel)
+        var presence = try await connection.openRawChannel(presenceChannel)
         do {
+            let target: ClubFieldTarget
+            if let explicitTarget {
+                target = explicitTarget
+            } else {
+                do {
+                    // Join にも時間を残せるよう、一覧には別の期限を設ける。
+                    let reply = try await presence.requestRaw(
+                        method: listMethod, payload: Data("{}".utf8), timeout: .seconds(2)
+                    )
+                    target = targetFromListReply(reply)
+                } catch {
+                    // 旧サーバーは未知メソッドで stream を閉じることがある。
+                    await presence.close()
+                    try Task.checkCancellation()
+                    presence = try await connection.openRawChannel(presenceChannel)
+                    target = .defaultStudio
+                }
+            }
+
+            let acceptor = await FeedAcceptor.register(on: connection, channel: feedChannel)
             let requestData = try encodeJoinRequest(target: target)
             let replyData = try await presence.requestRaw(
                 method: UnisonSync.joinMethod,

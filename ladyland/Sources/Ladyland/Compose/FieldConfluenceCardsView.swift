@@ -84,7 +84,7 @@ struct FieldSSOTCardView: View {
 
     var body: some View {
         let ssot = fieldLink.ssot
-        let target = fieldLink.config.target
+        let target = fieldLink.effectiveTarget
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Text("◈ FIELD")
