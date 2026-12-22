@@ -187,7 +187,12 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
         auAudioUnit.requestViewController { [weak self] viewController in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.requesting.remove(id)
+                // close(for:) 済み（Workspace 切替・複製など）の遅れて届いた VC は捨てる — 孤児ウィンドウや
+                // 同じ UUID の別ノードへ死んだ VC を紐付けない（Santa R2-5）
+                guard self.requesting.remove(id) != nil else {
+                    _ = self.promoteWhenReady.remove(id)
+                    return
+                }
                 let promoted = self.promoteWhenReady.remove(id) != nil
                 let wantsVisible = visible || promoted
 

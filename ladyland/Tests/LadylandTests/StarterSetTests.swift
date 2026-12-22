@@ -13,7 +13,8 @@ struct StarterSetTests {
     ) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let storyURL = directory.appendingPathComponent("story.kdl")
+        // Story は Workspace ごと（design/22）— 空 DB のアクティブは hq
+        let storyURL = WorkspacePaths.storyURL(slug: "hq", supportDirectory: directory)
         let app = AppState(automaticallyLoadsStarterSet: autoLoad, supportDirectory: directory)
         let database = try RackDatabase.inMemory()
         try await test(app, database, storyURL)

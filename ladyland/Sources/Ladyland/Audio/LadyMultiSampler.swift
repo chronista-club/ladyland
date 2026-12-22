@@ -18,6 +18,7 @@
 //! 複数 Zone は同じソース（記述子 1 つ）を共有する — 26 パッドに切り出しても複製しない。
 
 import AVFoundation
+import os
 import AppKit
 import BuiltinDSP
 import CoreMIDI
@@ -129,8 +130,15 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     private var controlThread: Thread?
     private let wake = DispatchSemaphore(value: 0)
 
-    /// 再サンプリング / Bounce の書き出し先（テストで差し替える）
-    var samplesDirectory: URL = MultiSamplerWAV.defaultSamplesDirectory
+    /// 再サンプリング / Bounce の書き出し先（Workspace ごと — design/22。テストで差し替える）。
+    /// main が書き、制御スレッドが読む。⚠️ `lock` とは**別のロック** — `finishResample` は `lock` を
+    /// 握ったままここを読むので、同じ非再帰ロックを取ると自己デッドロックする
+    private let samplesDirectoryStorage = OSAllocatedUnfairLock<URL>(
+        initialState: MultiSamplerWAV.defaultSamplesDirectory)
+    var samplesDirectory: URL {
+        get { samplesDirectoryStorage.withLock { $0 } }
+        set { samplesDirectoryStorage.withLock { $0 = newValue } }
+    }
     private var markSnapStorage: MarkSnap = .zeroCross
     /// A2 MARK の頭出し補正（UI が書き、制御スレッドが読む）
     var markSnap: MarkSnap {

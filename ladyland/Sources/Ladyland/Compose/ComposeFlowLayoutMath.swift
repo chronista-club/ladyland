@@ -261,8 +261,11 @@ enum ComposeFlowLayoutMath {
     }
 
     /// トラックをパートの所属に数えるか: 音源または FX を搭載済み、カスタム名付き、または現在選択中
-    static func isPerformerVisible(hasNodes: Bool, hasCustomName: Bool, isSelected: Bool) -> Bool {
-        hasNodes || hasCustomName || isSelected
+    /// `hasExplicitPart` = `+ トラック` でパートに足した空席（選択を外しても演者に見え続ける — design/22 §UI 2）
+    static func isPerformerVisible(
+        hasNodes: Bool, hasCustomName: Bool, hasExplicitPart: Bool = false, isSelected: Bool
+    ) -> Bool {
+        hasNodes || hasCustomName || hasExplicitPart || isSelected
     }
 
     /// トラック群を**常に 4 つ**の演者パートコンテナへ束ねる（`BandPart.allCases` 順）。

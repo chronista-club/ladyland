@@ -76,8 +76,8 @@ struct LadyMultiSamplerView: View {
                                        "~/Music/Ladyland/Bounces に録音がありません",
                                        "Keine Aufnahmen in ~/Music/Ladyland/Bounces"))
                 }
-                ForEach(files, id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent) { load(url, to: nil) }
+                ForEach(files, id: \.self) { entry in
+                    Button(entry.title) { load(entry.url, to: nil) }
                 }
             }
             .frame(width: 96)
@@ -103,19 +103,9 @@ struct LadyMultiSamplerView: View {
         .padding(CreoUITokens.spacingS)
     }
 
-    private func bounceFiles() -> [URL] {
-        let directory = MultiSamplerWAV.bouncesDirectory
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls
-            .filter { ["wav", "aif", "aiff", "caf"].contains($0.pathExtension.lowercased()) }
-            .sorted {
-                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return a > b
-            }
-            .prefix(30)
-            .map { $0 }
+    /// `Bounces/` 直下 + 全 Workspace サブフォルダ（`Bounces/<slug>/`）を横断（design/22）
+    private func bounceFiles() -> [BounceEntry] {
+        BounceScanner.scan(MultiSamplerWAV.bouncesDirectory)
     }
 
     /// 長尺は変換に時間がかかるので main の外で読む

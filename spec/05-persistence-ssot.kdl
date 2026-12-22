@@ -127,6 +127,84 @@ spec "ladyland-persistence" version="1.0.0" status="implemented" {
     }
 
     // =========================================================================
+    // 第 2 層（v18）: マルチ Workspace — 共有層と分離層（design/22、2026-12-22）
+    // =========================================================================
+    layer "schema-workspaces" migration="v18-workspaces" supersedes-table="rackState" {
+
+        table "workspace" role="作業場のメタデータ" {
+            column "id" type="text" pk=#true       // = 作成時の slug。以後不変
+            column "slug" type="text" unique=#true // [a-z0-9-]+。Story / Bounces / Samples の置き場の鍵
+            column "name" type="text"              // 表示名（変更可 — slug は動かない）
+            column "isArchived" type="boolean"
+            column "sortOrder" type="integer"
+            column "createdAt" type="datetime"
+            column "updatedAt" type="datetime"
+        }
+
+        // ── 共有層（Workspace を切り替えても維持）──
+        table "appSettings" cardinality="単一行" scope="global" {
+            column "id" type="integer" pk=#true check="id = 1"
+            column "activeWorkspaceID" type="text"
+            column "ledFeedback" type="boolean?"
+            column "pedalMode" type="text?"
+            column "pedalInverted" type="boolean?"
+            column "keystage" type="text?" encoding="json"
+            column "rotoColors" type="text?" encoding="json"
+            column "theme" type="text?"
+        }
+        shared "blob"   // 全 Workspace 横断の sha256 重複排除
+        shared "draft"  // Track Drafts 棚は全 Workspace 共有（席 index ごとの棚）
+
+        // ── 分離層（切り替えると丸ごと入れ替わる）──
+        table "workspaceState" scope="per-workspace" {
+            column "workspaceID" type="text" pk=#true references="workspace"
+            column "trackCount" type="integer"
+            column "selected" type="integer"
+            column "outputDeviceUID" type="text?"
+            column "masterGain" type="double?"
+            column "masterFXConfigured" type="boolean?"
+            column "internalBPM" type="double?"     // v18 で初めて永続化（既定 120）
+            column "tempoSync" type="boolean?"
+            column "keyRoot" type="integer?"
+            column "keyScale" type="text?"
+            column "synthInput1Slot" type="integer?"
+            column "secondKeyboardSlot" type="integer?"
+            column "miniLabSlot" type="integer?"
+            column "lpd8KnobJack" type="text?"
+            column "drumOrbits" type="text?" encoding="json"
+        }
+        table "slot" pk="(workspaceID, slotIndex)" scope="per-workspace"
+        table "bus" pk="(workspaceID, busIndex)" scope="per-workspace"
+        table "pluginNode" pk="(workspaceID, ownerKind, ownerID, chain, position)" {
+            // slot / default / bus / master は Workspace のスコープ。draft の FX チェーンは共有棚なので workspaceID = ''
+            rule "draft-nodes-live-in-shared-scope"
+        }
+
+        // 保存・読み込みは「appSettings.activeWorkspaceID の Workspace」に透過的に向く（API は v17 と同じ save / load）
+        rule "save-load-target-active-workspace"
+        // 軽い保存の stateHash 引き継ぎと pluginNode の置換は「この Workspace + 共有棚」の行だけ。他 Workspace の行に触れない
+        rule "light-save-scoped-to-active-and-shared"
+        // 共有棚の削除は snapshot が覆う席（0...trackCount）の範囲だけ
+        rule "draft-deletion-limited-to-covered-seats"
+        // 切替先に状態行が無ければクリーン行を作ってから開く（棚が載らないラックを保存して共有棚を消さない）
+        rule "activation-ensures-state-row"
+        // blob GC の参照集合は全 Workspace（アーカイブ済み含む）+ 共有棚の和集合。workspaceID で絞らない
+        rule "gc-across-all-workspaces"
+
+        migration "v17-to-v18" {
+            when "rackState に行がある（アップグレード起動）" {
+                step "既存の rackState / slot / bus / pluginNode を丸ごと archived-studio（isArchived）へ"
+                step "hq / studio を 0 トラックのクリーン状態行で作る（load() は nil にならない = スターター自動投入なし）"
+                step "activeWorkspaceID = hq。共通設定は appSettings へ"
+            }
+            when "空 DB" {
+                step "hq（アクティブ）と studio を作る。状態行はまだ無い = load() は nil（初回起動のスターター投入の合図）"
+            }
+            step "rackState を drop（旧テーブルは残さない — 中身は archived-studio にある）"
+        }
+    }
+
+    // =========================================================================
     // 第 3 層: 運用 — 誰がいつ書くか
     // =========================================================================
     layer "lifecycle" {
@@ -134,7 +212,7 @@ spec "ladyland-persistence" version="1.0.0" status="implemented" {
         // 競合を「解決」せず存在させない構造（mako 裁定 2026-08-01
         // 「データアクセスをチョッパヤかつ、並行性の競合は気にしたくない」）
         rule "no-conflict-by-construction" {
-            detail "演奏中の正はメモリの InstrumentRack。DB を読むのは起動時の 1 回だけ → read/write 競合が原理的に起きない"
+            detail "演奏中の正はメモリの InstrumentRack。DB を読むのは起動時と明示的な Workspace 切替時だけ（演奏・描画中は読まない）→ read/write 競合が原理的に起きない"
             detail "書き手は DatabaseQueue 1 本（GRDB が直列化を保証）"
             detail "blob は不変・内容アドレスなので上書き競合が無い"
         }
@@ -142,7 +220,7 @@ spec "ladyland-persistence" version="1.0.0" status="implemented" {
         // 二層保存は**維持**する。fullState を AU に問い合わせるコストは
         // 保存層と無関係で安くならない（design/06 §8「パツパツ」の真犯人）
         save-tier "light" trigger="選択 / 音量 / 並び替え / 割当 など 18 経路" {
-            writes "目録の行だけ（rackState / slot / draft）"
+            writes "目録の行だけ（workspaceState / appSettings / slot / bus / pluginNode / draft。旧 rackState は v18 で廃止）"
             touches-au #false
             touches-blobs #false
             // blob を書いていないので stateHash を NULL で上書きしてはいけない。

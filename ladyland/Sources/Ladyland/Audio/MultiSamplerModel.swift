@@ -10,6 +10,7 @@
 
 import AVFoundation
 import Foundation
+import os
 
 // MARK: - FGDP-50 の 26 パッド
 
@@ -535,11 +536,24 @@ enum MultiStarterKit {
 enum MultiSamplerWAV {
     enum Failure: Error { case format, buffer }
 
-    /// `~/Music/Ladyland/Samples`（Bounce / Resample の書き出し先）
-    static var defaultSamplesDirectory: URL {
+    /// `~/Music/Ladyland/Samples`（Workspace 導入前の Bounce / Resample の書き出し先）
+    static var legacySamplesDirectory: URL {
         FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Ladyland", isDirectory: true)
             .appendingPathComponent("Samples", isDirectory: true)
+    }
+
+    private static let workspaceSamples = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
+    /// 新しく生まれる Finger Sampler 50 の書き出し先 = アクティブ Workspace の
+    /// `~/Music/Ladyland/Workspaces/<slug>/Samples/`（未設定なら旧 `Samples/`）。design/22
+    static var defaultSamplesDirectory: URL {
+        workspaceSamples.withLock { $0 } ?? legacySamplesDirectory
+    }
+
+    /// AppState が Workspace の切替ごとに差し込む（既にロード済みの個体は AppState が直接更新する）
+    static func setWorkspaceSamplesDirectory(_ url: URL?) {
+        workspaceSamples.withLock { $0 = url }
     }
 
     /// `~/Music/Ladyland/Bounces`（Master WAV Bounce の保存先 = セッション録音の置き場）

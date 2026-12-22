@@ -36,11 +36,13 @@ struct LlDataSnapshot {
 
     // MARK: - 書き出し
 
-    static func fileName(for date: Date) -> String {
+    /// 既定の書き出し名。`workspace` = アクティブ Workspace の slug（どの作業場の写しか分かる — design/22）
+    static func fileName(for date: Date, workspace: String? = nil) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        return "lldata-snapshot-\(formatter.string(from: date)).kdl"
+        let scope = workspace.map { "\($0)-" } ?? ""
+        return "lldata-snapshot-\(scope)\(formatter.string(from: date)).kdl"
     }
 
     private static let timestampFormatter: ISO8601DateFormatter = {

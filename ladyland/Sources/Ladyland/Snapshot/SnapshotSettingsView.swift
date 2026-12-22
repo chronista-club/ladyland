@@ -160,7 +160,7 @@ struct SnapshotSettingsView: View {
     private func exportSnapshot() {
         let panel = NSSavePanel()
         panel.prompt = language.text("Export", "書き出す", "Exportieren")
-        panel.nameFieldStringValue = LlDataSnapshot.fileName(for: Date())
+        panel.nameFieldStringValue = LlDataSnapshot.fileName(for: Date(), workspace: appState.activeWorkspace?.slug)
         panel.allowedContentTypes = []
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
