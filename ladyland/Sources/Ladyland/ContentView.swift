@@ -1257,11 +1257,6 @@ struct CatalogMenu: View {
     let onLoad: (InstrumentComponent) -> Void
     var onActivateDraft: (Draft) -> Void = { _ in }
 
-    private var byManufacturer: [(String, [InstrumentComponent])] {
-        Dictionary(grouping: catalog, by: \.manufacturer)
-            .sorted { $0.key < $1.key }
-    }
-
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
@@ -1269,34 +1264,30 @@ struct CatalogMenu: View {
     }()
 
     var body: some View {
-        Menu {
-            // 棚（新しい順）— 選ぶと着替える。今の姿は暗黙で棚に入るので無損失
-            if !drafts.isEmpty {
-                Section(language.text("Drafts", "ドラフト", "Entwürfe")) {
-                    ForEach(drafts.reversed()) { draft in
-                        Button("\(draft.name)  \(Self.timeFormatter.string(from: draft.savedAt))") {
-                            onActivateDraft(draft)
-                        }
-                    }
-                }
-                Divider()
+        Text(current ?? language.text("(empty)", "（空き）", "(leer)"))
+            .font(LadylandFont.body)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundColor(current == nil ? theme.textTertiary : theme.textPrimary)
+            .withPopUpMenuIndicator()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // AppKit NSMenu（クリック時に 1 回だけ組む）。メーター付きカードの再描画でメーカー別の二段目が閉じない
+            .popUpMenu { menuItems() }
+    }
+
+    private func menuItems() -> [PopUpMenuItem] {
+        var items: [PopUpMenuItem] = []
+        // 棚（新しい順）— 選ぶと着替える。今の姿は暗黙で棚に入るので無損失
+        if !drafts.isEmpty {
+            items.append(.label(language.text("Drafts", "ドラフト", "Entwürfe")))
+            items += drafts.reversed().map { draft in
+                .action("\(draft.name)  \(Self.timeFormatter.string(from: draft.savedAt))") { onActivateDraft(draft) }
             }
-            ForEach(byManufacturer, id: \.0) { manufacturer, components in
-                Menu(manufacturer) {
-                    ForEach(components) { component in
-                        Button(component.name) { onLoad(component) }
-                    }
-                }
-            }
-        } label: {
-            Text(current ?? language.text("(empty)", "（空き）", "(leer)"))
-                .font(LadylandFont.body)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundColor(current == nil ? theme.textTertiary : theme.textPrimary)
+            items.append(.separator)
         }
-        .menuStyle(.borderlessButton)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        items += PluginCatalogMenu.items(
+            catalog, emptyHint: language.text("No Instruments", "音源なし", "Keine Instrumente"), onPick: onLoad)
+        return items
     }
 }
 

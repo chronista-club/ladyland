@@ -278,17 +278,18 @@ struct TrackOperationsBar: View {
                 partMenu
                 addMenu(
                     language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX"),
-                    catalog: appState.rack.midiFXCatalog
+                    catalog: { appState.rack.midiFXCatalog }
                 ) { appState.insertMIDIFX($0, into: slot) }
                 addMenu(
                     slot.instrumentNode == nil
                         ? language.text("+ Instrument", "+ 音源", "+ Instrument")
                         : language.text("Swap Instrument", "音源を差替", "Instrument tauschen"),
-                    catalog: appState.rack.catalog
+                    catalog: { appState.rack.catalog },
+                    isChecked: { [slot] comp in slot.instrumentNode.map { PluginCatalogMenu.matches(comp, $0) } ?? false }
                 ) { appState.load($0, into: slot) }
                 addMenu(
                     language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"),
-                    catalog: appState.rack.audioFXCatalog
+                    catalog: { appState.rack.audioFXCatalog }
                 ) { appState.insertAudioFX($0, into: slot) }
             }
             Spacer(minLength: 0)
@@ -309,32 +310,24 @@ struct TrackOperationsBar: View {
 
     /// パート移動（明示指定。「自動」で名前からの推論へ戻す）
     private var partMenu: some View {
-        Menu {
-            ForEach(BandPart.allCases) { part in
-                Button {
-                    appState.setTrackPart(slot, to: part)
-                } label: {
-                    if slot.explicitPart == part { Label(part.title, systemImage: "checkmark") } else { Text(part.title) }
-                }
-            }
-            Divider()
-            Button {
-                appState.setTrackPart(slot, to: nil)
-            } label: {
+        Text(language.text("Part ▸", "パート ▸", "Part ▸"))
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .fixedSize()
+            .popUpMenu(help: language.text("Move this track to another part", "このトラックを別のパートへ移す",
+                                           "Spur in einen anderen Part verschieben")) { [slot, appState, language] in
                 let inferred = BandPart.infer(
                     customName: slot.customName, instrumentName: slot.instrumentNode?.name,
                     isDrumSlot: slot.index == InstrumentRack.trackCount).title
-                let title = language.text("Auto (\(inferred))", "自動（\(inferred)）", "Auto (\(inferred))")
-                if slot.explicitPart == nil { Label(title, systemImage: "checkmark") } else { Text(title) }
+                return BandPart.allCases.map { part in
+                    PopUpMenuItem.action(part.title, checked: slot.explicitPart == part) { appState.setTrackPart(slot, to: part) }
+                } + [
+                    .separator,
+                    .action(language.text("Auto (\(inferred))", "自動（\(inferred)）", "Auto (\(inferred))"),
+                            checked: slot.explicitPart == nil) { appState.setTrackPart(slot, to: nil) },
+                ]
             }
-        } label: {
-            Text(language.text("Part ▸", "パート ▸", "Part ▸"))
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(language.text("Move this track to another part", "このトラックを別のパートへ移す", "Spur in einen anderen Part verschieben"))
     }
 
     private var muteSolo: some View {
@@ -357,31 +350,26 @@ struct TrackOperationsBar: View {
         .buttonStyle(.plain)
     }
 
+    /// メーカー別 2 段のカタログ（AppKit NSMenu。展開中の再描画で二段目が閉じない）
     private func addMenu(
-        _ title: String, catalog: [InstrumentComponent], onPick: @escaping (InstrumentComponent) -> Void
+        _ title: String,
+        catalog: @escaping @MainActor () -> [InstrumentComponent],
+        isChecked: @escaping (InstrumentComponent) -> Bool = { _ in false },
+        onPick: @escaping @MainActor (InstrumentComponent) -> Void
     ) -> some View {
-        Menu {
-            if catalog.isEmpty {
-                Text(language.text("Nothing Installed", "インストールなし", "Nichts installiert"))
+        Text(title)
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgBase))
+            .fixedSize()
+            .popUpMenu { [language] in
+                PluginCatalogMenu.items(
+                    catalog(), emptyHint: language.text("Nothing Installed", "インストールなし", "Nichts installiert"),
+                    isChecked: isChecked, onPick: onPick)
             }
-            let grouped = Dictionary(grouping: catalog, by: \.manufacturer)
-            ForEach(grouped.keys.sorted(), id: \.self) { vendor in
-                Menu(vendor) {
-                    ForEach(grouped[vendor] ?? []) { comp in
-                        Button(comp.name) { onPick(comp) }
-                    }
-                }
-            }
-        } label: {
-            Text(title)
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgBase))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 
     private var outputTitle: String {
@@ -393,57 +381,34 @@ struct TrackOperationsBar: View {
     }
 
     private var outputMenu: some View {
-        Menu {
-            Button {
-                appState.setTrackOutput(slot, to: .master)
-            } label: {
-                if slot.outputTarget == .master { Label("Master", systemImage: "checkmark") } else { Text("Master") }
+        Text(outputTitle)
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .fixedSize()
+            .popUpMenu(help: language.text("Output (Master or Bus 1–8)", "出力先（Master または Bus 1〜8）",
+                                           "Ausgang (Master oder Bus 1–8)")) { [slot, appState] in
+                TrackRoutingMenu.outputItems(slot: slot, appState: appState)
             }
-            Divider()
-            ForEach(appState.rack.buses) { bus in
-                Button {
-                    appState.setTrackOutput(slot, to: .bus(bus.index))
-                } label: {
-                    if slot.outputTarget == .bus(bus.index) {
-                        Label(bus.busName, systemImage: "checkmark")
-                    } else {
-                        Text(bus.busName)
-                    }
-                }
-            }
-        } label: {
-            Text(outputTitle)
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(language.text("Output (Master or Bus 1–8)", "出力先（Master または Bus 1〜8）", "Ausgang (Master oder Bus 1–8)"))
     }
 
     /// Aux Send の追加・解除（送出量はミキサー側で詰める。ここでは 0 ⇄ 既定量の切替）
     private var sendMenu: some View {
-        Menu {
-            ForEach(appState.rack.buses) { bus in
-                let level = slot.sends[bus.index] ?? 0
-                Button {
-                    appState.setTrackSend(slot, busIndex: bus.index, level: level > 0 ? 0 : Self.defaultSendLevel)
-                } label: {
-                    if level > 0 {
-                        Label("\(bus.busName)  \(Int(level * 100))%", systemImage: "checkmark")
-                    } else {
-                        Text(bus.busName)
+        Text(language.text("Send", "Send", "Send"))
+            .font(LadylandFont.chip)
+            .foregroundColor(theme.textSecondary)
+            .withPopUpMenuIndicator()
+            .fixedSize()
+            .popUpMenu(help: language.text("Aux Send to a Bus", "Bus への Aux Send", "Aux-Send an einen Bus")) { [slot, appState] in
+                appState.rack.buses.map { bus in
+                    let level = slot.sends[bus.index] ?? 0
+                    return PopUpMenuItem.action(
+                        level > 0 ? "\(bus.busName)  \(Int(level * 100))%" : bus.busName, checked: level > 0
+                    ) {
+                        appState.setTrackSend(slot, busIndex: bus.index, level: level > 0 ? 0 : Self.defaultSendLevel)
                     }
                 }
             }
-        } label: {
-            Text(language.text("Send", "Send", "Send"))
-                .font(LadylandFont.chip)
-                .foregroundColor(theme.textSecondary)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(language.text("Aux Send to a Bus", "Bus への Aux Send", "Aux-Send an einen Bus"))
     }
 
     /// Send を新しく立てたときの量（-12 dB 付近 — いきなり原音と同量で送らない）

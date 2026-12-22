@@ -22,19 +22,38 @@ struct LadyMultiSamplerView: View {
     @State private var dragAnchor: Double?
 
     var body: some View {
-        // 20fps の写し。ドットの減衰とカーソルが動くだけで、枠は描き直しても同じ絵
+        // 20fps の写し。毎 tick 動くのは波形カーソル・選択範囲・パッドのドット輝度だけ。
+        // 操作コントロール（上段・Snap・下段の Zone 編集）は Equatable な子 View にして、
+        // 自分の状態が変わった tick にしか body を回さない（メニュー / ピッカー / スライダーを 20fps で組み直さない）
         TimelineView(.periodic(from: .now, by: 0.05)) { _ in
             let snap = sampler.snapshot()
             VStack(alignment: .leading, spacing: 0) {
-                topBar(snap)
+                SamplerTopBar(
+                    state: SamplerTopBar.State(snap, message: message),
+                    sampler: sampler,
+                    onLoadBounce: { load($0, to: nil) },
+                    onOpen: { importTarget = nil; importing = true },
+                    onMessage: { message = $0 }
+                )
+                .equatable()
                 divider
                 HStack(alignment: .top, spacing: 0) {
-                    slicer(snap).frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        slicer(snap)
+                        SamplerSnapPicker(markSnap: sampler.markSnap, sampler: sampler).equatable()
+                    }
+                    .padding(CreoUITokens.spacingS)
+                    .frame(maxWidth: .infinity)
                     Rectangle().fill(theme.surfaceBorder).frame(width: 1)
                     padMap(snap).frame(width: 360)
                 }
                 divider
-                zoneEditor(snap)
+                SamplerZoneEditor(
+                    state: SamplerZoneEditor.State(snap),
+                    sampler: sampler,
+                    onMessage: { message = $0 }
+                )
+                .equatable()
             }
             .overlay(Rectangle().stroke(theme.surfaceBorder, lineWidth: 1))
         }
@@ -45,68 +64,6 @@ struct LadyMultiSamplerView: View {
     }
 
     private var divider: some View { Rectangle().fill(theme.surfaceBorder).frame(height: 1) }
-
-    // MARK: - 上段
-
-    private func topBar(_ snap: LadyMultiSampler.Snapshot) -> some View {
-        HStack(spacing: CreoUITokens.spacingS) {
-            Text(LadyMultiSampler.displayName).font(LadylandFont.bodyBold)
-            Picker("", selection: Binding(get: { snap.mode }, set: { sampler.setMode($0) })) {
-                Text("FLOW").tag(SamplerSurfaceMode.flow)
-                Text("PLAY").tag(SamplerSurfaceMode.play)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 140)
-            Text(snap.statusText)
-                .font(LadylandFont.caption)
-                .foregroundColor(snap.waitingForPad || snap.resampling ? theme.semanticWarningText : theme.textSecondary)
-                .lineLimit(1)
-            if snap.waitingForPad {
-                Button(language.text("Cancel", "取り消し", "Abbrechen")) { sampler.cancelWaiting() }
-                    .controlSize(.small)
-            }
-            Spacer(minLength: 0)
-            if let message {
-                Text(message).font(LadylandFont.caption).foregroundColor(theme.textTertiary).lineLimit(1)
-            }
-            Menu(language.text("Bounces", "Bounces", "Bounces")) {
-                let files = bounceFiles()
-                if files.isEmpty {
-                    Text(language.text("No recordings in ~/Music/Ladyland/Bounces",
-                                       "~/Music/Ladyland/Bounces に録音がありません",
-                                       "Keine Aufnahmen in ~/Music/Ladyland/Bounces"))
-                }
-                ForEach(files, id: \.self) { entry in
-                    Button(entry.title) { load(entry.url, to: nil) }
-                }
-            }
-            .frame(width: 96)
-            Button(language.text("Open…", "開く…", "Öffnen…")) { importTarget = nil; importing = true }
-            Button("Starter Kit") { sampler.loadStarterKit() }
-            Toggle("FGDP Local Off", isOn: Binding(
-                get: { !snap.localControlOn },
-                set: { off in
-                    if !sampler.setFGDPLocalControl(on: !off) {
-                        message = language.text("Finger Drum Pad is not connected", "Finger Drum Pad が見つかりません",
-                                                "Finger Drum Pad nicht verbunden")
-                    }
-                }))
-                .toggleStyle(.button)
-                .help(language.text("Send CC 122 (Local Control) to the FGDP-50. Sent only when you toggle.",
-                                    "FGDP-50 へ CC 122（Local Control）を送ります。トグルしたときだけ送ります。",
-                                    "Sendet CC 122 (Local Control) an das FGDP-50 – nur beim Umschalten."))
-            Button(snap.learningPad == nil ? "Pad Learn" : language.text("Stop Learn", "学習をやめる", "Lernen stoppen")) {
-                if snap.learningPad == nil { sampler.startPadLearn() } else { sampler.cancelPadLearn() }
-            }
-        }
-        .controlSize(.small)
-        .padding(CreoUITokens.spacingS)
-    }
-
-    /// `Bounces/` 直下 + 全 Workspace サブフォルダ（`Bounces/<slug>/`）を横断（design/22）
-    private func bounceFiles() -> [BounceEntry] {
-        BounceScanner.scan(MultiSamplerWAV.bouncesDirectory)
-    }
 
     /// 長尺は変換に時間がかかるので main の外で読む
     private func load(_ url: URL, to pad: FgdpPadID?) {
@@ -155,22 +112,7 @@ struct LadyMultiSamplerView: View {
             }
             waveform(snap)
                 .frame(height: 120)
-            HStack {
-                Text(language.text("Drag to select, then A2 (or click a pad) to assign.",
-                                   "ドラッグで範囲を選び、A2 → 下のパッドで割り当て。",
-                                   "Bereich ziehen, dann A2 und ein Pad."))
-                    .font(LadylandFont.caption).foregroundColor(theme.textTertiary)
-                Spacer(minLength: 0)
-                Picker("Snap", selection: Binding(get: { sampler.markSnap }, set: { sampler.markSnap = $0 })) {
-                    Text("Off").tag(LadyMultiSampler.MarkSnap.off)
-                    Text("Zero").tag(LadyMultiSampler.MarkSnap.zeroCross)
-                    Text("Transient").tag(LadyMultiSampler.MarkSnap.transient)
-                }
-                .frame(width: 180)
-                .controlSize(.small)
-            }
         }
-        .padding(CreoUITokens.spacingS)
     }
 
     private func waveform(_ snap: LadyMultiSampler.Snapshot) -> some View {
@@ -281,23 +223,181 @@ struct LadyMultiSamplerView: View {
         }
         .buttonStyle(.plain)
         .help("\(info.pad.rawValue) — note \(info.note)\(info.chokeGroup > 0 ? " / choke \(info.chokeGroup)" : "")")
-        .contextMenu {
-            Button(language.text("Assign File…", "ファイルを割り当て…", "Datei zuweisen…")) {
-                importTarget = info.pad; importing = true
-            }
-            Button(language.text("Clear", "空にする", "Leeren")) { sampler.clearPad(info.pad) }
+        .contextPopUpMenu { [sampler, language] in
+            [
+                .action(language.text("Assign File…", "ファイルを割り当て…", "Datei zuweisen…")) {
+                    importTarget = info.pad; importing = true
+                },
+                .action(language.text("Clear", "空にする", "Leeren")) { sampler.clearPad(info.pad) },
+            ]
+        }
+    }
+}
+
+// MARK: - 上段（Equatable — 自分の状態が変わった tick だけ組み直す）
+
+private struct SamplerTopBar: View, Equatable {
+    struct State: Equatable {
+        var mode: SamplerSurfaceMode
+        var statusText: String
+        var waitingForPad: Bool
+        var resampling: Bool
+        var localControlOn: Bool
+        var learningPad: FgdpPadID?
+        var message: String?
+
+        init(_ snap: LadyMultiSampler.Snapshot, message: String?) {
+            mode = snap.mode
+            statusText = snap.statusText
+            waitingForPad = snap.waitingForPad
+            resampling = snap.resampling
+            localControlOn = snap.localControlOn
+            learningPad = snap.learningPad
+            self.message = message
         }
     }
 
-    // MARK: - 下段: Zone 編集
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    let state: State
+    let sampler: LadyMultiSampler
+    let onLoadBounce: (URL) -> Void
+    let onOpen: () -> Void
+    let onMessage: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state && lhs.sampler === rhs.sampler
+    }
+
+    var body: some View {
+        HStack(spacing: CreoUITokens.spacingS) {
+            Text(LadyMultiSampler.displayName).font(LadylandFont.bodyBold)
+            Picker("", selection: Binding(get: { state.mode }, set: { sampler.setMode($0) })) {
+                Text("FLOW").tag(SamplerSurfaceMode.flow)
+                Text("PLAY").tag(SamplerSurfaceMode.play)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 140)
+            Text(state.statusText)
+                .font(LadylandFont.caption)
+                .foregroundColor(state.waitingForPad || state.resampling ? theme.semanticWarningText : theme.textSecondary)
+                .lineLimit(1)
+            if state.waitingForPad {
+                Button(language.text("Cancel", "取り消し", "Abbrechen")) { sampler.cancelWaiting() }
+                    .controlSize(.small)
+            }
+            Spacer(minLength: 0)
+            if let message = state.message {
+                Text(message).font(LadylandFont.caption).foregroundColor(theme.textTertiary).lineLimit(1)
+            }
+            bouncesButton
+            Button(language.text("Open…", "開く…", "Öffnen…"), action: onOpen)
+            Button("Starter Kit") { sampler.loadStarterKit() }
+            Toggle("FGDP Local Off", isOn: Binding(
+                get: { !state.localControlOn },
+                set: { off in
+                    if !sampler.setFGDPLocalControl(on: !off) {
+                        onMessage(language.text("Finger Drum Pad is not connected", "Finger Drum Pad が見つかりません",
+                                                "Finger Drum Pad nicht verbunden"))
+                    }
+                }))
+                .toggleStyle(.button)
+                .help(language.text("Send CC 122 (Local Control) to the FGDP-50. Sent only when you toggle.",
+                                    "FGDP-50 へ CC 122（Local Control）を送ります。トグルしたときだけ送ります。",
+                                    "Sendet CC 122 (Local Control) an das FGDP-50 – nur beim Umschalten."))
+            Button(state.learningPad == nil ? "Pad Learn" : language.text("Stop Learn", "学習をやめる", "Lernen stoppen")) {
+                if state.learningPad == nil { sampler.startPadLearn() } else { sampler.cancelPadLearn() }
+            }
+        }
+        .controlSize(.small)
+        .padding(CreoUITokens.spacingS)
+    }
+
+    /// `Bounces/` 直下 + 全 Workspace サブフォルダ（`Bounces/<slug>/`）を横断（design/22）。
+    /// ディスクを見るのはクリックした瞬間の 1 回だけ（平時の 20fps 写しではスキャンしない）
+    private var bouncesButton: some View {
+        Button {} label: {
+            HStack(spacing: 4) {
+                Text(language.text("Bounces", "Bounces", "Bounces"))
+                Spacer(minLength: 0)
+                PopUpMenuIndicator()
+            }
+        }
+        .frame(width: 96)
+        .popUpMenu { [language, onLoadBounce] in
+            let files = BounceScanner.scan(MultiSamplerWAV.bouncesDirectory)
+            guard !files.isEmpty else {
+                return [.label(language.text("No recordings in ~/Music/Ladyland/Bounces",
+                                             "~/Music/Ladyland/Bounces に録音がありません",
+                                             "Keine Aufnahmen in ~/Music/Ladyland/Bounces"))]
+            }
+            return files.map { entry in .action(entry.title) { onLoadBounce(entry.url) } }
+        }
+    }
+}
+
+// MARK: - Snap（Equatable）
+
+private struct SamplerSnapPicker: View, Equatable {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    let markSnap: LadyMultiSampler.MarkSnap
+    let sampler: LadyMultiSampler
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.markSnap == rhs.markSnap && lhs.sampler === rhs.sampler
+    }
+
+    var body: some View {
+        HStack {
+            Text(language.text("Drag to select, then A2 (or click a pad) to assign.",
+                               "ドラッグで範囲を選び、A2 → 下のパッドで割り当て。",
+                               "Bereich ziehen, dann A2 und ein Pad."))
+                .font(LadylandFont.caption).foregroundColor(theme.textTertiary)
+            Spacer(minLength: 0)
+            Picker("Snap", selection: Binding(get: { markSnap }, set: { sampler.markSnap = $0 })) {
+                Text("Off").tag(LadyMultiSampler.MarkSnap.off)
+                Text("Zero").tag(LadyMultiSampler.MarkSnap.zeroCross)
+                Text("Transient").tag(LadyMultiSampler.MarkSnap.transient)
+            }
+            .frame(width: 180)
+            .controlSize(.small)
+        }
+    }
+}
+
+// MARK: - 下段: Zone 編集（Equatable — フォーカス Zone が変わったときだけ組み直す）
+
+private struct SamplerZoneEditor: View, Equatable {
+    struct State: Equatable {
+        var pad: FgdpPadID?
+        var zone: MultiZone?
+        var sourceName: String?
+
+        init(_ snap: LadyMultiSampler.Snapshot) {
+            pad = snap.focusedPad
+            zone = snap.focusedZone
+            sourceName = snap.focusedPad.flatMap { pad in snap.pads.first { $0.pad == pad }?.sourceName }
+        }
+    }
+
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    let state: State
+    let sampler: LadyMultiSampler
+    let onMessage: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state && lhs.sampler === rhs.sampler
+    }
 
     @ViewBuilder
-    private func zoneEditor(_ snap: LadyMultiSampler.Snapshot) -> some View {
-        if let pad = snap.focusedPad, let zone = snap.focusedZone {
+    var body: some View {
+        if let pad = state.pad, let zone = state.zone {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                 HStack(spacing: CreoUITokens.spacingS) {
                     Text("\(pad.rawValue)").font(LadylandFont.bodyBold)
-                    Text(snap.pads.first { $0.pad == pad }?.sourceName ?? "—")
+                    Text(state.sourceName ?? "—")
                         .font(LadylandFont.caption).foregroundColor(theme.textSecondary).lineLimit(1)
                     Picker("", selection: binding(pad, zone, \.triggerMode)) {
                         ForEach(MultiTriggerMode.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -313,9 +413,9 @@ struct LadyMultiSamplerView: View {
                     Button(language.text("Bounce Slice to WAV", "スライスを WAV に Bounce", "Slice als WAV bouncen")) {
                         do {
                             let url = try sampler.bounceZoneToWAV(pad: pad)
-                            message = url.lastPathComponent
+                            onMessage(url.lastPathComponent)
                         } catch {
-                            message = error.localizedDescription
+                            onMessage(error.localizedDescription)
                         }
                     }
                 }
