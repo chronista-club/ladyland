@@ -17,8 +17,9 @@ struct PerformerFlowCanvasView: View {
     @ObservedObject var probe: SignalProbeController
     let isPerformanceLocked: Bool
 
-    /// Drum は鍵盤の選択（`rack.selected` = 0..<64）に乗らないので、Drum 席を見ていることだけを Compose が覚える
-    @State private var drumFocused = false
+    /// Drum は鍵盤の選択（`rack.selected` = 0..<64）に乗らない — Drum 席を見ていることは
+    /// `AppState.drumSeatFocused` が覚える（ドラムの演奏先の解決にも効くので Compose の外に置く）
+    private var drumFocused: Bool { appState.drumSeatFocused }
     /// 空パート（所属 0）を開いたとき — 選択トラックが居ないパートを展開する上書き
     @State private var partOverride: BandPart?
 
@@ -55,7 +56,6 @@ struct PerformerFlowCanvasView: View {
         }
         .background(Rectangle().fill(theme.surfaceBgBase))
         .onChange(of: appState.rack.selected) { _, _ in
-            drumFocused = false
             partOverride = nil
         }
     }
@@ -63,14 +63,18 @@ struct PerformerFlowCanvasView: View {
     // MARK: - 入力の組み立て（AppState → 純粋入力）
 
     /// 所属トラックに数える席: 稼働トラック（音源/FX 搭載・カスタム名）+ いま見ている席
+    /// + ドラムの演奏先（`+ トラック` で作った空の Drums 席が、鍵盤を持ち替えても `Drums` に見え続ける）
     @MainActor
     static func memberSlots(appState: AppState, drumFocused: Bool) -> [InstrumentSlot] {
         let rack = appState.rack
         let focus = drumFocused ? ComposeFlowLayoutMath.drumTrackIndex : rack.selected
+        let drumTarget = appState.activeDrumSlot
+        let showsDrumTarget = drumTarget.effectivePart == .drums
+            && (AppState.isActiveTrack(drumTarget) || drumTarget.explicitPart != nil)
         return (rack.slots + [rack.drumSlot]).filter { slot in
             ComposeFlowLayoutMath.isPerformerVisible(
                 hasNodes: !slot.allNodes.isEmpty, hasCustomName: slot.customName != nil,
-                isSelected: slot.index == focus)
+                isSelected: slot.index == focus || (showsDrumTarget && slot.index == drumTarget.index))
         }
     }
 
@@ -93,7 +97,8 @@ struct PerformerFlowCanvasView: View {
                 index: slot.index, title: PerformerContainerCardView.trackTitle(slot), part: slot.effectivePart,
                 output: slot.outputTarget, sendBuses: sends(slot.sends), modules: modules(slot))
         }
-        let performers = ComposeFlowLayoutMath.bundleParts(tracks, focusTrack: focusSlot.index)
+        let performers = ComposeFlowLayoutMath.bundleParts(
+            tracks, focusTrack: focusSlot.index, drumFocusTrack: appState.activeDrumTrackIndex)
         let buses = rack.buses.map { bus in
             ComposeBusInput(
                 index: bus.index, title: bus.busName, output: bus.outputTarget, sendBuses: sends(bus.sends),
@@ -205,19 +210,16 @@ struct PerformerFlowCanvasView: View {
 
     /// トラック切替ピル: 鍵盤の演奏対象と下段チェーン表示を切り替える（Drum 席 64 は Compose の中だけで覚える）
     private func selectTrack(_ slot: InstrumentSlot) {
+        partOverride = nil
         if slot.index == ComposeFlowLayoutMath.drumTrackIndex {
-            drumFocused = true
-            partOverride = nil
+            appState.focusDrumSlot()
         } else {
-            drumFocused = false
-            partOverride = nil
             appState.select(slot.index)
         }
     }
 
     private func addTrack(in part: BandPart) {
         guard !isPerformanceLocked, appState.addTrack(in: part) != nil else { return }
-        drumFocused = false
         partOverride = nil
     }
 

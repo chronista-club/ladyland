@@ -34,6 +34,9 @@ enum MidiRoute: Sendable, Equatable {
     case keyboard(status: UInt8, data1: UInt8, data2: UInt8, hasTarget: Bool)
     /// drums 経路（LPD8 → ドラムスロットへ）
     case drums(status: UInt8, data1: UInt8, data2: UInt8, hasTarget: Bool)
+    /// フィンガードラム経路（FGDP-50 → ドラムの演奏先へ。LPD8 の横取りは通らない）。
+    /// 送り先は `.drums` と同じ席だが、**発信元の名前を取り違えない**ために分ける
+    case fingerDrum(status: UInt8, data1: UInt8, data2: UInt8, hasTarget: Bool)
     /// 鍵盤 2（NCXse）経路 — 入力元ごとの送り先（2nd キーボード計画 ①）。
     /// ⚠️ **Keystage の帯の解釈は通らない** — NCXse の CC0/32/7 は Bank Select
     /// や音量であって席ではない（実測 2026-08-10。同じ番号でも面が違えば別物）
@@ -68,7 +71,7 @@ enum MidiTraceFormat {
     /// 同じ key が連続したら最後の行を置き換えて ×N を積む
     static func line(
         _ route: MidiRoute, selectedSlot: String, drumSlot: String,
-        secondSlot: String? = nil, miniLabSlot: String? = nil
+        secondSlot: String? = nil, miniLabSlot: String? = nil, fingerDrumName: String = "FGDP-50"
     ) -> (key: String?, text: String) {
         switch route {
         case .knob(let cc, let value) where cc == 128:
@@ -115,6 +118,9 @@ enum MidiTraceFormat {
         case .drums(let status, let d1, let d2, let hasTarget):
             let dest = hasTarget ? drumSlot : "(送り先なし)"
             return message(status, d1, d2, from: "LPD8", to: dest)
+        case .fingerDrum(let status, let d1, let d2, let hasTarget):
+            let dest = hasTarget ? drumSlot : "(送り先なし)"
+            return message(status, d1, d2, from: fingerDrumName, to: dest)
         case .secondKeyboard(let status, let d1, let d2, let hasTarget):
             let dest = hasTarget ? (secondSlot ?? selectedSlot) : "(送り先なし)"
             return message(status, d1, d2, from: "鍵盤2", to: dest)

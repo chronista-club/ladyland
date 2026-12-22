@@ -1,5 +1,5 @@
 #pragma once
-// Lady MultiSampler ('ldms') の C++17 核（design/16 §Lady MultiSampler）。
+// Finger Sampler 50 ('ldms') の C++17 核（design/16 §Finger Sampler 50）。
 //
 // RT 経路（LLMSMIDI / LLMSRender）は確保・ロック・ログ・ファイル I/O をしない。
 // ホストが持つもの: 変換済み Float32 のソースバッファ（エンジンレート済み）と Zone 表。

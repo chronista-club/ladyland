@@ -1,4 +1,4 @@
-//! Lady MultiSampler（'ldms'）— C++ 核・SP-303 FLOW ステートマシン・AU の結線・永続化。
+//! Finger Sampler 50（'ldms'）— C++ 核・SP-303 FLOW ステートマシン・AU の結線・永続化。
 //!
 //! 核は render を手で回して数値で確かめる（エンジンは起こさない）。
 //! FLOW は純粋な `SP303Flow` で遷移を、AU では MIDI → 制御リング → 効果の一巡を見る。
@@ -118,7 +118,7 @@ private func peak(_ values: [Float]) -> Float { values.reduce(0) { max($0, abs($
 
 // MARK: - C++ 核
 
-@Suite("Lady MultiSampler — C++ 核")
+@Suite("Finger Sampler 50 — C++ 核")
 struct LLMultiSamplerCoreTests {
     @Test("Note On で素材がそのまま鳴る（ピッチ 0 / 整数位置 = 元のサンプル）")
     func rendersSourceSamples() {
@@ -320,7 +320,7 @@ struct LLMultiSamplerCoreTests {
 
 // MARK: - SP-303 FLOW ステートマシン
 
-@Suite("Lady MultiSampler — SP-303 FLOW")
+@Suite("Finger Sampler 50 — SP-303 FLOW")
 struct SP303FlowTests {
     @Test("A1 で試聴 → A2 で Start / End → 下部パッドで即スライス割当")
     func liveChop() {
@@ -462,14 +462,14 @@ struct SP303FlowTests {
 
 // MARK: - AU（MIDI → 制御スレッド → 効果）
 
-@Suite("Lady MultiSampler — AU の結線", .serialized)
+@Suite("Finger Sampler 50 — AU の結線", .serialized)
 struct LadyMultiSamplerAUTests {
     @Test("登録の識別子（'ldms' / 'CHRN' / MusicDevice）とカタログ")
     func registration() {
         #expect(LadyMultiSampler.componentSubType == 0x6C646D73)
         #expect(LadyMultiSampler.componentManufacturer == 0x4348524E)
         #expect(LadyMultiSampler.registeredDescription.componentType == kAudioUnitType_MusicDevice)
-        #expect(LadyMultiSampler.catalogEntry.name == "Lady MultiSampler")
+        #expect(LadyMultiSampler.catalogEntry.name == "Finger Sampler 50")
         #expect(AudioUnitLoading.options(for: LadyMultiSampler.registeredDescription,
                                          environment: ["LADYLAND_AU_OUT_OF_PROCESS": "1"]) == [])
         #expect(BandPart.classify(LadyMultiSampler.displayName) == .drums)

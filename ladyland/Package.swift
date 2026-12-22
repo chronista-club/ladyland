@@ -14,7 +14,8 @@ let package = Package(
         .macOS(.v15)
     ],
     dependencies: [
-        .package(url: "https://github.com/chronista-club/lnx.git", exact: "0.3.0"),
+        // lnx Plug & Identify（USB "Finger Drum Pad" → profileID "fgdp" / model "FGDP-50"）入りの commit を指定（club-unison と同じ revision ピン）。
+        .package(url: "https://github.com/chronista-club/lnx.git", revision: "47c429dd0ad6be0bdd3640afbabd02a84500e954"),
         // creo-ui デザインシステム（Creo エコシステム共通の視覚言語）。
         // GitHub URL 参照はルートに Package.swift が無いため未対応 — 艦隊の
         // 「path 依存で共有」パターン（cortex ↔ lnx-gear と同型）

@@ -350,9 +350,9 @@ struct DrumOrbitControllerTests {
     }
 }
 
-// MARK: - Lady MultiSampler 結合
+// MARK: - Finger Sampler 50 結合
 
-@Suite("Drum Pad Orbits × Lady MultiSampler（A4–A7）")
+@Suite("Drum Pad Orbits × Finger Sampler 50（A4–A7）")
 @MainActor
 struct DrumOrbitSamplerIntegrationTests {
     private func makeSampler() throws -> LadyMultiSampler {
@@ -624,7 +624,7 @@ struct DrumOrbitStoryAndPersistenceTests {
         #expect(DrumOrbitBank.decode(json: partial.drumOrbits) == sampleBank())
     }
 
-    @Test("AppState: 空の Drum 席に Lady MultiSampler + Starter Kit を 1 回で載せる。FLOW の A1–A8 は操作子として判定")
+    @Test("AppState: 空の Drum 席に Finger Sampler 50 + Starter Kit を 1 回で載せる。FLOW の A1–A8 は操作子として判定")
     @MainActor
     func loadStarterKitAndControlNotes() async throws {
         let dir = FileManager.default.temporaryDirectory

@@ -7,7 +7,7 @@
 //!   入力クオンタイズで刻む。⚠️ 刻んだ打点は実機の打鍵でもう鳴っているので、直後の tick で
 //!   シーケンサーが同じ打点を鳴らさないよう、その 1 回（拍で特定）だけ飛ばす（`justRecorded`）
 //! - ERASE: ERASE を押している間に叩いた（画面で選んだ）パッドは、針が通過した区間の打点を消す
-//! - `Lady MultiSampler` の `A4–A7` と双方向に同期する（`handleTransport` / `onSamplerSync`）
+//! - `Finger Sampler 50` の `A4–A7` と双方向に同期する（`handleTransport` / `onSamplerSync`）
 
 import Foundation
 import StoryKit
@@ -19,7 +19,7 @@ final class DrumOrbitController: ObservableObject {
     @Published private(set) var isRecording = false
     /// 画面の `⌫ Erase`（トグル）
     @Published private(set) var uiEraseHeld = false
-    /// `Lady MultiSampler` の `A5` を押している間
+    /// `Finger Sampler 50` の `A5` を押している間
     @Published private(set) var samplerEraseHeld = false
     /// トラックごとの選択パッド（Last-Hit 追従）
     @Published private(set) var selectedNotes: [Int: UInt8] = [:]
@@ -42,7 +42,7 @@ final class DrumOrbitController: ObservableObject {
     var isTrackSuppressed: (Int) -> Bool = { _ in false }
     /// 永続状態が変わった（常時保存へ）
     var onChange: () -> Void = {}
-    /// `Lady MultiSampler` へ状態を写す
+    /// `Finger Sampler 50` へ状態を写す
     var onSamplerSync: (Int, SamplerSync) -> Void = { _, _ in }
 
     struct SamplerSync: Equatable {
@@ -288,7 +288,7 @@ final class DrumOrbitController: ObservableObject {
         flashes[FlashKey(track: track, note: note, phase: stored.phase)] = uptime ?? now()
     }
 
-    // MARK: Lady MultiSampler の A4–A7
+    // MARK: Finger Sampler 50 の A4–A7
 
     func handleTransport(_ action: FlowTransportAction, track: Int) {
         switch action {

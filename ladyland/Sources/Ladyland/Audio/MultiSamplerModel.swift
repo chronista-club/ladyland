@@ -1,4 +1,4 @@
-//! **Lady MultiSampler のモデル層**（design/16 §Lady MultiSampler）。
+//! **Finger Sampler 50 のモデル層**（design/16 §Finger Sampler 50）。
 //!
 //! AU（`LadyMultiSampler`）から切り離した純粋な値:
 //! - `FgdpPadID` — FGDP-50 の 26 パッド（上部 `A1–A8` + 下部 18）と P01 既定ノート

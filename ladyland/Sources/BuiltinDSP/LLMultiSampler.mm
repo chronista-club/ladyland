@@ -1,4 +1,4 @@
-// Lady MultiSampler ('ldms') の C++17 核。
+// Finger Sampler 50 ('ldms') の C++17 核。
 //
 // 鉄則（BuiltinDSP.mm と同じ）: LLMSMIDI / LLMSRender の経路は確保・ロック・
 // 参照カウント・ログ・ファイル I/O をしない。ホストとの受け渡しは

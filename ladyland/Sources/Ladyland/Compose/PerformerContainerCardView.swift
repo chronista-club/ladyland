@@ -463,9 +463,10 @@ struct PatternSeedPillView: View {
     /// `Drums` は Edit へ飛ばさず、Compose の下段に `◎ Drum Pad Orbits` を出す（design/21 §6）
     private var opensDrumOrbits: Bool { part == .drums }
 
-    /// Orbits は常に Drum 席（64）— FGDP-50 / LPD8 の打鍵が届く席と一致させる
-    /// （パートのフォーカスが名前推論の通常トラックでも、Overdub / ERASE が見えている面に入る）
-    private var orbitsTrack: Int { StoryDocument.drumTrackIndex }
+    /// Orbits は `Drums` コンテナが見せている席（`trackIndex`）。コンテナの席は
+    /// ドラムの演奏先（`AppState.activeDrumTrackIndex`）と揃えてあるので、FGDP-50 / LPD8 の
+    /// 打鍵が鳴らす席・Overdub が刻む席・ここで開く Orbits が 1 つになる
+    private var orbitsTrack: Int { trackIndex }
 
     private func openInEdit() {
         if let first = patterns.first { story.selectedPatternID = first.id }
@@ -473,9 +474,7 @@ struct PatternSeedPillView: View {
     }
 
     private var patterns: [StoryKit.Pattern] {
-        // Drums は Drum 席（Orbits の投影先）の件数を見せる
-        let track = opensDrumOrbits ? orbitsTrack : trackIndex
-        return story.document.patterns.filter { $0.trackIndex == track }
+        story.document.patterns.filter { $0.trackIndex == trackIndex }
     }
 
     var body: some View {
