@@ -47,7 +47,7 @@ Lady FM は carrier + ratio/fine 可変 modulator + 7.01倍 tine の3 operator �
 
 ワークスペース共通の再生・停止は Story Pane や機材と同じトランスポートを使う。Clock が途切れると、Story とホストのテンポは内部 BPM に戻る。Keystage のテンポ同期を切っている場合は、外部 BPM の表示と Story への反映は続き、AU への外部テンポ通知を止める。
 
-## Lady MultiSampler（`'ldms'`）— SP-303 流ハンズオンサンプリング
+## Finger Sampler 50（`'ldms'`）— SP-303 流ハンズオンサンプリング
 
 Blueprint: Creo `mem_1CiF7JLK7NsyHCUnp4woMU`（Slice A）。8 パッドの `Lady Sampler`（`'ldsp'`、LPD8）は別物として温存し、FGDP-50 を物理コントローラにした汎用マルチサンプラーを足す。過去のセッション録音（`~/Music/Ladyland/Bounces`）から、音を止めずに **聴く → チョップ → 味付け・焼き出し → 叩く** を回す土台。Slice B（Drum Pad Orbits）はこの上に乗る。
 
@@ -99,11 +99,12 @@ FLOW では下部 18 パッドが発音 + Last-Hit Auto-Focus、上部が操作�
 - FM をカタログだけに追加し、in-process 除外や engine rate 追従を忘れること。
 - AU observer から保存・Task・Swift の参照所有を RT に持ち込むこと。
 - ドラムの連打を既存の長尺クリップの Play/Pause と同一扱いすること。
-- Lady MultiSampler の render / MIDI 経路で Swift の状態（Zone 配列・ソース表）を直接読むこと。渡すのは核の三重バッファと記述子ポインタだけ。
+- Finger Sampler 50 の render / MIDI 経路で Swift の状態（Zone 配列・ソース表）を直接読むこと。渡すのは核の三重バッファと記述子ポインタだけ。
 - `9n kk 00` を Note On として扱うこと（FGDP-50 は `8n` を送らない）。
 
 ## Status log
 
 - 2026-12-07: 共有16ボイスの Poly/MPE、2系統のシンセ、AU保存・UI、決定論的スターターキットを追加。実機確認は lead に分離。
 - 2026-12-15: 初回スターターセット自動配置・メニュー再読込・内部 BPM ステッパー & MIDI Clock 自動フォールバックをシン・Main Window (`GlobalStageBarView` / 直列プラグインスタック) へ統合（`mem_1ChmKGw49LvSYi9ZR6XRfw`）。
-- 2026-12-22: Lady MultiSampler（`'ldms'`）を追加 — C++ 核 `LLMultiSampler`、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control、26 パッドのスターターキット（Slice A、`mem_1CiF7RrdgupFudJ2YCqG1g`）。
+- 2026-12-22: Finger Sampler 50（`'ldms'`）を追加 — C++ 核 `LLMultiSampler`、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control、26 パッドのスターターキット（Slice A、`mem_1CiF7RrdgupFudJ2YCqG1g`）。
+- 2026-12-22: `Lady MultiSampler` を **`Finger Sampler 50`** に改名（FGDP-50 専用。`'ldms'` / `LadyMultiSampler` クラスは据え置き）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分ける（design/21 §6.1）。

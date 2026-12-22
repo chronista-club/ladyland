@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <AudioToolbox/AudioToolbox.h>
-#include "LLMultiSampler.h"  // Lady MultiSampler の核（umbrella に載せる）
+#include "LLMultiSampler.h"  // Finger Sampler 50 の核（umbrella に載せる）
 #ifdef __cplusplus
 extern "C" {
 #endif

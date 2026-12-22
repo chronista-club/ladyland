@@ -1,4 +1,4 @@
-//! **Lady MultiSampler**（`'ldms'`）— FGDP-50 を物理コントローラにした SP-303 流の
+//! **Finger Sampler 50**（`'ldms'`）— FGDP-50 を物理コントローラにした SP-303 流の
 //! 汎用マルチサンプラー（Blueprint `mem_1CiF7JLK7NsyHCUnp4woMU`、design/16）。
 //!
 //! 8 パッドの `LadySampler`（`'ldsp'`）とは別物で、あちらは一切触らない。
@@ -82,7 +82,7 @@ final class MultiSourceBuffer: @unchecked Sendable {
 final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked Sendable {
     static let componentSubType: OSType = 0x6C646D73  // 'ldms'
     static let componentManufacturer: OSType = 0x4348524E  // 'CHRN'
-    static let displayName = "Lady MultiSampler"
+    static let displayName = "Finger Sampler 50"
 
     /// 再サンプリングの最長（秒）。キャプチャバッファはこの長さで先に確保する
     static let maxResampleSeconds = 60.0

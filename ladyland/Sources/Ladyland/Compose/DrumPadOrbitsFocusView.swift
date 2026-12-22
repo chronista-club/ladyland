@@ -116,9 +116,9 @@ struct DrumPadOrbitsFocusView: View {
                 } label: {
                     Label(language.text("Sampler", "サンプラー", "Sampler"), systemImage: "slider.horizontal.3")
                 }
-                .help(language.text("Pin the Lady MultiSampler tab next to this one",
-                                    "隣に Lady MultiSampler タブをピン留め",
-                                    "Lady MultiSampler-Tab daneben anheften"))
+                .help(language.text("Pin the Finger Sampler 50 tab next to this one",
+                                    "隣に Finger Sampler 50 タブをピン留め",
+                                    "Finger Sampler 50-Tab daneben anheften"))
             }
 
             Button {
@@ -160,8 +160,8 @@ struct DrumPadOrbitsFocusView: View {
             Button {
                 Task { await appState.loadMultiSamplerStarterKit(track: track) }
             } label: {
-                Label(language.text("Load Lady MultiSampler + Starter Kit", "Lady MultiSampler + Starter Kit を読み込む",
-                                    "Lady MultiSampler + Starter Kit laden"), systemImage: "square.and.arrow.down")
+                Label(language.text("Load Finger Sampler 50 + Starter Kit", "Finger Sampler 50 + Starter Kit を読み込む",
+                                    "Finger Sampler 50 + Starter Kit laden"), systemImage: "square.and.arrow.down")
             }
             .controlSize(.large)
         }
@@ -451,7 +451,7 @@ struct DrumPadOrbitsFocusView: View {
         let name = sampler.snapshot().pads.first { $0.pad == pad }?.sourceName
         return VStack(alignment: .leading, spacing: 3) {
             Rectangle().fill(theme.surfaceBorder).frame(height: 1)
-            Text("Lady MultiSampler — \(pad.rawValue)")
+            Text("Finger Sampler 50 — \(pad.rawValue)")
                 .font(LadylandFont.chipHeading)
             Text(language.text("Sample: \(name ?? "—")", "サンプル: \(name ?? "—")", "Sample: \(name ?? "—")"))
             Text("Choke Group: \(zone.map { $0.chokeGroup == 0 ? "Off" : String($0.chokeGroup) } ?? "—")")

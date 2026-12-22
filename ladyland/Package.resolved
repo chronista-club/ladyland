@@ -1,5 +1,5 @@
 {
-  "originHash" : "e407570f37630b39c21096ba7468092092cb49888888f8d793aaa2a64c8d8726",
+  "originHash" : "2317c6f5065055b5909e14deb527efb704ea0e9ca595772826aec47ff7b6a58a",
   "pins" : [
     {
       "identity" : "club-unison",
@@ -23,8 +23,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/chronista-club/lnx.git",
       "state" : {
-        "revision" : "7feeaf9f20f5455863ab37abec66fad8f53e4c81",
-        "version" : "0.3.0"
+        "revision" : "47c429dd0ad6be0bdd3640afbabd02a84500e954"
       }
     },
     {

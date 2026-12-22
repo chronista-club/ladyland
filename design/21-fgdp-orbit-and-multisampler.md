@@ -1,13 +1,13 @@
-# 21. FGDP-50 Orbit × Lady MultiSampler — Calm Hardware Orbit と SP-303 ハンズオン・フロー
+# 21. FGDP-50 Orbit × Finger Sampler 50 — Calm Hardware Orbit と SP-303 ハンズオン・フロー
 
-> **Status**: Implemented（Slice A = Lady MultiSampler、Slice B = Drum Pad Orbits。FGDP-50 実機での打鍵・刻印・ERASE・周期切替は実機確認待ち）
-> **Related**: [design 14](14-pattern-story.md)（Story）、[design 16](16-builtin-instruments.md)（Lady MultiSampler の核）、[design 20](20-compose-performer-flow.md)（Compose 下段 FocusGroup）、[docs/fgdp-50](../docs/fgdp-50/midi-implementation.md)、Blueprint `mem_1CiF7JLK7NsyHCUnp4woMU`（VP Board `43c37806-c4e5-41e5-84db-4368ce0837d0` v3.1 Calm Tone）、Epic `mem_1CiEzzctp3U1b8dHvtSjwq`、Slice B `mem_1CiF7S6oEZWspkEhyvgKro`
+> **Status**: Implemented（Slice A = Finger Sampler 50、Slice B = Drum Pad Orbits。FGDP-50 実機での打鍵・刻印・ERASE・周期切替は実機確認待ち）
+> **Related**: [design 14](14-pattern-story.md)（Story）、[design 16](16-builtin-instruments.md)（Finger Sampler 50 の核）、[design 20](20-compose-performer-flow.md)（Compose 下段 FocusGroup）、[docs/fgdp-50](../docs/fgdp-50/midi-implementation.md)、Blueprint `mem_1CiF7JLK7NsyHCUnp4woMU`（VP Board `43c37806-c4e5-41e5-84db-4368ce0837d0` v3.1 Calm Tone）、Epic `mem_1CiEzzctp3U1b8dHvtSjwq`、Slice B `mem_1CiF7S6oEZWspkEhyvgKro`
 > **対象**: `ladyland/Sources/Ladyland/Audio/`（`DrumOrbitModel` / `DrumOrbitController` / `LadyMultiSampler` / `MultiSamplerFlow`）、`Compose/`（`DrumPadOrbitsFocusView` / `FocusGroupView` / `ComposeFocusCustody`）、`MIDI/MIDIInput.swift`（Drum 打鍵の観測口）、`StoryKit`（Drum 席）
 
 YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「パッド別周期で円周が回る → 叩いて刻む → `A5` を押しながら叩いて抜く → `A7` で周期を替えてポリリズム → Story へ書き出す」までを一気通貫で回す。
 
 ```
- Session / Bounces WAV ─▶ Lady MultiSampler（Chop・Zone Bounce）─▶ FGDP-50 × Drum Pad Orbits ─▶ Produce Master WAV Bounce
+ Session / Bounces WAV ─▶ Finger Sampler 50（Chop・Zone Bounce）─▶ FGDP-50 × Drum Pad Orbits ─▶ Produce Master WAV Bounce
         ▲                                                                                              │
         └──────────────────────────────── 再サンプリング循環（~/Music/Ladyland/Bounces）◀───────────────┘
 ```
@@ -16,7 +16,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 | Slice | 中身 | 主なファイル |
 |---|---|---|
-| A | 汎用マルチサンプラー `Lady MultiSampler`（`'ldms'`）。C++ 核、26 パッドのスターターキット、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control | design/16 §Lady MultiSampler |
+| A | 汎用マルチサンプラー `Finger Sampler 50`（`'ldms'`）。C++ 核、26 パッドのスターターキット、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control | design/16 §Finger Sampler 50 |
 | B | `◎ Drum Pad Orbits` — Compose 下段のタブ。パッド別独立周期の円周シーケンサー、Overdub / ERASE、`A4–A7` 直結、Story の Drum 席 | 本書 §3–§7 |
 
 ## 2. 視覚・UX の拘束（Calm Hardware Orbit）
@@ -40,7 +40,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 | `DrumOrbitBank` | 全トラックぶん（永続化の単位） |
 | `DrumOrbitLayout` / `OrbitPadCell` | 盤面の物理配置（単位座標） |
 
-- **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Lady MultiSampler` の `padMap`（Pad Learn 済み）に従う。
+- **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（Pad Learn 済み）に従う。
 - **クオンタイズ**: `.off` = 生の位相（マイクロタイミング保持）、`.sixteenth` = `steps` 等分へスナップ、`.sixteenthSwing` = 奇数ステップを 0.25 ステップ後ろへ（≈ 62.5% スイング）ずらした格子へスナップ。
 - **重複防止**: 刻む位置の ±`0.25 / steps` に既存の打点があればベロシティを上書きする（二重に刻まない）。
 - **周期の切替**: 打点は正規化位相なので新しい周期へ伸び縮みする。分割数は既定のままなら新しい周期の既定へ追従し、手で変えていたら保つ。
@@ -58,7 +58,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
   - 設計判断: 指ドラムの Note Off は叩いた直後に来るので、「パッドを押している間」ではなく **ERASE を離すまでラッチ**する。
 - **Last-Hit**: 叩いた / クリックしたパッドがそのトラックの選択パッドになる（右ペインと `A7` の対象）。
 
-## 5. `Lady MultiSampler` との双方向同期（`A4–A7`）
+## 5. `Finger Sampler 50` との双方向同期（`A4–A7`）
 
 | 操作 | サンプラー → Orbit（`onTransport`） | Orbit → サンプラー（`syncOrbitState`） |
 |---|---|---|
@@ -76,10 +76,30 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - ⚠️ **AU VC 貸出の不変条件**: `ComposeFocusCustody.resolve` はアクティブが `.plugin` のときだけ `.composeTab(nodeID)`。`.drumOrbits` は `.composeEmpty`（誰も AU VC を借りない。中身は SwiftUI ネイティブの `DrumPadOrbitsFocusView`）。0ms 貸出の機構は変えていない。
 - `prune` はノードのタブだけを掃除し、`Drum Pad Orbits` タブ（席の範囲内）は残す。
 - **永続化**（`window.kdl` の `focus-tabs`）: プラグイン = UUID 文字列（導入前と同一 → 旧ファイルはそのまま読める）、Orbits = `drum-orbits:<track>`。読めない値は捨てる（fail-open）。
-- **入口**: 上段 `Drums` のパターンピル（`◎`）をクリック → Compose に留まったまま下段のプレビュー枠に **Drum 席（64）の** Orbits を表示（畳んでいたら開く）。パートのフォーカスが名前推論で Drums に入った通常トラック（例: スターターセットの T4 `Drums`）でも Drum 席を開く — FGDP-50 / LPD8 の打鍵が届くのは Drum 席なので、Overdub / ERASE / Last-Hit が見えている面に入ることを優先した。ダブルクリックでピン留め、右クリックで `Edit ステージで開く`。他のパートのピルは従来どおり Edit へ。
+- **入口**: 上段 `Drums` のパターンピル（`◎`）をクリック → Compose に留まったまま下段のプレビュー枠に **`Drums` コンテナが見せている席（= ドラムの演奏先 `activeDrumSlot`、§6.1）の** Orbits を表示（畳んでいたら開く）。ダブルクリックでピン留め、右クリックで `Edit ステージで開く`。他のパートのピルは従来どおり Edit へ。
 - **別窓**: 下段の `別窓` で `DrumOrbitWindows`（NSWindow 直接管理）に同じ View を開く。
-- **空の席**: 音源が無ければ `[Load Lady MultiSampler + Starter Kit]` 1 つで即鳴る状態にする。
-- **隣のタブ**: `[サンプラー]` / `[Edit Sample / Chop]` で、その席の音源ノード（`🎛 Lady MultiSampler`）を下段にピン留めする。
+- **空の席**: 音源が無ければ `[Load Finger Sampler 50 + Starter Kit]` 1 つで即鳴る状態にする。
+- **隣のタブ**: `[サンプラー]` / `[Edit Sample / Chop]` で、その席の音源ノード（`🎛 Finger Sampler 50`）を下段にピン留めする。
+
+### 6.1 ドラムの演奏先 `activeDrumSlot`（実機確認 2026-12-22 の根治）
+
+以前は FGDP-50 / LPD8 の発音先・Overdub 先・`[◎ P]` が **Drum 席（64）固定**で、`Drums` パートに通常トラック（T27 / T33 …）が居るラックでは「見えている席」と「鳴る席」が割れていた（64 は空で画面にも出ない）。いまは 1 席に束ねる（`Audio/DrumTarget.swift` の純関数 `DrumTargetResolver.resolve`）:
+
+1. 選択中の席が `Drums`（稼働中か、`+ トラック` で明示的に `Drums` にした空席）→ その席。Compose で Drum 席のピルを選んでいる間（`AppState.drumSeatFocused`）は Drum 席
+2. 最後に選んだ `Drums` の席（`AppState.lastDrumTrackIndex`、セッション保持）が今も `Drums` → その席。⭐ **Kbd / Bass / Guitar の席を選んでも書き換えない** — 鍵盤の持ち替えでドラムの演奏先を奪わない
+3. `Drums` の稼働席のうち `Finger Sampler 50` を積んだ最初の席（Drum 席 → T1… の順）— LPD8 用の `Lady Sampler` 席と並んでいても FGDP-50 専用のサンプラーを選ぶ
+4. Drum 席（64）が稼働中 → Drum 席
+5. `Drums` の最初の稼働席
+6. どれも無ければ Drum 席（64）
+
+同じ 1 席を見る経路: `MIDIRouter.setDrumsTarget(delivery:track:)`（FGDP-50 / LPD8 の発音と、Story 録音・`observeDrumHits` が受けるトラック番号 — 発音と同じロックの内側で読むので、鳴った席と刻む席が割れない）、`drumFaceKnobs`（LPD8 ノブ）、`LedBus`（レベル・パッドの再生状態）、MIDI トレースの送り先名（`T33 (Finger Sampler 50)`）、Compose `Drums` コンテナのフォーカス（`bundleParts(drumFocusTrack:)`）→ `[◎ P]` が開く Orbits。
+
+### 6.2 FGDP-50 の一級機材化
+
+- `lnx` を Plug & Identify 入りの commit（`47c429d`）へ。`MIDIInput.updateDevices` が所有機材の `nativeInputs` ごとに `(gearID, profileID, displayName)` を持ち、結線は lnx の `profileID`（`fgdp` / `lpd8` / `keystage` / `minilab` / `numa` / `nanokontrol` / `xtouch`）を名前より優先する（ポートを選別する X-Touch・NCXse だけは名前の規則が残る）。
+- 機材名は `MIDIInput.canonicalGearTitle`: lnx の `model ?? name` を優先し、生ポート名 `"Finger Drum Pad"` は `"FGDP-50"` に直す。
+- MIDI トレースは FGDP-50 を `MidiRoute.fingerDrum` で出し、`FGDP-50 note on 36 vel 110 (ch10) → T33 (Finger Sampler 50)` と整形する（LPD8 は従来どおり `LPD8 note on …`）。
+- Jack 結線図に `FGDP-50 / 26 パッド → Drums`（`fgdp.pads`）の行。机では棚に並ぶ。
 
 ## 7. Story の Drum 席（index 64）と永続化
 
@@ -110,4 +130,5 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 改訂履歴
 
+- 2026-12-22: 実機確認の根治 — `activeDrumSlot`（§6.1）で FGDP-50 / LPD8・Overdub・`[◎ P]` を `Drums` で見えている席に束ねた。FGDP-50 の一級機材化（lnx Plug & Identify・トレース名・Jack 行、§6.2）。`Lady MultiSampler` を **`Finger Sampler 50`** に改名（mako 裁定「FGDP-50 専用くらいに考えてる」。AU の `'ldms'` とクラス名は内部識別子として据え置き — 保存済みラックは subtype で復元されるので無変換で読める）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分け、変換導線は作らない。
 - 2026-12-22: 新設。Slice B（Drum Pad Orbits、`mem_1CiF7S6oEZWspkEhyvgKro`）— 純粋モデル・再生 / Overdub / ERASE エンジン・`A4–A7` 双方向同期・`ComposeFocusTabID`・StoryKit Drum 席・永続化。

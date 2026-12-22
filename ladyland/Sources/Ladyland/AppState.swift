@@ -29,6 +29,12 @@ final class AppState: ObservableObject {
     let storyController: PatternStoryController
     /// Drum Pad Orbits（design/21）— パッド別周期の円周シーケンサー
     let drumOrbits = DrumOrbitController()
+    /// 最後に選んだ `Drums` パートの席（`DrumTargetResolver` の規則 2）。
+    /// ⭐ `Drums` 以外の席を選んでも**書き換えない** — 鍵盤の持ち替えでドラムの演奏先を奪わない
+    private(set) var lastDrumTrackIndex: Int?
+    /// Compose で Drum 席（64）のピルを選んでいる（Drum 席は `rack.selected` に乗らないのでここで覚える）。
+    /// 通常トラックの選択（`select`）で解ける
+    @Published private(set) var drumSeatFocused = false
     private let storyAudio = StoryAudioOutput()
     private let automaticallyLoadsStarterSet: Bool
     private let starterKitDirectory: URL
@@ -831,6 +837,8 @@ final class AppState: ObservableObject {
     /// トラックのパートを明示指定する（nil = 名前からの推論へ戻す）
     func setTrackPart(_ slot: InstrumentSlot, to part: BandPart?) {
         slot.explicitPart = part
+        // パートが変わればドラムの演奏先の解決も変わる（Drums から外した席へ鳴らし続けない）
+        updateRouting()
         objectWillChange.send()
         scheduleAutosave()  // [常時保存] パート
     }
@@ -1001,13 +1009,15 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 let selected =
                     "slot \(self.rack.selected + 1) (\(self.rack.selectedSlot.displayName ?? "empty"))"
-                let drums = "drums (\(self.rack.drumSlot.displayName ?? "empty"))"
+                let drumSlot = self.activeDrumSlot
+                let drums = DrumTargetResolver.label(index: drumSlot.index, displayName: drumSlot.displayName)
                 let secondIndex = self.secondKeyboardSlot ?? self.rack.selected
                 let secondName =
                     "slot \(secondIndex + 1) (\(self.rack.slots.indices.contains(secondIndex) ? (self.rack.slots[secondIndex].displayName ?? "empty") : "?"))"
                 let line = MidiTraceFormat.line(
                     route, selectedSlot: selected, drumSlot: drums, secondSlot: secondName,
-                    miniLabSlot: "slot \((self.miniLabSlot ?? self.rack.selected) + 1)")
+                    miniLabSlot: "slot \((self.miniLabSlot ?? self.rack.selected) + 1)",
+                    fingerDrumName: self.midi?.fingerDrumTitle ?? "FGDP-50")
                 self.debugLog.append(line.text, collapseKey: line.key, kind: .midi)
 
                 // ノブページの追従（ノブストリップの見出し）。トレースは
@@ -1034,15 +1044,15 @@ final class AppState: ObservableObject {
     private func startLedFeedback() {
         // LED フィードバック常駐開始（design/06 §8。データ源はドラムスロット =
         // パッドが実際に鳴らす声部のレベル）
-        ledBus.configure(levelProvider: { [weak rack] in rack?.drumSlot.level ?? 0 })
+        ledBus.configure(levelProvider: { [weak self] in self?.activeDrumSlot.level ?? 0 })
         // **実機のパッド LED に再生状態を出す**（mako 要望 2026-08-06
         // 「再生中か再生中じゃないかは、Pad の色も合わせたい」）。
         //
         // ⚠️ サンプラーが載っていなければ**空を返す** — LedBus 側が
         // 基本色のまま出すので、今までどおりの見た目になる。
         // ⚠️ 読みは `padStates()` **1 回**（LED の tick は約 9Hz）
-        ledBus.configure(playStateProvider: { [weak rack] in
-            guard let sampler = rack?.drumSlot.audioUnit?.auAudioUnit as? LadySampler
+        ledBus.configure(playStateProvider: { [weak self] in
+            guard let sampler = self?.activeDrumSlot.audioUnit?.auAudioUnit as? LadySampler
             else { return [] }
             return sampler.padStates().map { state in
                 if state.isPlaying { return .playing }
@@ -1372,6 +1382,10 @@ final class AppState: ObservableObject {
         isMasterStripFocused = false
         if studioSelection.pending?.slot != index { studioSelection.cancel() }
         rack.select(index)
+        drumSeatFocused = false
+        if rack.slots.indices.contains(index), rack.slots[index].effectivePart == .drums {
+            lastDrumTrackIndex = index
+        }
         updateRouting()
         flashSelectionLed()
         scheduleAutosave()  // [常時保存 1] 選択（クリック / 数字キー 1-8）
@@ -1530,6 +1544,8 @@ final class AppState: ObservableObject {
     func swapTiles(_ a: Int, _ b: Int) {
         rack.swapSlots(a, b)
         editors.swap(a, b)
+        // 最後に選んだ Drums の席は中身ごと動く（並び替えでドラムの演奏先を取り違えない）
+        if lastDrumTrackIndex == a { lastDrumTrackIndex = b } else if lastDrumTrackIndex == b { lastDrumTrackIndex = a }
         updateRouting()
         scheduleAutosave()  // [常時保存 5] タイル並び替え（TERM 落ちで配置消失の実例あり）
     }
@@ -1629,6 +1645,8 @@ final class AppState: ObservableObject {
     func setTrackName(_ slot: InstrumentSlot, to name: String?) {
         let trimmed = name?.trimmingCharacters(in: .whitespaces)
         slot.customName = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        // 名前はパート推論と「稼働席」の判定に効く — ドラムの演奏先を解決し直す
+        updateRouting()
         scheduleAutosave()  // [常時保存 27] トラック名
         scheduleRotoLiveBurn()
     }
@@ -1750,6 +1768,30 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Compose の `Drums` で Drum 席（64）のピルを選んだ: ドラムの演奏先を Drum 席へ（鍵盤の選択は動かさない）
+    func focusDrumSlot() {
+        drumSeatFocused = true
+        if rack.drumSlot.effectivePart == .drums { lastDrumTrackIndex = rack.drumSlot.index }
+        updateRouting()
+        objectWillChange.send()
+    }
+
+    /// ドラムの演奏先のトラック番号（FGDP-50 / LPD8 の発音・Orbits の Overdub・`[◎ P]` が共有する 1 席）
+    var activeDrumTrackIndex: Int {
+        DrumTargetResolver.resolve(
+            selected: drumSeatFocused ? rack.drumSlot.index : rack.selected,
+            lastDrumTrack: lastDrumTrackIndex,
+            candidates: (rack.slots + [rack.drumSlot]).map { slot in
+                DrumTargetResolver.Candidate(
+                    index: slot.index, part: slot.effectivePart, isActive: Self.isActiveTrack(slot),
+                    isExplicitPart: slot.explicitPart != nil,
+                    hasMultiSampler: slot.audioUnit?.auAudioUnit is LadyMultiSampler)
+            })
+    }
+
+    /// ドラムの演奏先の席（`activeDrumTrackIndex`）
+    var activeDrumSlot: InstrumentSlot { storySlot(activeDrumTrackIndex) ?? rack.drumSlot }
+
     /// Story / Drum Pad Orbits のトラック番号 → 席。`0..<64` は通常トラック、`64`（= トラック総数）は Drum 席
     func storySlot(_ track: Int) -> InstrumentSlot? {
         if track == StoryDocument.drumTrackIndex { return rack.drumSlot }
@@ -1777,11 +1819,13 @@ final class AppState: ObservableObject {
             self?.multiSampler(on: track)?.syncOrbitState(
                 recording: sync.recording, quantize: sync.quantize, cycle: sync.cycle)
         }
-        // 実機の打鍵（Overdub / ERASE / Last-Hit）。FGDP-50 / LPD8 はどちらも Drum 席へ届く
-        router.observeDrumHits { [weak self] status, note, velocity, time in
+        // 実機の打鍵（Overdub / ERASE / Last-Hit）。FGDP-50 / LPD8 はどちらもドラムの演奏先
+        // （`activeDrumTrackIndex`）へ届く — 鳴った席と刻む席を割らないよう、router が発音と
+        // 同じロックの内側で読んだトラック番号をそのまま使う
+        router.observeDrumHits { [weak self] track, status, note, velocity, time in
             DispatchQueue.main.async {
                 self?.drumOrbits.padInput(
-                    track: StoryDocument.drumTrackIndex, status: status, note: note, velocity: velocity, time: time)
+                    track: track, status: status, note: note, velocity: velocity, time: time)
             }
         }
     }
@@ -1797,12 +1841,12 @@ final class AppState: ObservableObject {
         return flow.padMap.pad(forNote: note).map(flow.isControl) ?? false
     }
 
-    /// 席に載っている `Lady MultiSampler`（無ければ nil）
+    /// 席に載っている `Finger Sampler 50`（無ければ nil）
     func multiSampler(on track: Int) -> LadyMultiSampler? {
         storySlot(track)?.audioUnit?.auAudioUnit as? LadyMultiSampler
     }
 
-    /// `Lady MultiSampler` の `A4–A7` を Drum Pad Orbits へ（ロード・差し替えの節目で張り直す）
+    /// `Finger Sampler 50` の `A4–A7` を Drum Pad Orbits へ（ロード・差し替えの節目で張り直す）
     private func wireDrumOrbitTransport() {
         for slot in rack.slots + [rack.drumSlot] {
             guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
@@ -1819,7 +1863,7 @@ final class AppState: ObservableObject {
         storyController.edit { $0.upsertDrumOrbitProjection(document) }
     }
 
-    /// 空の席に `Lady MultiSampler` を載せ、内蔵スターターキットで即鳴る状態にする
+    /// 空の席に `Finger Sampler 50` を載せ、内蔵スターターキットで即鳴る状態にする
     func loadMultiSamplerStarterKit(track: Int) async {
         guard let slot = storySlot(track),
               let component = rack.catalog.first(where: { $0.name == LadyMultiSampler.displayName }),
@@ -2565,7 +2609,7 @@ final class AppState: ObservableObject {
         if pin { composePin(tab: tab) } else { composeFocus(tab: tab) }
     }
 
-    /// Drum Pad Orbits から隣に `🎛 Lady MultiSampler`（席の音源ノード）を開いてピン留めする
+    /// Drum Pad Orbits から隣に `🎛 Finger Sampler 50`（席の音源ノード）を開いてピン留めする
     func openSamplerTab(forDrumTrack track: Int) {
         guard let node = storySlot(track)?.instrumentNode else { return }
         composePin(tab: .plugin(node.id))
@@ -3004,7 +3048,9 @@ final class AppState: ObservableObject {
             synthInput1Slot.flatMap { rack.slots.indices.contains($0) ? rack.slots[$0] : nil }
             ?? slot
         router.setKeyboardTarget(delivery: synth1Slot.midiDeliveryTarget(), track: synth1Slot.index)
-        router.setDrumsTarget(delivery: rack.drumSlot.midiDeliveryTarget())
+        // ドラムの演奏先（FGDP-50 / LPD8）: 固定の Drum 席ではなく `Drums` パートで見えている席
+        let drumSlot = activeDrumSlot
+        router.setDrumsTarget(delivery: drumSlot.midiDeliveryTarget(), track: drumSlot.index)
         wireDrumOrbitTransport()
 
         // ROTO の面も塗り直す（選択・ロード・割当の変更はすべてここを通る）
@@ -3062,8 +3108,11 @@ final class AppState: ObservableObject {
         }
 
         // LPD8 ノブ → ドラムスロットの顔つまみ（keyboard 側と同じ作法）
-        drumFaceKnobs.focus(rack.drumSlot)
-        let drumCCs = Set(rack.drumSlot.knobMappings.compactMap { UInt8(exactly: $0.knob) })
+        drumFaceKnobs.focus(drumSlot)
+        // LPD8 のノブが実際に送る CC（現在のプログラム）だけを横取りする。演奏先が通常トラック
+        // （Keystage / ROTO のページ割当を持つ）でも、LPD8 と関係のない番号を飲み込まない
+        let drumCCs = Set(drumSlot.knobMappings.compactMap { UInt8(exactly: $0.knob) })
+            .intersection(lpd8KnobCCs)
         let drumController = drumFaceKnobs
         router.setDrumKnobRouting(ccs: drumCCs) { [weak self] cc, value in
             DispatchQueue.main.async {
@@ -3091,7 +3140,7 @@ final class AppState: ObservableObject {
             "routing: keyboard → slot %d (%@), drums → %@, knobs: %d mapped",
             rack.selected + 1,
             slot.displayName ?? "empty",
-            rack.drumSlot.displayName ?? "empty",
+            DrumTargetResolver.label(index: drumSlot.index, displayName: drumSlot.displayName),
             slot.knobMappings.count
         )
 

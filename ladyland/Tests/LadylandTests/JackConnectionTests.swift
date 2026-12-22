@@ -206,9 +206,9 @@ struct Lpd8FaceKnobsTests {
 
         #expect(padBox.pads.isEmpty)
         #expect(box.routes == [
-            .drums(status: 0x92, data1: prog4Note, data2: 110, hasTarget: false),
-            .drums(status: 0xA2, data1: 38, data2: 64, hasTarget: false),
-            .drums(status: 0xB0, data1: 79, data2: 100, hasTarget: false),
+            .fingerDrum(status: 0x92, data1: prog4Note, data2: 110, hasTarget: false),
+            .fingerDrum(status: 0xA2, data1: 38, data2: 64, hasTarget: false),
+            .fingerDrum(status: 0xB0, data1: 79, data2: 100, hasTarget: false),
         ])
     }
 

@@ -36,7 +36,7 @@ Jack は 2 つの面を持つ:
 | **シンセ入力 1** | 鍵盤(Note + vel) | 担当 Track(nil=追従) | keyboard 経路(Keystage / PC-KB / **Keystage 不在時の汎用鍵盤**) |
 | **シンセ入力 2** | 鍵盤 | 担当 Track(nil=追従) | secondKeyboard 経路(MiniLab / NCXse / **Keystage 在席時の汎用鍵盤**) |
 | **Track ノブ** | 連続値ノブ × 8 | 選択 Track(現ページの席 8) | Keystage のノブ帯 / **LPD8 ノブ 8(`Lpd8KnobJack.face`)** / ROTO SMART |
-| **サンプラ打面** | パッド(Note + vel) | drums 固定 | drums 経路(LPD8) |
+| **サンプラ打面** | パッド(Note + vel) | ドラムの演奏先(`activeDrumSlot`、design/21 §6.1) | drums 経路(LPD8 / FGDP-50) |
 | MIXER(v2) | 連続値ノブ × N | 全 Track の gain | ROTO MIXER 冊(焼き)/ MiniLab ノブ 16(未配線) |
 | ナビ/選択(整理のみ) | 相対エンコーダー/ボタン | カーソル | VALUE エンコーダー / RK / REW-FF |
 

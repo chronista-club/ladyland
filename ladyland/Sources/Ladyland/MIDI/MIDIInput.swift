@@ -210,21 +210,28 @@ final class MIDIRouter: @unchecked Sendable {
         noteObserver(track, status, note, velocity, deviceID, ProcessInfo.processInfo.systemUptime)
     }
     private var drumsTarget: MIDIDeliveryTarget?
+    /// ドラムの演奏先の Story / Orbits トラック番号（`AppState.activeDrumTrackIndex`）。
+    /// 既定は Drum 席（64）。録音・Overdub はこの番号で受ける — 鳴った席と刻む席を割らない
+    private var drumsTrack: Int = StoryDocument.drumTrackIndex
+    /// drums 経路でノートを送ったことのある機材（LPD8 / FGDP-50）。演奏先の切替で握りっぱなしの音を離す対象
+    private var drumDeviceIDs: Set<String> = []
     /// Drum 経路の実演奏 Note On / Off を覗く口（Drum Pad Orbits の Overdub / ERASE）。
     /// 引数 = (status, note, velocity, 受けた時刻 systemUptime)。シーケンサー自身の発音は
     /// `InstrumentSlot.sendMIDI` 直行で router を通らないので、ここには来ない
-    private var drumHitObserver: (@Sendable (UInt8, UInt8, UInt8, Double) -> Void)?
+    /// 引数の先頭 = 打鍵が届いたトラック（`drumsTrack`。発音先と同じロックの内側で読む）
+    private var drumHitObserver: (@Sendable (Int, UInt8, UInt8, UInt8, Double) -> Void)?
 
-    func observeDrumHits(_ observer: (@Sendable (UInt8, UInt8, UInt8, Double) -> Void)?) {
+    func observeDrumHits(_ observer: (@Sendable (Int, UInt8, UInt8, UInt8, Double) -> Void)?) {
         lock.lock(); defer { lock.unlock() }
         drumHitObserver = observer
     }
 
-    /// Drum 経路のノート観測（ロック下で呼ぶ）。Story の録音には Drum 席（index 64）として渡す
+    /// Drum 経路のノート観測（ロック下で呼ぶ）。Story の録音・Overdub にはドラムの演奏先（`drumsTrack`）として渡す
     private func observeDrumNoteLocked(status: UInt8, note: UInt8, velocity: UInt8, deviceID: String) {
         guard status & 0xf0 == 0x90 || status & 0xf0 == 0x80 else { return }
-        observeNote(track: StoryDocument.drumTrackIndex, status: status, note: note, velocity: velocity, deviceID: deviceID)
-        drumHitObserver?(status, note, velocity, ProcessInfo.processInfo.systemUptime)
+        drumDeviceIDs.insert(deviceID)
+        observeNote(track: drumsTrack, status: status, note: note, velocity: velocity, deviceID: deviceID)
+        drumHitObserver?(drumsTrack, status, note, velocity, ProcessInfo.processInfo.systemUptime)
     }
 
     private struct VoiceState {
@@ -236,6 +243,15 @@ final class MIDIRouter: @unchecked Sendable {
 
     private func sendDevice(_ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8) {
         lock.lock()
+        recordDeviceVoiceLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
+        lock.unlock()
+        target?.sendMIDIEvent(status, data1: data1, data2: data2)
+    }
+
+    /// 発音帳簿（`deviceVoices`）への登録だけ（ロック下で呼ぶ）
+    private func recordDeviceVoiceLocked(
+        _ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8
+    ) {
         let key = target?.identityToken
         var voice = deviceVoices[deviceID]?[key] ?? VoiceState(target: target)
         switch status & 0xf0 {
@@ -248,8 +264,24 @@ final class MIDIRouter: @unchecked Sendable {
         default: break
         }
         deviceVoices[deviceID, default: [:]][key] = voice
+    }
+
+    /// drums 経路の送信を直列にする（`lock` → `drumDeliveryLock` の順でだけ取る。逆順は取らない）。
+    /// ⚠️ 送り先の読み取り・帳簿登録（`lock` の中）と送信の間に `setDrumsTarget` が割り込むと、
+    /// 旧い席の Note Off が先に届き、遅れた Note On が旧い席に残る（Gate / Loop が鳴りっぱなし）。
+    /// `lock` を離す前にこちらを取り、`setDrumsTarget` の Note Off も同じ順で送ることで、
+    /// 旧い席には必ず On → Off の順で届く
+    private let drumDeliveryLock = NSLock()
+
+    /// drums 経路の発音（`lock` を握った状態で呼ぶ。戻るときには `lock` を離している）
+    private func deliverDrumLocked(
+        _ deviceID: String, target: MIDIDeliveryTarget?, status: UInt8, data1: UInt8, data2: UInt8
+    ) {
+        recordDeviceVoiceLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
+        drumDeliveryLock.lock()
         lock.unlock()
         target?.sendMIDIEvent(status, data1: data1, data2: data2)
+        drumDeliveryLock.unlock()
     }
 
     /// 入力 gate を閉じ、その callback が戻ってから呼ぶ。結線先の割当は変えない。
@@ -648,9 +680,42 @@ final class MIDIRouter: @unchecked Sendable {
         setDrumsTarget(delivery: unit.map(MIDIDeliveryTarget.init(instrument:)))
     }
 
-    func setDrumsTarget(delivery target: MIDIDeliveryTarget?) {
-        lock.lock(); defer { lock.unlock() }
+    /// ドラムの演奏先を差し替える。⚠️ 演奏先は `Drums` の席選びで動くので、**押さえたままのパッドを
+    /// 旧い席に置き去りにしない**: drums 経路の機材が旧い席で鳴らしている音は旧い席へ Note Off を送り
+    /// （Gate / Loop の音を止める）、Story 録音・Overdub の観測にも旧いトラックで Note Off を渡して対を閉じる
+    func setDrumsTarget(delivery target: MIDIDeliveryTarget?, track: Int = StoryDocument.drumTrackIndex) {
+        lock.lock()
+        guard target != drumsTarget || track != drumsTrack else {
+            lock.unlock()
+            return
+        }
+        let oldTarget = drumsTarget
+        let oldKey = oldTarget?.identityToken
+        let oldTrack = drumsTrack
         drumsTarget = target
+        drumsTrack = track
+        var releases: [(UInt8, UInt8)] = []
+        let now = ProcessInfo.processInfo.systemUptime
+        for device in drumDeviceIDs {
+            guard var voice = deviceVoices[device]?[oldKey] else { continue }
+            deviceVoices[device]?[oldKey] = nil
+            // 同じ席を別の機材（鍵盤など）が鳴らしている音は止めない
+            let otherNotes = deviceVoices.compactMap { $0.key == device ? nil : $0.value[oldKey] }
+                .flatMap { $0.notes.soundingNotes }
+            for note in voice.notes.drainAll() {
+                let status = 0x80 | (note.channel & 0x0F)
+                observeNote(track: oldTrack, status: status, note: note.note, velocity: 0, deviceID: device)
+                drumHitObserver?(oldTrack, status, note.note, 0, now)
+                if !otherNotes.contains(where: { $0.note == note.note && $0.channel == note.channel }) {
+                    releases.append((status, note.note))
+                }
+            }
+        }
+        // 発音と同じ順（`lock` → `drumDeliveryLock`）で取る — 割り込まれた Note On より先に Off を届けない
+        drumDeliveryLock.lock()
+        lock.unlock()
+        for (status, note) in releases { oldTarget?.sendOrphanRelease(status, data1: note, data2: 0) }
+        drumDeliveryLock.unlock()
     }
 
     /// 顔つまみの横取り対象 CC と受け口を更新する（選択・ロード・割当変更時）
@@ -1133,9 +1198,8 @@ final class MIDIRouter: @unchecked Sendable {
         }
         let target = drumsTarget
         observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
-        lock.unlock()
+        deliverDrumLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
         trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
-        sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
     }
 
     /// FGDP-50 など汎用フィンガードラムパッド → drums 経路。
@@ -1145,9 +1209,8 @@ final class MIDIRouter: @unchecked Sendable {
         let trace = traceHandler
         let target = drumsTarget
         observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
-        lock.unlock()
-        trace?(.drums(status: status, data1: data1, data2: data2, hasTarget: target != nil))
-        sendDevice(deviceID, target: target, status: status, data1: data1, data2: data2)
+        deliverDrumLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
+        trace?(.fingerDrum(status: status, data1: data1, data2: data2, hasTarget: target != nil))
     }
 }
 
@@ -1178,6 +1241,14 @@ struct MIDIConnectedSource: Equatable, Sendable {
     let route: MIDISourceRoute
 }
 
+/// lnx（Plug & Identify）が解決した機材の素性 — CoreMIDI ポート名 1 本ごと
+struct MIDIGearIdentity: Equatable, Sendable {
+    let gearID: String
+    let profileID: String
+    /// 人が読む機材名（`"FGDP-50"` など。`MIDIInput.canonicalGearTitle` を通した値）
+    let displayName: String
+}
+
 /// CoreMIDI クライアント。ソースを名前で識別して 3 経路に接続する
 final class MIDIInput {
     private var client = MIDIClientRef()
@@ -1192,6 +1263,8 @@ final class MIDIInput {
     }
     private var connections: [String: Connection] = [:]
     private var deviceIDs: [String: String] = [:]
+    /// ポート名 → lnx が解決した素性（profile / 機材名）。`updateDevices` で張り替える
+    private(set) var gearIdentities: [String: MIDIGearIdentity] = [:]
     private var sourceSequence = 0
     private(set) var connectedSources: [String] = []
     private(set) var connected: [MIDIConnectedSource] = []
@@ -1213,10 +1286,68 @@ final class MIDIInput {
         connectSources()
     }
     func updateDevices(_ snapshot: LnxClient.Snapshot) {
-        deviceIDs = Dictionary(uniqueKeysWithValues: snapshot.gears.filter(snapshot.owns).flatMap { device in
+        let owned = snapshot.gears.filter(snapshot.owns)
+        deviceIDs = Dictionary(owned.flatMap { device in
             device.nativeInputs.map { ($0, device.gearID) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
+        gearIdentities = Dictionary(owned.flatMap { device in
+            device.nativeInputs.map { port in
+                (port, MIDIGearIdentity(
+                    gearID: device.gearID, profileID: device.profileID,
+                    displayName: Self.canonicalGearTitle(
+                        forSourceName: port, profileID: device.profileID, lnxTitle: device.model ?? device.name)))
+            }
+        }, uniquingKeysWith: { first, _ in first })
         connectSources()
+    }
+
+    /// 繋がっているフィンガードラム（FGDP-50 など）の機材名。居なければ nil
+    var fingerDrumTitle: String? {
+        connected.first { $0.route == .fgdp }.map { source in
+            gearIdentities[source.name]?.displayName
+                ?? Self.canonicalGearTitle(forSourceName: source.name, profileID: nil, lnxTitle: nil)
+        }
+    }
+
+    /// 機材名の正規化（純関数 — テスト対象）。
+    ///
+    /// lnx の Plug & Identify が付けた名前（`model ?? name`）を優先する。ただしそれが
+    /// CoreMIDI の生ポート名そのもの（旧 lnx / オフライン）なら、profile かポート名から
+    /// 機材名へ直す — `"Finger Drum Pad"` は `"FGDP-50"`（YAMAHA の USB ポート名は製品名を名乗らない）
+    static func canonicalGearTitle(forSourceName name: String, profileID: String?, lnxTitle: String?) -> String {
+        let title = lnxTitle?.trimmingCharacters(in: .whitespaces) ?? ""
+        if !title.isEmpty, title != name { return title }
+        if profileID == "fgdp" || name.contains("Finger Drum Pad") { return "FGDP-50" }
+        return title.isEmpty ? name : title
+    }
+
+    /// lnx の profile → 結線先（純関数）。知らない profile は nil（ポート名の規則へ任せる）
+    static func route(forProfileID profileID: String) -> MIDISourceRoute? {
+        switch profileID {
+        case "fgdp": return .fgdp
+        case "lpd8": return .drums
+        case "keystage": return .keystage
+        case "minilab": return .miniLab
+        case "numa": return .secondKeyboard
+        case "nanokontrol": return .surface
+        case "xtouch": return .xtouch
+        default: return nil
+        }
+    }
+
+    /// 名前 + lnx の profile → 結線先（純関数）。**profile があればそれを優先**する
+    /// （OS がポート名を変えても機材として繋がる）。ただしポート名の規則が「このポートは
+    /// 繋がない」と決めている機材（X-Touch の INT 以外・NCXse の `-controller`）は、
+    /// その選別を名前の規則に任せる — profile は機材単位で、ポートを選べない
+    static func route(forSourceName name: String, hasKeystage: Bool, profileID: String?) -> MIDISourceRoute? {
+        let byName = route(forSourceName: name, hasKeystage: hasKeystage)
+        guard let profileID, let byProfile = route(forProfileID: profileID) else { return byName }
+        switch byProfile {
+        case .xtouch, .secondKeyboard:
+            return byName == nil ? nil : byProfile
+        default:
+            return byProfile
+        }
     }
     func refresh() { connectSources() }
     deinit {
@@ -1259,11 +1390,13 @@ final class MIDIInput {
     }
 
     /// 名前の一覧 → 結線（Keystage の有無は一覧全体で決める）
-    static func plan(sourceNames: [String], allowedSourceNames: Set<String>? = nil) -> [MIDIConnectedSource] {
+    static func plan(
+        sourceNames: [String], allowedSourceNames: Set<String>? = nil, profiles: [String: String] = [:]
+    ) -> [MIDIConnectedSource] {
         let sourceNames = sourceNames.filter { allowedSourceNames?.contains($0) ?? true }
-        let hasKeystage = sourceNames.contains { $0.contains("Keystage") }
+        let hasKeystage = sourceNames.contains { $0.contains("Keystage") || profiles[$0] == "keystage" }
         return sourceNames.compactMap { name in
-            route(forSourceName: name, hasKeystage: hasKeystage).map {
+            route(forSourceName: name, hasKeystage: hasKeystage, profileID: profiles[name]).map {
                 MIDIConnectedSource(name: name, route: $0)
             }
         }
@@ -1275,7 +1408,8 @@ final class MIDIInput {
         let sources = (0..<MIDIGetNumberOfSources()).map { MIDIGetSource($0) }
         let names = sources.map { Self.displayName(of: $0) ?? "(unknown)" }
         let allowed = Set(names.filter { access.allowsInput($0) && deviceIDs[$0] != nil })
-        let planned = Self.plan(sourceNames: names, allowedSourceNames: allowed)
+        let planned = Self.plan(
+            sourceNames: names, allowedSourceNames: allowed, profiles: gearIdentities.mapValues(\.profileID))
         for (name, connection) in connections {
             if !planned.contains(where: { $0.name == name && $0.route == connection.route }) {
                 connection.gate.revoke()

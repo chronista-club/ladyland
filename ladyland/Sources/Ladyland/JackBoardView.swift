@@ -116,6 +116,10 @@ struct JackBoardView: View {
             GearRow(
                 id: "lpd8.knobs", gear: "LPD8", section: language.text("8 Knobs", "ノブ 8", "8 Regler"),
                 jack: lpd8KnobJack == .face ? .trackKnobs : .drums, connected: lpd8))
+        // FGDP-50（26 パッド）は LPD8 と同じドラムの演奏先へ刺さる（ノブは無い）
+        rows.append(GearRow(
+            id: "fgdp.pads", gear: "FGDP-50", section: language.text("26 Pads", "26 パッド", "26 Pads"),
+            jack: .drums, connected: has(.fgdp)))
         return rows
     }
 

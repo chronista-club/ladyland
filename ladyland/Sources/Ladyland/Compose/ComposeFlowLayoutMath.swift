@@ -268,10 +268,16 @@ enum ComposeFlowLayoutMath {
     /// トラック群を**常に 4 つ**の演者パートコンテナへ束ねる（`BandPart.allCases` 順）。
     /// 出力先・Aux Send 先はパート単位のユニーク集合になり、重複ケーブルは消える。
     /// `focusTrack` が所属するパートはそのトラックを、それ以外は先頭の所属トラックを代表にする
-    static func bundleParts(_ tracks: [ComposeTrackInput], focusTrack: Int?) -> [ComposePerformerInput] {
+    /// `drumFocusTrack` = ドラムの演奏先（`AppState.activeDrumTrackIndex`）。選択中の席が `Drums` に
+    /// 居ないとき、`Drums` コンテナは先頭ではなくこの席を見せる — `[◎ P]` が開く席・FGDP-50 が鳴らす席と揃える
+    static func bundleParts(
+        _ tracks: [ComposeTrackInput], focusTrack: Int?, drumFocusTrack: Int? = nil
+    ) -> [ComposePerformerInput] {
         BandPart.allCases.map { part in
             let members = tracks.filter { $0.part == part }
-            let focus = members.first { $0.index == focusTrack } ?? members.first
+            let focus = members.first { $0.index == focusTrack }
+                ?? (part == .drums ? members.first { $0.index == drumFocusTrack } : nil)
+                ?? members.first
             var outputs: [AudioOutputTarget] = []
             for member in members where !outputs.contains(member.output) { outputs.append(member.output) }
             return ComposePerformerInput(
