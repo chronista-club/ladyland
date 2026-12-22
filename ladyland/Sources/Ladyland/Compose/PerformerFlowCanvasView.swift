@@ -75,7 +75,9 @@ struct PerformerFlowCanvasView: View {
             ComposeFlowLayoutMath.isPerformerVisible(
                 hasNodes: !slot.allNodes.isEmpty, hasCustomName: slot.customName != nil,
                 hasExplicitPart: slot.explicitPart != nil,
-                isSelected: slot.index == focus || (showsDrumTarget && slot.index == drumTarget.index))
+                // 選択だけで見せる空席は、ユーザーが明示的に選んだときに限る（Santa R2-4）
+                isSelected: (slot.index == focus && appState.hasExplicitEmptySelection)
+                    || (showsDrumTarget && slot.index == drumTarget.index))
         }
     }
 

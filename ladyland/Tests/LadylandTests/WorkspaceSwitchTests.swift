@@ -531,3 +531,175 @@ struct ComposeCleanupAndBoundaryTests {
         #expect(app.storyController.document == StoryDocument.starter)
     }
 }
+
+/// Santa R2: 共有棚の保全（生成失敗・draft 着替え中の切替）・.lldata 適用中の切替・Compose の選択・出力デバイス
+@MainActor
+@Suite("Santa R2 回帰", .serialized)
+struct SantaRound2Tests {
+    private func session(_ db: RackDatabase? = nil) async throws -> (AppState, RackDatabase) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        let database = try db ?? RackDatabase.inMemory()
+        await (try app.restoreSession(from: database))?.value
+        return (app, database)
+    }
+
+    private static let missingAU = (type: UInt32(0x6175_6D75), sub: UInt32(0x7A7A_7A7A), mfr: UInt32(0x7A7A_7A7A))
+
+    private func shelfDraft(_ name: String) -> Draft {
+        Draft(id: UUID(), componentType: 0, componentSubType: 0, componentManufacturer: 0,
+              name: name, gain: 0.5, state: Data(name.utf8), knobs: nil,
+              savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    // MARK: R2-1
+
+    @Test("R2-1: 生成に失敗する外部 AU の席でも、共有棚と席の属性は復元される（Track・Drum）")
+    func failedInstrumentKeepsSharedDrafts() async throws {
+        let rack = InstrumentRack()
+        var seat = SlotSnapshot(index: 0, componentType: Self.missingAU.type, componentSubType: Self.missingAU.sub,
+                                componentManufacturer: Self.missingAU.mfr, name: "Missing", gain: 0.4,
+                                state: nil, knobs: nil)
+        seat.customName = "Lead"
+        seat.drafts = [shelfDraft("keep-track")]
+        var drum = seat
+        drum.index = 64
+        drum.drafts = [shelfDraft("keep-drum")]
+        var snapshot = RackSnapshot(slots: [seat, drum], selected: 0)
+        snapshot.trackCount = 64
+        await rack.restore(from: snapshot, replacingAllSlots: true)
+        #expect(rack.slots[0].audioUnit == nil)
+        #expect(rack.slots[0].drafts.map(\.name) == ["keep-track"])
+        #expect(rack.slots[0].customName == "Lead")
+        #expect(rack.drumSlot.drafts.map(\.name) == ["keep-drum"])
+        #expect(rack.snapshot().slots.flatMap { $0.drafts ?? [] }.count == 2, "次の保存で共有棚を消さない")
+    }
+
+    // MARK: R2-2
+
+    @Test("R2-2: 生成に失敗する draft を着ようとしても、棚と今の席は無傷（先に壊さない）")
+    func failedDraftActivationKeepsShelfAndSeat() async throws {
+        let rack = InstrumentRack()
+        let seat = rack.slots[0]
+        try await rack.load(LadySynth.catalogEntry, into: seat)
+        let unit = try #require(seat.audioUnit)
+        // 生成できない音源の draft を棚に置く（席を空にして棚だけ復元）
+        var broken = shelfDraft("broken")
+        broken.componentType = Self.missingAU.type
+        broken.componentSubType = Self.missingAU.sub
+        broken.componentManufacturer = Self.missingAU.mfr
+        var shelfOnly = seat.snapshot()!
+        shelfOnly.drafts = [broken]
+        seat.applySnapshot(shelfOnly)
+        await rack.activateDraft(withID: broken.id, on: seat)
+        #expect(seat.audioUnit === unit, "今の席は壊されない")
+        #expect(seat.drafts.map(\.id) == [broken.id], "棚から消えない")
+    }
+
+    @Test("R2-2: draft 着替え中に切り替えても、棚の音色は消えず切替先にも載らない")
+    func draftActivationAcrossSwitch() async throws {
+        let (app, _) = try await session()
+        let seat = app.rack.slots[0]
+        try await app.rack.load(LadySynth.catalogEntry, into: seat)
+        app.rack.unload(seat)
+        let draft = try #require(seat.drafts.first)
+        app.activateDraft(draft, on: seat)
+        await Task.yield()
+        #expect(await app.switchWorkspace(to: "studio"))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(seat.audioUnit == nil, "studio の席に載らない")
+        #expect(await app.switchWorkspace(to: "hq"))
+        let worn = app.rack.slots[0].audioUnit != nil ? 1 : 0
+        #expect(worn + app.rack.slots[0].drafts.count == 1, "音色は hq の席か棚のどちらかに必ず残る")
+    }
+
+    // MARK: R2-3
+
+    @Test("R2-3: .lldata 適用中は Workspace を切り替えられない")
+    func lldataApplyBlocksSwitch() async throws {
+        let (app, _) = try await session()
+        var seat = SlotSnapshot(index: 2, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                                name: "", gain: 0.5, state: nil, knobs: nil)
+        seat.customName = "From lldata"
+        var rackSnap = RackSnapshot(slots: [seat], selected: 2)
+        rackSnap.trackCount = 64
+        let text = LlDataSnapshot.export(rackSnap, at: Date(), includeBlobs: false)
+        let snapshot = try LlDataSnapshot.import(text)
+        app.applySnapshot(snapshot, slotIndices: [2], includeGlobals: false)
+        #expect(app.isApplyingSnapshot)
+        #expect(!app.canChangeWorkspace)
+        #expect(await app.switchWorkspace(to: "studio") == false)
+        while app.isApplyingSnapshot { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(app.rack.slots[2].customName == "From lldata")
+        #expect(app.activeWorkspace?.slug == "hq")
+    }
+
+    @Test("R2-3: 世代が変わった部分復元はラックに装着しない")
+    func partialRestoreRespectsGeneration() async throws {
+        let rack = InstrumentRack()
+        let stale = rack.contentGeneration
+        var clean = RackSnapshot(slots: [], selected: 0)
+        clean.trackCount = 64
+        await rack.restore(from: clean, replacingAllSlots: true)
+        var seat = SlotSnapshot(index: 3, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                                name: "", gain: 0.5, state: nil, knobs: nil)
+        seat.customName = "stale"
+        var partial = RackSnapshot(slots: [seat], selected: 3)
+        partial.trackCount = 64
+        await rack.restore(from: partial, resetGlobals: false, expectingGeneration: stale)
+        #expect(rack.slots[3].customName == nil)
+    }
+
+    // MARK: R2-4
+
+    @Test("R2-4: クリーンな Workspace は本当に 0 トラックで開く（空の T1 を出さない）")
+    func cleanWorkspaceShowsNoTracks() async throws {
+        let (app, _) = try await session()
+        #expect(app.composeNavSlots().isEmpty)
+        #expect(await app.switchWorkspace(to: "studio"))
+        #expect(app.composeNavSlots().isEmpty)
+    }
+
+    @Test("R2-4: `+` 直後の選択のまま「空トラックを外す」→ リストから消える（0 トラック・残トラックあり）")
+    func removeJustAddedTrack() async throws {
+        let (app, _) = try await session()
+        let only = try #require(app.addTrack(in: .guitar))
+        app.removeEmptyTrack(only)
+        #expect(app.composeNavSlots().isEmpty, "0 トラックへ戻る")
+
+        let keep = try #require(app.addTrack(in: .bass))
+        let added = try #require(app.addTrack(in: .guitar))
+        app.removeEmptyTrack(added)
+        #expect(app.composeNavSlots().map(\.index) == [keep.index], "残った可視トラックへ選択が移る")
+
+        let drum = try #require(app.addTrack(in: .drums))
+        app.removeEmptyTrack(drum)
+        #expect(app.composeNavSlots().map(\.index) == [keep.index])
+    }
+
+    @Test("R2-4: `+` 直後の選択のまま「トラックを空にする」→ リストから消える")
+    func clearJustAddedTrack() async throws {
+        let (app, _) = try await session()
+        let seat = try #require(app.addTrack(in: .kbd))
+        #expect(await app.loadInstrument(LadySynth.catalogEntry, into: seat))
+        app.clearTrack(seat)
+        #expect(app.composeNavSlots().isEmpty)
+    }
+
+    // MARK: R2-5
+
+    @Test("R2-5: 未接続の出力デバイスを保存した Workspace を開いて閉じても、保存 UID は消えない")
+    func missingOutputDeviceUIDSurvives() async throws {
+        let db = try RackDatabase.inMemory()
+        var seed = RackSnapshot(slots: [], selected: 0)
+        seed.trackCount = 64
+        seed.outputDeviceUID = "ghost-interface-uid"
+        try db.save(seed, includeBlobs: false)
+        let (app, _) = try await session(db)
+        #expect(app.rack.snapshot().outputDeviceUID == "ghost-interface-uid")
+        #expect(await app.switchWorkspace(to: "studio"))
+        #expect(await app.switchWorkspace(to: "hq"))
+        #expect(try db.load()?.outputDeviceUID == "ghost-interface-uid")
+        #expect(app.rack.snapshot().outputDeviceUID == "ghost-interface-uid")
+    }
+}

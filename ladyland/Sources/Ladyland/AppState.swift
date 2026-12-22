@@ -53,6 +53,11 @@ final class AppState: ObservableObject {
     /// Workspace の世代（切替・セッション復元のたびに進む）。`await` を挟むラック変更は開始時の世代を控え、
     /// 復帰時に変わっていたらラックにも保存にも触れずに戻る（Santa R1 F2）
     private(set) var workspaceGeneration: UInt64 = 0
+    /// `.lldata` の部分ロードを適用中（その間は Workspace を切り替えさせない — Santa R2-3）
+    @Published private(set) var isApplyingSnapshot = false
+    /// ユーザーが空席を明示的に選んだか。false の間、選択中の空席は Compose の演者 / 左リストに出さない
+    /// （クリーンな Workspace が本当に 0 トラックで開く・外した席が選択のせいで残らない — Santa R2-4）
+    private(set) var hasExplicitEmptySelection = false
     @Published private(set) var isLoadingStarterSet = false
     @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）
@@ -1227,6 +1232,7 @@ final class AppState: ObservableObject {
                 // 中途半端なラックを書いて構成を壊さない
                 autosaveReady = true
                 canLoadStarterSet = true
+                hasExplicitEmptySelection = false
                 pruneComposeFocusTabs()
                 refreshFocusPane(afterDebounce: false)
             }
@@ -1438,6 +1444,7 @@ final class AppState: ObservableObject {
     // MARK: - UI からの操作（すべてここを通す）
 
     func select(_ index: Int) {
+        hasExplicitEmptySelection = true
         isMasterStripFocused = false
         if studioSelection.pending?.slot != index { studioSelection.cancel() }
         rack.select(index)
@@ -1630,9 +1637,25 @@ final class AppState: ObservableObject {
         slot.explicitPart = nil
         slot.customName = nil
         if lastDrumTrackIndex == slot.index { lastDrumTrackIndex = nil }
+        moveFocus(awayFrom: slot)
         updateRouting()  // ドラムの演奏先・横取り集合を外した席から外す
         objectWillChange.send()
         scheduleAutosave()
+    }
+
+    /// 外した席が選択 / Drum フォーカスのせいでリストに残らないよう、残っている可視トラックへ選択を移す。
+    /// 1 つも無ければ「空席の明示選択」を解く（Santa R2-4）
+    private func moveFocus(awayFrom slot: InstrumentSlot) {
+        if slot === rack.drumSlot {
+            drumSeatFocused = false
+        } else if slot.index == rack.selected,
+                  let next = rack.slots.first(where: { $0 !== slot && (Self.isActiveTrack($0) || $0.explicitPart != nil) }) {
+            select(next.index)
+        }
+        let focus = drumSeatFocused ? rack.drumSlot : rack.selectedSlot
+        if !Self.isActiveTrack(focus) && focus.explicitPart == nil {
+            hasExplicitEmptySelection = false
+        }
     }
 
     /// `+` で足しただけの空席（名前付きでも）をリストから外す
@@ -1641,6 +1664,7 @@ final class AppState: ObservableObject {
         slot.explicitPart = nil
         slot.customName = nil
         if lastDrumTrackIndex == slot.index { lastDrumTrackIndex = nil }
+        moveFocus(awayFrom: slot)
         updateRouting()
         objectWillChange.send()
         scheduleAutosave()
@@ -1677,7 +1701,9 @@ final class AppState: ObservableObject {
                 }
                 editors.close(for: node.id)
             }
+            let generation = workspaceGeneration
             await rack.loadDefault(on: slot)
+            guard workspaceGeneration == generation else { return }  // 切替をまたいだ（Santa R2-2）
             updateRouting()  // 割当が変わる = 横取り集合も変わる
             pruneComposeFocusTabs()
             editors.refreshThumbnail(for: slot)
@@ -1698,7 +1724,9 @@ final class AppState: ObservableObject {
                 }
                 editors.close(for: node.id)
             }
+            let generation = workspaceGeneration
             await rack.activateDraft(withID: draft.id, on: slot)
+            guard workspaceGeneration == generation else { return }  // 切替をまたいだ（Santa R2-2）
             updateRouting()
             pruneComposeFocusTabs()
             editors.refreshThumbnail(for: slot)
@@ -1715,7 +1743,9 @@ final class AppState: ObservableObject {
         isMasterStripFocused = false
         Task {
             let sourceIndex = rack.selected
-            guard let target = await rack.promoteActiveDraft() else { return }
+            let generation = workspaceGeneration
+            guard let target = await rack.promoteActiveDraft(),
+                  workspaceGeneration == generation else { return }  // 切替をまたいだ（Santa R2-2）
             // プラグイン画面の担当替え（昇格先は空席だったので実質 move）
             editors.swap(sourceIndex, target)
             updateRouting()
@@ -1878,6 +1908,7 @@ final class AppState: ObservableObject {
 
     /// Compose の `Drums` で Drum 席（64）のピルを選んだ: ドラムの演奏先を Drum 席へ（鍵盤の選択は動かさない）
     func focusDrumSlot() {
+        hasExplicitEmptySelection = true
         drumSeatFocused = true
         if rack.drumSlot.effectivePart == .drums { lastDrumTrackIndex = rack.drumSlot.index }
         updateRouting()
@@ -2831,7 +2862,11 @@ final class AppState: ObservableObject {
         _ snapshot: LlDataSnapshot, slotIndices: Set<Int>, includeGlobals: Bool
     ) {
         let partial = snapshot.partial(slotIndices: slotIndices, includeGlobals: includeGlobals)
+        isApplyingSnapshot = true
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         Task {
+            defer { isApplyingSnapshot = false }
             // 差し替える席のプラグイン画面は先に閉じる（死んだ view を残さない）
             let savedCount = partial.trackCount ?? 8
             for slot in partial.slots {
@@ -2854,7 +2889,9 @@ final class AppState: ObservableObject {
                 }
                 for node in rack.masterStrip.audioFXNodes { editors.close(for: node.id) }
             }
-            await rack.restore(from: partial, resetGlobals: includeGlobals)
+            await rack.restore(from: partial, resetGlobals: includeGlobals, expectingGeneration: rackGeneration)
+            // 二重防護: 適用中に Workspace が替わっていたら、グローバル反映も保存もしない（Santa R2-3）
+            guard workspaceGeneration == generation, rack.contentGeneration == rackGeneration else { return }
             if includeGlobals {
                 ledBus.enabled = partial.ledFeedback ?? ledBus.enabled
                 ThemeStore.shared.restore(from: partial.theme)
@@ -3291,7 +3328,7 @@ extension AppState {
     /// 切替・新規・複製・アーカイブを受け付けるか。
     /// `Play` ロック中・録音中・切替中・DB なしは拒否する（誤切替と録音の分断を防ぐ）
     var canChangeWorkspace: Bool {
-        database != nil && !isSwitchingWorkspace
+        database != nil && !isSwitchingWorkspace && !isApplyingSnapshot
             && !windowPlacement.stageShell.isDestructiveEditLocked
             && !masterRecorder.isRecording
     }
@@ -3338,6 +3375,8 @@ extension AppState {
 
     /// 開いている AU エディタウィンドウと Compose 下段 FocusGroup のタブを全部閉じる
     private func closeAllPluginSurfaces() {
+        focusPaneTask?.cancel()
+        focusPaneTask = nil
         focusPaneView = nil
         focusPaneNodeID = nil
         for slot in rack.slots + [rack.drumSlot] { editors.closeAll(for: slot) }
@@ -3387,12 +3426,16 @@ extension AppState {
         isMasterStripFocused = false
         surfaceGainPickup.reset()
         applyWorkspaceSettings(from: snapshot)
+        // 出力デバイスは下で 1 度だけ切り替える（restore 内で切り替えると二度エンジンを止める）
+        var restoring = snapshot
+        restoring.outputDeviceUID = nil
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await rack.restore(from: snapshot, replacingAllSlots: true)
-            // 出力デバイス: 保存先が今つながっていればそれ、無い / 未指定ならシステム既定へ（前の Workspace のを居座らせない）
-            if let uid = snapshot.outputDeviceUID, rack.outputDeviceUID == uid {
-                // restore 内の switchOutput が成功している
+            await rack.restore(from: restoring, replacingAllSlots: true)
+            // 出力デバイス: 保存先へ切り替えられればそれ、未接続 / 未指定ならシステム既定へ（前の Workspace のを居座らせない）。
+            // 未接続の UID は wanted に残す = 保存し直しても消えない・挿されたら切り替わる（Santa R2-5）
+            if let uid = snapshot.outputDeviceUID, rack.switchOutput(toUID: uid) {
+                // 切替成功
             } else {
                 rack.useSystemDefaultOutput(keepWanted: snapshot.outputDeviceUID)
             }
@@ -3400,6 +3443,7 @@ extension AppState {
             if rack.selected != snapshot.selected, (0..<InstrumentRack.trackCount).contains(snapshot.selected) {
                 select(snapshot.selected)
             }
+            hasExplicitEmptySelection = false  // 復元直後の空席選択は「明示」ではない（Santa R2-4）
             updateRouting()
             autosaveReady = true
             canLoadStarterSet = true

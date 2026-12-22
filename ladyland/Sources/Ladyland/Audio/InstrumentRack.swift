@@ -2397,15 +2397,18 @@ final class InstrumentRack: ObservableObject {
         }
     }
 
-    private func restoreDraftStack(_ draft: Draft, into slot: InstrumentSlot, stashCurrent: Bool) async throws {
-        if stashCurrent && !slot.allNodes.isEmpty {
-            slot.stashDraft()
-        }
-        tearDownSlotContentsWithoutStashing(slot)
+    /// draft のスタック一式を席へ着せる。**新しいノードをすべて生成し世代を確かめてから**、
+    /// 初めて棚から外す（`beforeCommit`）・今のスタックを退避 / 撤去する — `await` の途中で Workspace が
+    /// 切り替わったり生成に失敗したりしても、席も棚も壊さない（Santa R2-2）
+    private func restoreDraftStack(
+        _ draft: Draft, into slot: InstrumentSlot, stashCurrent: Bool,
+        beforeCommit: () -> Void = {}
+    ) async throws {
         let generation = contentGeneration
 
         // 稼働中の他席と UUID が衝突しないよう、復元ごとに必要なら新規 UUID を採番し、knobs の nodeID も同期する
-        let occupiedIDs = Set((slots + [drumSlot]).flatMap { $0.allNodes.map(\.id) })
+        // （着せ替える席の今のノードは撤去されるので数えない）
+        let occupiedIDs = Set((slots + [drumSlot]).filter { $0 !== slot }.flatMap { $0.allNodes.map(\.id) })
             .union(buses.flatMap { $0.audioFXNodes.map(\.id) })
             .union(masterStrip.audioFXNodes.map(\.id))
         var idMap: [UUID: UUID] = [:]
@@ -2419,7 +2422,7 @@ final class InstrumentRack: ObservableObject {
             return preferred
         }
 
-        // MIDI FX 復元
+        // MIDI FX 生成
         var newMIDIFX: [PluginNode] = []
         for fxSnap in draft.midiFX ?? [] {
             let resolvedID = safeID(fxSnap.id)
@@ -2431,10 +2434,8 @@ final class InstrumentRack: ObservableObject {
                 newMIDIFX.append(node)
             }
         }
-        try ensureGeneration(generation)
-        slot.setMIDIFXNodes(newMIDIFX)
 
-        // Audio FX 復元
+        // Audio FX 生成
         var newAudioFX: [PluginNode] = []
         for fxSnap in draft.audioFX ?? [] {
             let resolvedID = safeID(fxSnap.id)
@@ -2446,22 +2447,30 @@ final class InstrumentRack: ObservableObject {
                 newAudioFX.append(node)
             }
         }
-        try ensureGeneration(generation)
-        slot.setAudioFXNodes(newAudioFX)
 
-        // 先頭音源復元
+        // 先頭音源生成（失敗したら throw — まだ何も壊していない）
+        var newInstrument: PluginNode?
         if draft.componentType != 0 {
             let instID = safeID(draft.instrumentNodeID)
             if let oldInstID = draft.instrumentNodeID, oldInstID != instID {
                 idMap[oldInstID] = instID
             }
-            try await load(
-                description: draft.description,
-                name: draft.name,
-                id: instID,
-                stashingPrevious: false,
-                into: slot,
-                expectingGeneration: generation)
+            newInstrument = try await instantiateInstrumentNode(
+                description: draft.description, name: draft.name, id: instID)
+        }
+        try Task.checkCancellation()
+        try ensureGeneration(generation)
+
+        // ── ここから同期: 棚から外す → 今のスタックを退避 / 撤去 → 装着 ──
+        beforeCommit()
+        if stashCurrent && !slot.allNodes.isEmpty {
+            slot.stashDraft()
+        }
+        tearDownSlotContentsWithoutStashing(slot)
+        slot.setMIDIFXNodes(newMIDIFX)
+        slot.setAudioFXNodes(newAudioFX)
+        if let newInstrument {
+            installPreparedInstrument(newInstrument, into: slot, stashingPrevious: false)
         } else {
             withEngineGraphMutation { baseFormat in
                 rewireTrackChain(slot, format: baseFormat)
@@ -2491,9 +2500,12 @@ final class InstrumentRack: ObservableObject {
     }
 
     func activateDraft(withID id: UUID, on slot: InstrumentSlot) async {
-        guard let draft = slot.removeDraft(id: id) else { return }
+        guard let draft = slot.drafts.first(where: { $0.id == id }) else { return }
         do {
-            try await restoreDraftStack(draft, into: slot, stashCurrent: true)
+            // 棚から外すのは装着の直前（生成失敗・切替で棚の音色を失わない）
+            try await restoreDraftStack(draft, into: slot, stashCurrent: true) {
+                _ = slot.removeDraft(id: id)
+            }
         } catch {
             NSLog("draft: %@ の切替に失敗: %@", draft.name, String(describing: error))
         }
@@ -2523,9 +2535,12 @@ final class InstrumentRack: ObservableObject {
         activeStrip = .track(target)
         signalProbe.refresh()
 
-        if let next = source.popLatestDraft() {
+        if let next = source.drafts.last {
             do {
-                try await restoreDraftStack(next, into: source, stashCurrent: false)
+                // 棚から外すのは装着の直前（Santa R2-2）
+                try await restoreDraftStack(next, into: source, stashCurrent: false) {
+                    _ = source.popLatestDraft()
+                }
             } catch {
                 NSLog("draft: 工房の着せ直しに失敗 (%@): %@", next.name,
                       String(describing: error))
@@ -2556,8 +2571,9 @@ final class InstrumentRack: ObservableObject {
         if let drum = drumSlot.snapshot() {
             snaps.append(drum)
         }
+        // 未接続で切り替えられなかった保存デバイス（wanted）も保存する — 開いて閉じただけで NULL に消さない（Santa R2-5）
         var snapshot = RackSnapshot(
-            slots: snaps, selected: selected, outputDeviceUID: outputDeviceUID)
+            slots: snaps, selected: selected, outputDeviceUID: outputDeviceUID ?? wantedOutputUID)
         snapshot.trackCount = Self.trackCount
         snapshot.masterGain = masterGain
         let busSnaps = buses.compactMap { $0.snapshot() }
@@ -2575,8 +2591,15 @@ final class InstrumentRack: ObservableObject {
     ///   snapshot.slots に無い稼働席（Track 0..<64 + Drum）も完全に撤去し、席の属性を初期状態へ戻す —
     ///   非アクティブ Workspace の AU が AVAudioEngine の裏で動き続けない（design/22）。
     ///   false = 席単位の部分ロード（.lldata の選択席取り込み）で、他の席には触れない
-    func restore(from snapshot: RackSnapshot, resetGlobals: Bool = true, replacingAllSlots: Bool = false) async {
+    /// - Parameter expectingGeneration: 部分ロード（.lldata）の開始時に控えた世代。`await` の間に丸ごと入れ替え
+    ///   （Workspace 切替）が走ったら、生成したノードを捨てて何も装着せずに戻る（Santa R2-3）
+    func restore(
+        from snapshot: RackSnapshot, resetGlobals: Bool = true, replacingAllSlots: Bool = false,
+        expectingGeneration: UInt64? = nil
+    ) async {
         if replacingAllSlots { contentGeneration &+= 1 }  // 進行中の非同期ロードは装着させない（Santa R1 F2）
+        let generation = replacingAllSlots ? contentGeneration : (expectingGeneration ?? contentGeneration)
+        guard generation == contentGeneration else { return }
         if resetGlobals {
             masterGain = min(1, max(0, snapshot.masterGain ?? 1))
             masterStrip.resetMeterState()
@@ -2596,6 +2619,7 @@ final class InstrumentRack: ObservableObject {
                         loaded.append(node)
                     }
                 }
+                guard generation == contentGeneration else { return }
                 newMasterFX = loaded
             } else {
                 masterFXExplicitlyConfigured = false
@@ -2628,6 +2652,7 @@ final class InstrumentRack: ObservableObject {
                             newFX.append(node)
                         }
                     }
+                    guard generation == contentGeneration else { return }
                     bus.resetToDefaults()
                     bus.customName = busSnap.customName
                     bus.rotoColor = busSnap.rotoColor
@@ -2693,6 +2718,7 @@ final class InstrumentRack: ObservableObject {
                     restoredMIDIFX.append(node)
                 }
             }
+            guard generation == contentGeneration else { return }
             slot.setMIDIFXNodes(restoredMIDIFX)
 
             var restoredAudioFX: [PluginNode] = []
@@ -2705,6 +2731,7 @@ final class InstrumentRack: ObservableObject {
                     restoredAudioFX.append(node)
                 }
             }
+            guard generation == contentGeneration else { return }
             slot.setAudioFXNodes(restoredAudioFX)
 
             slot.outputTarget = snap.outputTarget ?? .master
@@ -2720,11 +2747,16 @@ final class InstrumentRack: ObservableObject {
                     name: snap.name,
                     id: snap.instrumentNodeID ?? UUID(),
                     stashingPrevious: false,
-                    into: slot)
+                    into: slot,
+                    expectingGeneration: generation)
                 slot.applySnapshot(snap)
+            } catch is CancellationError {
+                return  // 丸ごと入れ替えに追い越された（装着していない）
             } catch {
                 NSLog("restore: slot %d (%@) failed: %@", snap.index + 1, snap.name,
                       String(describing: error))
+                // 音源が生成できなくても、席の属性と**共有棚**は必ず戻す（次の保存で棚を消さない — Santa R2-1）
+                slot.applySnapshot(snap)
             }
         }
 
