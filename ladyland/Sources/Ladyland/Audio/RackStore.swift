@@ -225,6 +225,9 @@ struct RackSnapshot: Codable {
 
     /// Drum Pad Orbits（`DrumOrbitBank` の JSON。design/21）。nil = 未使用
     var drumOrbits: String?
+
+    /// 内部 BPM（外部 Clock が無いときのテンポ。Workspace ごと — design/22。nil = 既定 120）
+    var internalBPM: Double?
 }
 
 enum RackStore {
