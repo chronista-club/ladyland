@@ -112,7 +112,8 @@ struct RackDatabaseTests {
         let loaded = try #require(try db.load())
 
         #expect(loaded.selected == 3)
-        #expect(loaded.trackCount == 24)
+        // 席の座標系は 0...64 に正規化して返す（v18 / Santa R1 F1 — 旧総数 24 の Drum 席 index 24 は 64 へ寄る）
+        #expect(loaded.trackCount == 64)
         #expect(loaded.keyRoot == 5)
         #expect(loaded.keyScale == "minor")
         #expect(loaded.ledFeedback == false)

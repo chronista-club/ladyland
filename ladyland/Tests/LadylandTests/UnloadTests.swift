@@ -101,6 +101,7 @@ struct UnloadTests {
 struct WorkspaceRackReplacementTests {
     @Test("replacingAllSlots: snapshot に無い稼働席（Track + Drum）を完全撤去し、席の属性を初期状態へ戻す")
     func replacingAllSlotsTearsDownUnlistedSeats() async throws {
+        TestAudioFXAU.register()
         let rack = InstrumentRack()
         let seat = rack.slots[7]
         try await rack.load(LadySynth.catalogEntry, into: seat)

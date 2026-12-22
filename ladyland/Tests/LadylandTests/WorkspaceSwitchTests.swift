@@ -2,6 +2,8 @@
 
 import AVFoundation
 import Foundation
+import GRDB
+import KeystageKit
 import StoryKit
 import Testing
 
@@ -254,5 +256,278 @@ struct ComposeNavPeekTests {
         let date = Date(timeIntervalSince1970: 0)
         #expect(LlDataSnapshot.fileName(for: date, workspace: "studio").hasPrefix("lldata-snapshot-studio-"))
         #expect(LlDataSnapshot.fileName(for: date).hasPrefix("lldata-snapshot-19"))
+    }
+}
+
+/// Santa R1 F1: 旧 `trackCount < 64` の Workspace を開いても、高 index 席の共有棚（draft・FX・blob）が消えない
+@MainActor
+@Suite("旧トラック総数の Workspace と共有棚（Santa R1 F1）", .serialized)
+struct LegacyTrackCountWorkspaceTests {
+    @Test("trackCount = 8 の v17 DB → v18: 旧 Drum 席は archived-studio の drumSlot、hq の slot 20 / 64 の共有棚は往復しても無傷")
+    func legacyTrackCountKeepsSharedDrafts() async throws {
+        TestAudioFXAU.register()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("ladyland.sqlite")
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            try RackDatabase.migrator.migrate(queue, upTo: "v17-drum-orbits")
+            try await queue.write { db in
+                try db.execute(sql: "INSERT INTO rackState (id, trackCount, selected) VALUES (1, 8, 0)")
+                // 旧 Drum 席 = index 8（= 旧トラック総数）。空席 + 名前 + 棚 1 着
+                try db.execute(sql: """
+                    INSERT INTO slot (slotIndex, componentType, componentSubType, componentManufacturer, name, gain, customName)
+                    VALUES (8, 0, 0, 0, '', 0.8, 'Old Drums')
+                    """)
+                try db.execute(sql: "INSERT INTO blob (hash, data, byteCount) VALUES ('h-old', x'0A', 1)")
+                try db.execute(sql: """
+                    INSERT INTO draft (id, slotIndex, componentType, componentSubType, componentManufacturer, name, gain,
+                                       stateHash, savedAt)
+                    VALUES ('OLD-DRUM-DRAFT', 8, 0, 0, 0, 'Old kit', 0.5, 'h-old', '2026-01-01 00:00:00.000')
+                    """)
+            }
+        }
+
+        let db = try RackDatabase(path: url)
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        await (try app.restoreSession(from: db))?.value
+        #expect(app.activeWorkspace?.slug == "hq")
+        #expect(app.rack.drumSlot.drafts.map(\.name) == ["Old kit"], "旧 Drum 席の棚は正規の Drum 席（64）へ")
+
+        // hq の slot 20 と Drum 席に、FX 付きスタックを棚へ入れる
+        for seat in [app.rack.slots[20], app.rack.drumSlot] {
+            try await app.rack.load(LadySynth.catalogEntry, into: seat)
+            _ = try await app.rack.insertAudioFX(TestAudioFXAU.gainComponent, into: seat)
+            app.rack.unload(seat)
+        }
+        #expect(app.rack.slots[20].drafts.count == 1)
+        #expect(app.rack.drumSlot.drafts.count == 2)
+
+        #expect(await app.switchWorkspace(to: "archived-studio"))
+        #expect(app.rack.drumSlot.customName == "Old Drums", "旧 Drum 席は archived-studio の drumSlot として戻る")
+        #expect(app.rack.slots[8].customName == nil, "旧 Drum 席が Track 9 に化けない")
+        #expect(app.rack.slots[20].drafts.count == 1, "高 index 席の共有棚も見える")
+
+        #expect(await app.switchWorkspace(to: "hq"))
+        let seat20 = try #require(app.rack.slots[20].drafts.first)
+        #expect(seat20.audioFX?.count == 1, "共有棚の FX チェーンが残る")
+        #expect(seat20.state != nil, "共有棚の音色 blob が残る")
+        #expect(app.rack.drumSlot.drafts.count == 2)
+        #expect(app.rack.drumSlot.drafts.allSatisfy { $0.state != nil })
+        #expect(try db.collectGarbage() == 0)
+    }
+
+    @Test("load は trackCount < 64 の Workspace の Drum 席を正規の 64 へ寄せ、trackCount = 64 で返す")
+    func loadNormalizesLegacyDrumSeat() throws {
+        let db = try RackDatabase.inMemory()
+        var legacy = RackSnapshot(slots: [
+            SlotSnapshot(index: 2, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                         name: "", gain: 0.8, state: nil, knobs: nil),
+            SlotSnapshot(index: 8, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                         name: "", gain: 0.6, state: nil, knobs: nil),
+        ], selected: 2)
+        legacy.slots[0].customName = "Keys"
+        legacy.slots[1].customName = "Drums"
+        legacy.trackCount = 8
+        try db.save(legacy, includeBlobs: false)
+        let loaded = try #require(try db.load())
+        #expect(loaded.trackCount == 64)
+        #expect(loaded.slots.first { $0.index == 64 }?.customName == "Drums")
+        #expect(loaded.slots.first { $0.index == 2 }?.customName == "Keys")
+        #expect(!loaded.slots.contains { $0.index == 8 })
+    }
+
+    @Test("rack.json（trackCount 8）の取り込みも Drum 席と棚を正規座標へ寄せる")
+    func legacyImportNormalizesDrumSeat() throws {
+        let legacyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-legacy-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: legacyURL) }
+        var drum = SlotSnapshot(index: 8, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                                name: "", gain: 0.8, state: nil, knobs: nil)
+        drum.drafts = [Draft(id: UUID(), componentType: 1, componentSubType: 2, componentManufacturer: 3,
+                             name: "Kit", gain: 0.5, state: Data("k".utf8), knobs: nil,
+                             savedAt: Date(timeIntervalSince1970: 1_800_000_000))]
+        var legacy = RackSnapshot(slots: [drum], selected: 0)
+        legacy.trackCount = 8
+        try RackStore.save(legacy, to: legacyURL)
+        let db = try RackDatabase.inMemory()
+        #expect(try db.importLegacyIfNeeded(from: legacyURL))
+        let loaded = try #require(try db.load())
+        #expect(loaded.trackCount == 64)
+        #expect(loaded.slots.first { $0.index == 64 }?.drafts?.first?.name == "Kit")
+    }
+}
+
+/// Santa R1 F2: 非同期ロードの途中で Workspace を切り替えても、旧 Workspace 向けの AU が切替先の席に装着されない
+@MainActor
+@Suite("切替と非同期ロードの世代ガード（Santa R1 F2）", .serialized)
+struct WorkspaceGenerationGuardTests {
+    private func session() async throws -> AppState {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        return app
+    }
+
+    @Test("切替は世代を進める")
+    func switchBumpsGeneration() async throws {
+        let app = try await session()
+        let before = app.workspaceGeneration
+        #expect(await app.switchWorkspace(to: "studio"))
+        #expect(app.workspaceGeneration > before)
+    }
+
+    @Test("音源ロード中に切り替えると、ロードは捨てられ切替先の席は空のまま・保存もされない")
+    func instrumentLoadAcrossSwitchIsDropped() async throws {
+        let app = try await session()
+        let seat = app.rack.slots[0]
+        let loading = Task { await app.loadInstrument(LadySynth.catalogEntry, into: seat) }
+        await Task.yield()
+        #expect(await app.switchWorkspace(to: "studio"))
+        let loaded = await loading.value
+        // どの時点でロードが終わっても: studio の席には載らない
+        #expect(seat.audioUnit == nil, "studio の席に hq 向けの AU が載らない")
+        #expect(app.rack.snapshot().slots.allSatisfy { $0.componentType == 0 })
+        // 切替前に終わったロードは hq のもの（hq に保存されて戻る）。切替をまたいだロードは捨てられる
+        #expect(await app.switchWorkspace(to: "hq"))
+        #expect((app.rack.slots[0].audioUnit != nil) == loaded)
+    }
+
+    @Test("ラック: 丸ごと入れ替えの最中に終わったロード / FX 挿入は装着せず CancellationError")
+    func rackRefusesStaleInstall() async throws {
+        TestAudioFXAU.register()
+        let rack = InstrumentRack()
+        let generation = rack.contentGeneration
+        var clean = RackSnapshot(slots: [], selected: 0)
+        clean.trackCount = 64
+        await rack.restore(from: clean, replacingAllSlots: true)
+        #expect(rack.contentGeneration != generation)
+        await #expect(throws: CancellationError.self) {
+            try await rack.load(LadySynth.catalogEntry, into: rack.slots[1], expectingGeneration: generation)
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await rack.insertAudioFX(
+                TestAudioFXAU.gainComponent, into: rack.slots[1], at: nil, expectingGeneration: generation)
+        }
+        #expect(rack.slots[1].allNodes.isEmpty)
+    }
+}
+
+/// Santa R1 F3: グローバル設定（Keystage・appSettings 列）が切替・単体保存で初期値 / NULL に潰れない
+@MainActor
+@Suite("グローバル設定の保持（Santa R1 F3）", .serialized)
+struct GlobalSettingsPreservationTests {
+    @Test("Keystage 未接続のまま Workspace を切り替えても、保存済みの ARP / CHORD 設定が初期値で上書きされない")
+    func keystageSurvivesSwitchWithoutDevice() async throws {
+        let db = try RackDatabase.inMemory()
+        var saved = KeystageSettings()
+        saved.arpMode = 5
+        saved.arpLatch = !saved.arpLatch
+        let json = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
+        var seed = RackSnapshot(slots: [], selected: 0)
+        seed.trackCount = 64
+        seed.keystage = json
+        try db.save(seed, includeBlobs: false)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        await (try app.restoreSession(from: db))?.value
+        #expect(await app.switchWorkspace(to: "studio"))
+        let stored = try #require(try db.load()?.keystage)
+        #expect(try JSONDecoder().decode(KeystageSettings.self, from: Data(stored.utf8)) == saved)
+
+        // 設定を変えたら新しい値が保存される
+        var changed = saved
+        changed.arpMode = 1
+        app.keystageSettings = changed
+        app.saveRack(refresh: .none, synchronous: true)
+        let after = try #require(try db.load()?.keystage)
+        #expect(try JSONDecoder().decode(KeystageSettings.self, from: Data(after.utf8)) == changed)
+    }
+
+    @Test("RackDatabase 単体の保存で nil のグローバル列は既存の appSettings を NULL で潰さない")
+    func nilGlobalsDoNotEraseAppSettings() throws {
+        let db = try RackDatabase.inMemory()
+        var first = RackSnapshot(slots: [], selected: 0)
+        first.theme = "sora/light"
+        first.ledFeedback = false
+        first.pedalMode = "hold"
+        first.pedalInverted = true
+        first.keystage = "{\"k\":1}"
+        first.rotoColors = "{\"c\":1}"
+        try db.save(first, includeBlobs: false)
+        try db.save(RackSnapshot(slots: [], selected: 0), includeBlobs: false)
+        let loaded = try #require(try db.load())
+        #expect(loaded.theme == "sora/light")
+        #expect(loaded.ledFeedback == false)
+        #expect(loaded.pedalMode == "hold")
+        #expect(loaded.pedalInverted == true)
+        #expect(loaded.keystage == "{\"k\":1}")
+        #expect(loaded.rotoColors == "{\"c\":1}")
+    }
+}
+
+/// Santa R1 F4: Compose 左リストの整理操作と切替境界の後始末
+@MainActor
+@Suite("Compose 整理操作と切替境界（Santa R1 F4）", .serialized)
+struct ComposeCleanupAndBoundaryTests {
+    private func session() async throws -> (AppState, URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        return (app, directory)
+    }
+
+    @Test("名前付きの空トラックも「空トラックを外す」でリストから消え、ドラムの演奏先も外れる")
+    func removeEmptyNamedDrumTrack() async throws {
+        let (app, _) = try await session()
+        let seat = try #require(app.addTrack(in: .drums))
+        seat.customName = "Kick"
+        #expect(app.lastDrumTrackIndex == seat.index)
+        app.select(seat.index == 0 ? 1 : 0)
+        app.removeEmptyTrack(seat)
+        #expect(seat.customName == nil)
+        #expect(seat.explicitPart == nil)
+        #expect(app.lastDrumTrackIndex == nil, "消した席をドラムの演奏先に残さない")
+        #expect(!app.composeNavSlots().map(\.index).contains(seat.index))
+    }
+
+    @Test("トラックを空にするとドラムの演奏先からも外れる")
+    func clearTrackForgetsDrumTarget() async throws {
+        let (app, _) = try await session()
+        let seat = try #require(app.addTrack(in: .drums))
+        try await app.rack.load(LadySampler.catalogEntry, into: seat)
+        #expect(app.lastDrumTrackIndex == seat.index)
+        app.clearTrack(seat)
+        #expect(app.lastDrumTrackIndex == nil)
+    }
+
+    @Test("存在しない Workspace への切替は false を返し、元の Workspace で続行できる")
+    func failedChangeReturnsFalse() async throws {
+        let (app, _) = try await session()
+        #expect(await app.switchWorkspace(to: "no-such-workspace") == false)
+        #expect(app.activeWorkspace?.slug == "hq")
+    }
+
+    @Test("切替で Master フォーカスを解く")
+    func switchClearsMasterFocus() async throws {
+        let (app, _) = try await session()
+        app.isMasterStripFocused = true
+        #expect(await app.switchWorkspace(to: "studio"))
+        #expect(!app.isMasterStripFocused)
+    }
+
+    @Test("切替先の Story が壊れていても、前の Workspace の Story を引きずらない")
+    func brokenStoryDoesNotLeakPreviousDocument() async throws {
+        let (app, directory) = try await session()
+        app.storyController.edit { $0 = StoryDocument() }
+        let broken = WorkspacePaths.storyURL(slug: "studio", supportDirectory: directory)
+        try FileManager.default.createDirectory(at: broken.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "pattern {{{ not kdl".write(to: broken, atomically: true, encoding: .utf8)
+        #expect(await app.switchWorkspace(to: "studio"))
+        #expect(app.storyController.document != StoryDocument(), "hq の Story が残っていない")
+        #expect(app.storyController.document == StoryDocument.starter)
     }
 }

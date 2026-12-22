@@ -71,6 +71,8 @@ final class PatternStoryController: ObservableObject {
         pendingRules = [:]
         unsavedCapture = nil
         store = StoryStore(url: url)
+        // 新しいファイルが壊れていて reload が失敗しても、前の Workspace の Story を残さない（初期 Story から）
+        install(store.document)
         reload()
         selectedPatternID = document.patterns.first?.id
     }

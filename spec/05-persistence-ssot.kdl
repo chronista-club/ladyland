@@ -212,7 +212,7 @@ spec "ladyland-persistence" version="1.0.0" status="implemented" {
         // 競合を「解決」せず存在させない構造（mako 裁定 2026-08-01
         // 「データアクセスをチョッパヤかつ、並行性の競合は気にしたくない」）
         rule "no-conflict-by-construction" {
-            detail "演奏中の正はメモリの InstrumentRack。DB を読むのは起動時の 1 回だけ → read/write 競合が原理的に起きない"
+            detail "演奏中の正はメモリの InstrumentRack。DB を読むのは起動時と明示的な Workspace 切替時だけ（演奏・描画中は読まない）→ read/write 競合が原理的に起きない"
             detail "書き手は DatabaseQueue 1 本（GRDB が直列化を保証）"
             detail "blob は不変・内容アドレスなので上書き競合が無い"
         }
@@ -220,7 +220,7 @@ spec "ladyland-persistence" version="1.0.0" status="implemented" {
         // 二層保存は**維持**する。fullState を AU に問い合わせるコストは
         // 保存層と無関係で安くならない（design/06 §8「パツパツ」の真犯人）
         save-tier "light" trigger="選択 / 音量 / 並び替え / 割当 など 18 経路" {
-            writes "目録の行だけ（rackState / slot / draft）"
+            writes "目録の行だけ（workspaceState / appSettings / slot / bus / pluginNode / draft。旧 rackState は v18 で廃止）"
             touches-au #false
             touches-blobs #false
             // blob を書いていないので stateHash を NULL で上書きしてはいけない。

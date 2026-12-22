@@ -50,6 +50,9 @@ final class AppState: ObservableObject {
     @Published private(set) var isSwitchingWorkspace = false
     /// アクティブ Workspace の Finger Sampler 50 書き出し先（`~/Music/Ladyland/Workspaces/<slug>/Samples/`）
     private(set) var workspaceSamplesDirectory: URL?
+    /// Workspace の世代（切替・セッション復元のたびに進む）。`await` を挟むラック変更は開始時の世代を控え、
+    /// 復帰時に変わっていたらラックにも保存にも触れずに戻る（Santa R1 F2）
+    private(set) var workspaceGeneration: UInt64 = 0
     @Published private(set) var isLoadingStarterSet = false
     @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）
@@ -109,16 +112,22 @@ final class AppState: ObservableObject {
     @Published var keystageSettings = KeystageSettings() {
         didSet {
             guard keystageSettings != oldValue else { return }
+            keystageSettingsAdopted = true
             keystage.apply(keystageSettings)
             scheduleAutosave()  // [常時保存 21] Keystage の ARP / CHORD 設定
         }
     }
 
-    /// 保存用の符号化（JSON 1 列。列を 12 個生やさない）
+    /// 保存用の符号化（JSON 1 列。列を 12 個生やさない）。
+    /// 実機との握手前・未変更の間は**保存済みの値**を書く — 未接続のまま保存しても初期値で潰さない（Santa R1 F3）
     private var encodedKeystageSettings: String? {
-        guard let data = try? JSONEncoder().encode(keystageSettings) else { return nil }
+        let value = keystageSettingsAdopted ? keystageSettings : (restoredKeystageSettings ?? keystageSettings)
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
+
+    /// `keystageSettings` が実機の握手か設定変更で確定したか（false の間は保存済みの値が正）
+    private var keystageSettingsAdopted = false
 
     /// DB から復元した設定。**実機の Dump より優先する** — ladyland が SSOT
     /// なので、前回送った設定を握手後に送り直す（nil = 保存なし = 実機に従う）
@@ -1125,6 +1134,7 @@ final class AppState: ObservableObject {
             // **保存があればそちらが正**（ladyland が SSOT）。実機の Dump は
             // 保存済みシーンしか返さないので、前回 ladyland が送った設定は
             // そこに現れない — 復元した値で上書きして送り直す
+            self.keystageSettingsAdopted = true
             if let restored = self.restoredKeystageSettings {
                 self.keystageSettings = restored
             } else {
@@ -1192,6 +1202,7 @@ final class AppState: ObservableObject {
     func restoreSession(from database: RackDatabase) throws -> Task<Void, Never>? {
         let snapshot = try database.load()
         self.database = database
+        workspaceGeneration &+= 1
         autosaveReady = false
         canLoadStarterSet = false
         // Workspace の置き場（Story / Bounces / Samples）をアクティブ Workspace へ向ける（design/22）
@@ -1300,6 +1311,7 @@ final class AppState: ObservableObject {
 
     private func applyStarterSet(replacingStory: Bool) async {
         defer { isLoadingStarterSet = false }
+        let generation = workspaceGeneration
         do {
             // Prepare every AU and the kit before displacing any live instrument.
             var prepared: [(node: PluginNode, format: AVAudioFormat?)] = []
@@ -1318,6 +1330,8 @@ final class AppState: ObservableObject {
                 prepared.append((node, format))
             }
             try Task.checkCancellation()
+            // 準備中に Workspace が切り替わったら、用意した AU（未装着）は捨てて何もしない
+            guard workspaceGeneration == generation else { return }
             transport(.stop)
             try storyController.loadStarterStory(StarterSet.story, replacingExisting: replacingStory)
 
@@ -1498,6 +1512,8 @@ final class AppState: ObservableObject {
     /// `load` の本体（完了を待てる版）。戻り値 = 載ったか
     @discardableResult
     func loadInstrument(_ component: InstrumentComponent, into slot: InstrumentSlot) async -> Bool {
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         do {
             // 差し替え前に旧音源ノードの画面だけを閉じる（同トラック上の FX 窓は維持）
             if let oldInstID = slot.instrumentNode?.id {
@@ -1512,7 +1528,8 @@ final class AppState: ObservableObject {
                 return slot.midiFXNodes.contains(where: { $0.id == nid })
                     || slot.audioFXNodes.contains(where: { $0.id == nid })
             }
-            try await rack.load(component, into: slot)
+            try await rack.load(component, into: slot, expectingGeneration: rackGeneration)
+            guard workspaceGeneration == generation else { return false }  // 切替をまたいだロードは捨てる
             // プラグイン変更時は全パラメータを既定配置する（mako 裁定
             // 2026-08-01 — マトリクスは配置図。draft は自分の配置を持って
             // 旅をするので、着替え・復元はそれぞれの保存済み配置が戻る）。
@@ -1557,6 +1574,8 @@ final class AppState: ObservableObject {
             }
             scheduleAutosave()  // [常時保存 4] 楽器のロード / 差し替え
             return true
+        } catch is CancellationError {
+            return false  // Workspace 切替をまたいだ（装着していない）
         } catch {
             let detail = "\(component.name) — \(error.localizedDescription)"
             startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
@@ -1610,14 +1629,19 @@ final class AppState: ObservableObject {
         unload(slot)
         slot.explicitPart = nil
         slot.customName = nil
+        if lastDrumTrackIndex == slot.index { lastDrumTrackIndex = nil }
+        updateRouting()  // ドラムの演奏先・横取り集合を外した席から外す
         objectWillChange.send()
         scheduleAutosave()
     }
 
-    /// `+` で足しただけの空席をリストから外す
+    /// `+` で足しただけの空席（名前付きでも）をリストから外す
     func removeEmptyTrack(_ slot: InstrumentSlot) {
         guard slot.allNodes.isEmpty else { return }
         slot.explicitPart = nil
+        slot.customName = nil
+        if lastDrumTrackIndex == slot.index { lastDrumTrackIndex = nil }
+        updateRouting()
         objectWillChange.send()
         scheduleAutosave()
     }
@@ -2301,9 +2325,12 @@ final class AppState: ObservableObject {
     }
 
     func insertMIDIFX(_ component: InstrumentComponent, into slot: InstrumentSlot, at index: Int? = nil) {
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         Task {
             do {
-                let node = try await rack.insertMIDIFX(component, into: slot, at: index)
+                let node = try await rack.insertMIDIFX(component, into: slot, at: index, expectingGeneration: rackGeneration)
+                guard workspaceGeneration == generation else { return }
                 updateRouting()
                 editors.refreshThumbnail(for: node, slotIndex: slot.index)
                 if slot.index == rack.selected {
@@ -2311,6 +2338,8 @@ final class AppState: ObservableObject {
                 }
                 objectWillChange.send()
                 scheduleAutosave()
+            } catch is CancellationError {
+                return  // Workspace 切替をまたいだ（装着していない）
             } catch {
                 let detail = "\(component.name) — \(error.localizedDescription)"
                 startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
@@ -2326,9 +2355,12 @@ final class AppState: ObservableObject {
     }
 
     func insertAudioFX(_ component: InstrumentComponent, into slot: InstrumentSlot, at index: Int? = nil) {
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         Task {
             do {
-                let node = try await rack.insertAudioFX(component, into: slot, at: index)
+                let node = try await rack.insertAudioFX(component, into: slot, at: index, expectingGeneration: rackGeneration)
+                guard workspaceGeneration == generation else { return }
                 updateRouting()
                 editors.refreshThumbnail(for: node, slotIndex: slot.index)
                 if slot.index == rack.selected {
@@ -2336,6 +2368,8 @@ final class AppState: ObservableObject {
                 }
                 objectWillChange.send()
                 scheduleAutosave()
+            } catch is CancellationError {
+                return  // Workspace 切替をまたいだ（装着していない）
             } catch {
                 let detail = "\(component.name) — \(error.localizedDescription)"
                 startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
@@ -2351,9 +2385,12 @@ final class AppState: ObservableObject {
     }
 
     func insertBusAudioFX(_ component: InstrumentComponent, into bus: BusStrip, at index: Int? = nil) {
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         Task {
             do {
-                let node = try await rack.insertAudioFX(component, into: bus, at: index)
+                let node = try await rack.insertAudioFX(component, into: bus, at: index, expectingGeneration: rackGeneration)
+                guard workspaceGeneration == generation else { return }
                 updateRouting()
                 editors.refreshThumbnail(for: node)
                 if rack.activeStrip == .bus(bus.index) {
@@ -2361,6 +2398,8 @@ final class AppState: ObservableObject {
                 }
                 objectWillChange.send()
                 scheduleAutosave()
+            } catch is CancellationError {
+                return  // Workspace 切替をまたいだ（装着していない）
             } catch {
                 let detail = "\(component.name) — \(error.localizedDescription)"
                 startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
@@ -2376,9 +2415,12 @@ final class AppState: ObservableObject {
     }
 
     func insertMasterAudioFX(_ component: InstrumentComponent, at index: Int? = nil) {
+        let generation = workspaceGeneration
+        let rackGeneration = rack.contentGeneration
         Task {
             do {
-                let node = try await rack.insertMasterAudioFX(component, at: index)
+                let node = try await rack.insertMasterAudioFX(component, at: index, expectingGeneration: rackGeneration)
+                guard workspaceGeneration == generation else { return }
                 editors.refreshThumbnail(for: node)
                 if isMasterStripFocused {
                     rack.masterStrip.focusedNodeID = node.id
@@ -2386,6 +2428,8 @@ final class AppState: ObservableObject {
                 }
                 objectWillChange.send()
                 scheduleAutosave()
+            } catch is CancellationError {
+                return  // Workspace 切替をまたいだ（装着していない）
             } catch {
                 let detail = "\(component.name) — \(error.localizedDescription)"
                 startupError = AppCopy("Could not load: \(detail)", "ロード失敗: \(detail)", "Laden fehlgeschlagen: \(detail)")
@@ -3306,6 +3350,7 @@ extension AppState {
 
     /// 切替元を書き切る: 保存予約と進行中の復元を整理 → トランスポート停止 → 重い保存（同期）→ 面を閉じる
     private func settleCurrentWorkspace() async {
+        workspaceGeneration &+= 1
         autosaveTask?.cancel()
         autosaveTask = nil
         // 復元の途中（autosaveReady = false）なら半端なラックを書かない
@@ -3336,9 +3381,11 @@ extension AppState {
             snapshot = RackSnapshot(slots: [], selected: 0)
         }
         if snapshot.trackCount == nil { snapshot.trackCount = InstrumentRack.trackCount }
-        // 前の Workspace のドラム演奏先・Drum 席フォーカスを持ち越さない
+        // 前の Workspace のドラム演奏先・Drum 席 / Master フォーカス・フェーダーのピックアップを持ち越さない
         lastDrumTrackIndex = nil
         drumSeatFocused = false
+        isMasterStripFocused = false
+        surfaceGainPickup.reset()
         applyWorkspaceSettings(from: snapshot)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -3371,10 +3418,12 @@ extension AppState {
         isSwitchingWorkspace = true
         defer { isSwitchingWorkspace = false }
         await settleCurrentWorkspace()
+        var succeeded = true
         do {
             let target = try change(database)
             try database.setActiveWorkspace(target)
         } catch {
+            succeeded = false
             NSLog("workspace change failed: %@", String(describing: error))
             startupError = AppCopy(
                 "Could not change workspace: \(error.localizedDescription)",
@@ -3383,7 +3432,7 @@ extension AppState {
         }
         // 失敗しても「今の DB のアクティブ」を読み直して、保存可能な状態へ戻す
         await loadActiveWorkspace()
-        return true
+        return succeeded
     }
 
     /// Workspace を切り替える（アーカイブ済みも「開く」で一時的に閲覧・編集できる）

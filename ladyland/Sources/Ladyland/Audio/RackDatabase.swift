@@ -416,6 +416,30 @@ final class RackDatabase: @unchecked Sendable {
                     FROM pluginNode_v17
                     """,
                 arguments: [sharedScope, archived])
+            // 旧トラック総数 < 64 の Drum 席（index = 旧総数）を正規の 64 へ寄せる — 共有棚と席の座標系を 0...64 に統一
+            // （寄せないと restore が高 index の棚を捨て、次の保存で全 Workspace から消える — Santa R1 F1）
+            let legacyTrackCount = try Int.fetchOne(db, sql: "SELECT trackCount FROM rackState WHERE id = 1")
+                ?? WorkspaceStateRow.legacyTrackCount
+            if legacyTrackCount < cleanTrackCount {
+                try db.execute(
+                    sql: "DELETE FROM slot WHERE workspaceID = ? AND slotIndex = ?",
+                    arguments: [archived, cleanTrackCount])
+                try db.execute(
+                    sql: "UPDATE slot SET slotIndex = ? WHERE workspaceID = ? AND slotIndex = ?",
+                    arguments: [cleanTrackCount, archived, legacyTrackCount])
+                try db.execute(
+                    sql: """
+                        UPDATE pluginNode SET ownerID = ?
+                        WHERE workspaceID = ? AND ownerKind IN ('slot', 'default') AND ownerID = ?
+                        """,
+                    arguments: [String(cleanTrackCount), archived, String(legacyTrackCount)])
+                try db.execute(
+                    sql: "UPDATE draft SET slotIndex = ? WHERE slotIndex = ?",
+                    arguments: [cleanTrackCount, legacyTrackCount])
+                try db.execute(
+                    sql: "UPDATE workspaceState SET trackCount = ? WHERE workspaceID = ?",
+                    arguments: [cleanTrackCount, archived])
+            }
             // hq / studio は 0 トラックのクリーン状態（行があるので load() は nil を返さない = スターター自動投入もしない）
             for id in [SeedWorkspace.hq, SeedWorkspace.studio] {
                 try WorkspaceStateRow.clean(workspaceID: id).insert(db)
@@ -457,9 +481,31 @@ final class RackDatabase: @unchecked Sendable {
             ?? SeedWorkspace.hq
     }
 
+    /// 席の座標系を正規の 0...64（Drum = 64）へ寄せる。旧トラック総数（< 64）の snapshot は Drum 席（index = 旧総数）を 64 へ。
+    /// - Returns: 正規化した snapshot と、その snapshot が「覆う」席（棚の削除はこの範囲だけ）
+    static func canonicalSeats(_ snapshot: RackSnapshot) -> (snapshot: RackSnapshot, covered: [ClosedRange<Int>]) {
+        let total = snapshot.trackCount ?? WorkspaceStateRow.legacyTrackCount
+        guard total < cleanTrackCount else { return (snapshot, [0...max(0, total)]) }
+        var out = snapshot
+        let hasLegacyDrum = snapshot.slots.contains { $0.index == total }
+        out.slots = snapshot.slots.compactMap { slot in
+            var seat = slot
+            if slot.index == total {
+                seat.index = cleanTrackCount
+            } else if slot.index == cleanTrackCount, hasLegacyDrum {
+                return nil  // 旧 Drum 席を優先（旧総数の世界で 64 は無効席だった）
+            }
+            return seat
+        }
+        out.trackCount = cleanTrackCount
+        let tracks: [ClosedRange<Int>] = total > 0 ? [0...(total - 1)] : []
+        return (out, tracks + [cleanTrackCount...cleanTrackCount])
+    }
+
     private func write(
-        _ snapshot: RackSnapshot, includeBlobs: Bool, to db: Database
+        _ incoming: RackSnapshot, includeBlobs: Bool, to db: Database
     ) throws {
+        let (snapshot, coveredSeats) = Self.canonicalSeats(incoming)
         let workspaceID = try Self.activeWorkspaceID(db)
         let shared = Self.sharedScope
         try WorkspaceStateRow(workspaceID: workspaceID, snapshot: snapshot).save(db)
@@ -580,8 +626,7 @@ final class RackDatabase: @unchecked Sendable {
             try collectNodes(masterFX, ownerKind: "master", ownerID: "master", chain: "audioFX")
         }
 
-        // 共有棚: この snapshot が覆う席（0...trackCount）の棚だけを置換する。覆わない index の棚には触れない
-        let coveredSeats = 0...max(0, snapshot.trackCount ?? WorkspaceStateRow.legacyTrackCount)
+        // 共有棚: この snapshot が覆う席の棚だけを置換する。覆わない index の棚には触れない
         try Draft_deleteMissing(db, seats: coveredSeats, keeping: liveDraftIDs)
 
         // pluginNode の置換: この Workspace の行は一括置換、共有棚の行は「書き直す draft」と「消えた draft」の分だけ
@@ -667,13 +712,19 @@ final class RackDatabase: @unchecked Sendable {
                 return list.isEmpty ? nil : list
             }
 
+            // 旧トラック総数（< 64）の Workspace は Drum 席（index = 旧総数）を正規の 64 へ寄せて返す（共有棚と同じ座標系）
+            let legacyDrumIndex: Int? = state.trackCount < Self.cleanTrackCount ? state.trackCount : nil
+            let rows = try SlotRow.filter(Column("workspaceID") == workspaceID)
+                .order(Column("slotIndex")).fetchAll(db)
+                .filter { legacyDrumIndex == nil || $0.slotIndex != Self.cleanTrackCount }
             var slots: [SlotSnapshot] = []
-            for row in try SlotRow.filter(Column("workspaceID") == workspaceID)
-                .order(Column("slotIndex")).fetchAll(db) {
-                let slotOwnerID = String(row.slotIndex)
+            for row in rows {
+                let slotOwnerID = String(row.slotIndex)  // pluginNode は保存時の index で引く
+                let seatIndex = row.slotIndex == legacyDrumIndex ? Self.cleanTrackCount : row.slotIndex
                 var snap = row.snapshot(
                     state: try self.blob(row.stateHash, in: db),
-                    drafts: try drafts(for: row.slotIndex))
+                    drafts: try drafts(for: seatIndex))
+                snap.index = seatIndex
                 snap.midiFX = try loadChain(ownerKind: "slot", ownerID: slotOwnerID, chain: "midiFX")
                 snap.audioFX = try loadChain(ownerKind: "slot", ownerID: slotOwnerID, chain: "audioFX")
                 if var def = snap.defaultSnapshot {
@@ -716,6 +767,7 @@ final class RackDatabase: @unchecked Sendable {
                 slots: slots,
                 buses: buses.isEmpty ? nil : buses,
                 masterFX: masterFX)
+            if legacyDrumIndex != nil { snapshot.trackCount = Self.cleanTrackCount }
             settings?.apply(to: &snapshot)
             return snapshot
         }
@@ -1048,16 +1100,26 @@ private struct AppSettingsRow: Codable, FetchableRecord, PersistableRecord {
     var rotoColors: String?
     var theme: String?
 
+    /// snapshot 側で nil（未指定）の列は既存値を残す — NULL で潰さない（Santa R1 F3）
     static func saveGlobals(of snapshot: RackSnapshot, activeWorkspaceID: String, in db: Database) throws {
-        try AppSettingsRow(
-            activeWorkspaceID: activeWorkspaceID,
-            ledFeedback: snapshot.ledFeedback,
-            pedalMode: snapshot.pedalMode,
-            pedalInverted: snapshot.pedalInverted,
-            keystage: snapshot.keystage,
-            rotoColors: snapshot.rotoColors,
-            theme: snapshot.theme
-        ).save(db)
+        try db.execute(
+            sql: """
+                INSERT INTO appSettings
+                    (id, activeWorkspaceID, ledFeedback, pedalMode, pedalInverted, keystage, rotoColors, theme)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    activeWorkspaceID = excluded.activeWorkspaceID,
+                    ledFeedback = COALESCE(excluded.ledFeedback, appSettings.ledFeedback),
+                    pedalMode = COALESCE(excluded.pedalMode, appSettings.pedalMode),
+                    pedalInverted = COALESCE(excluded.pedalInverted, appSettings.pedalInverted),
+                    keystage = COALESCE(excluded.keystage, appSettings.keystage),
+                    rotoColors = COALESCE(excluded.rotoColors, appSettings.rotoColors),
+                    theme = COALESCE(excluded.theme, appSettings.theme)
+                """,
+            arguments: [
+                activeWorkspaceID, snapshot.ledFeedback, snapshot.pedalMode, snapshot.pedalInverted,
+                snapshot.keystage, snapshot.rotoColors, snapshot.theme,
+            ])
     }
 
     func apply(to snapshot: inout RackSnapshot) {
@@ -1357,12 +1419,15 @@ private func deleteMissing(
 }
 
 /// 共有棚: snapshot が覆う席（`seats`）の棚のうち、snapshot に無い draft を落とす
-private func Draft_deleteMissing(_ db: Database, seats: ClosedRange<Int>, keeping ids: Set<String>) throws {
+private func Draft_deleteMissing(_ db: Database, seats: [ClosedRange<Int>], keeping ids: Set<String>) throws {
+    guard !seats.isEmpty else { return }
+    let rangeClause = seats.map { _ in "slotIndex BETWEEN ? AND ?" }.joined(separator: " OR ")
     let placeholders = ids.map { _ in "?" }.joined(separator: ",")
     let keepClause = ids.isEmpty ? "" : " AND id NOT IN (\(placeholders))"
+    let bounds: [any DatabaseValueConvertible] = seats.flatMap { [$0.lowerBound, $0.upperBound] }
     try db.execute(
-        sql: "DELETE FROM draft WHERE slotIndex BETWEEN ? AND ?\(keepClause)",
-        arguments: StatementArguments([seats.lowerBound, seats.upperBound] as [any DatabaseValueConvertible] + Array(ids)))
+        sql: "DELETE FROM draft WHERE (\(rangeClause))\(keepClause)",
+        arguments: StatementArguments(bounds + Array(ids)))
 }
 
 enum JSONColumn {
