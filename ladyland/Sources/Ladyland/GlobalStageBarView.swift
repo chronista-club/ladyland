@@ -18,6 +18,14 @@ struct GlobalStageBarView: View {
     /// ステージ名ピルのクリック = 現ステージの L-Peek 開閉トグル（左 Rail の現ステージアイコンと同じ遷移）
     var onStagePillTap: () -> Void = {}
     @State private var showingFloorBurst = false
+    /// Workspace 名の入力（新規 / 複製 / 名前変更 — design/22）
+    @State private var workspacePrompt: WorkspacePrompt?
+    @State private var workspaceNameDraft = ""
+
+    private enum WorkspacePrompt: Identifiable {
+        case create, duplicate, rename
+        var id: Self { self }
+    }
 
     private var hud: WorkspaceHUD {
         WorkspaceHUD(
@@ -32,6 +40,7 @@ struct GlobalStageBarView: View {
 
     var body: some View {
         HStack(spacing: CreoUITokens.spacingS) {
+            workspacePill
             stageNamePill
 
             if stage.isPerformanceLocked {
@@ -82,6 +91,126 @@ struct GlobalStageBarView: View {
             Rectangle()
                 .fill(theme.surfaceBorder)
                 .frame(height: 1)
+        }
+    }
+
+    // MARK: - Workspace Pill（design/22 — `[ ⌂ hq ▾ ] [ Compose ]`）
+
+    /// 切替・新規・複製・アーカイブは `Play` ロック中と録音中は押せない（誤切替・録音の分断を防ぐ）
+    private var workspaceLocked: Bool { stage.isPerformanceLocked || recorder.isRecording }
+    private var canChangeWorkspace: Bool { !workspaceLocked && appState.canChangeWorkspace }
+
+    private var workspacePill: some View {
+        let active = appState.activeWorkspace
+        return Menu {
+            ForEach(appState.activeWorkspaces) { workspace in
+                Button {
+                    Task { await appState.switchWorkspace(to: workspace.id) }
+                } label: {
+                    if workspace.id == active?.id {
+                        Label(workspace.name, systemImage: "checkmark")
+                    } else {
+                        Text(workspace.name)
+                    }
+                }
+                .disabled(workspace.id != active?.id && !canChangeWorkspace)
+            }
+            if let active, active.isArchived {
+                Label(language.text("\(active.name) (archived, open)", "\(active.name)（アーカイブ済み・閲覧中）",
+                                    "\(active.name) (archiviert, geöffnet)"), systemImage: "checkmark")
+            }
+            Divider()
+            Button(language.text("New Workspace…", "新規 Workspace…", "Neuer Workspace…")) {
+                presentWorkspacePrompt(.create, name: "")
+            }
+            .disabled(!canChangeWorkspace)
+            Button(language.text("Duplicate Current Workspace…", "現在の Workspace を複製…", "Aktuellen Workspace duplizieren…")) {
+                presentWorkspacePrompt(.duplicate, name: "\(active?.name ?? "workspace") Copy")
+            }
+            .disabled(!canChangeWorkspace || active == nil)
+            Button(language.text("Rename…", "名前を変更…", "Umbenennen…")) {
+                presentWorkspacePrompt(.rename, name: active?.name ?? "")
+            }
+            .disabled(stage.isPerformanceLocked || active == nil)
+            Button(language.text("Archive This Workspace", "この Workspace をアーカイブ", "Diesen Workspace archivieren")) {
+                guard let id = active?.id else { return }
+                Task { await appState.archiveWorkspace(id) }
+            }
+            .disabled(workspaceLocked || !appState.canArchiveActiveWorkspace)
+            Menu(language.text("Archived", "アーカイブ済み", "Archiviert")) {
+                if appState.archivedWorkspaces.isEmpty {
+                    Text(language.text("(None)", "（なし）", "(Keine)"))
+                }
+                ForEach(appState.archivedWorkspaces) { workspace in
+                    Menu(workspace.name) {
+                        Button(language.text("Open", "開く", "Öffnen")) {
+                            Task { await appState.switchWorkspace(to: workspace.id) }
+                        }
+                        .disabled(workspace.id == active?.id || !canChangeWorkspace)
+                        Button(language.text("Unarchive", "アーカイブ解除", "Wiederherstellen")) {
+                            appState.unarchiveWorkspace(workspace.id)
+                        }
+                        .disabled(stage.isPerformanceLocked)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: active?.isArchived == true ? "archivebox" : "house")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(active?.name ?? "—")
+                    .font(LadylandFont.caption.bold())
+                    .lineLimit(1)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(theme.surfaceBgSubtle))
+        .overlay(Capsule().strokeBorder(theme.surfaceBorder, lineWidth: 1).allowsHitTesting(false))
+        .opacity(appState.isSwitchingWorkspace ? 0.6 : 1)
+        .help(language.text(
+            "Workspace — each has its own tracks, mix, BPM/key and story. Drafts shelf is shared.",
+            "Workspace — トラック・ミックス・BPM/Key・Story を Workspace ごとに分けます（棚は共有）",
+            "Workspace — eigene Spuren, Mix, BPM/Tonart und Story. Das Entwurfsregal ist geteilt."))
+        .accessibilityLabel("Workspace \(active?.name ?? "")")
+        .alert(workspacePromptTitle, isPresented: Binding(
+            get: { workspacePrompt != nil },
+            set: { if !$0 { workspacePrompt = nil } }
+        )) {
+            TextField(language.text("Name", "名前", "Name"), text: $workspaceNameDraft)
+            Button(language.text("OK", "OK", "OK")) { commitWorkspacePrompt() }
+            Button(language.text("Cancel", "キャンセル", "Abbrechen"), role: .cancel) { workspacePrompt = nil }
+        }
+    }
+
+    private var workspacePromptTitle: String {
+        switch workspacePrompt {
+        case .create: language.text("New Workspace (empty)", "新規 Workspace（0 トラック）", "Neuer Workspace (leer)")
+        case .duplicate: language.text("Duplicate Workspace", "Workspace を複製", "Workspace duplizieren")
+        case .rename: language.text("Rename Workspace", "Workspace の名前を変更", "Workspace umbenennen")
+        case nil: ""
+        }
+    }
+
+    private func presentWorkspacePrompt(_ prompt: WorkspacePrompt, name: String) {
+        workspaceNameDraft = name
+        workspacePrompt = prompt
+    }
+
+    private func commitWorkspacePrompt() {
+        let name = workspaceNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = workspacePrompt
+        workspacePrompt = nil
+        guard !name.isEmpty, let prompt else { return }
+        switch prompt {
+        case .create:
+            Task { await appState.createWorkspace(named: name) }
+        case .duplicate:
+            Task { await appState.duplicateActiveWorkspace(named: name) }
+        case .rename:
+            if let id = appState.activeWorkspace?.id { appState.renameWorkspace(id, to: name) }
         }
     }
 
@@ -342,9 +471,9 @@ struct GlobalStageBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(language.text(
-                    "Record Master output directly to ~/Music/Ladyland/Bounces (.wav)",
-                    "Master 最終出力を ~/Music/Ladyland/Bounces に WAV 録音",
-                    "Master-Ausgang als WAV in ~/Music/Ladyland/Bounces aufnehmen"
+                    "Record Master output directly to ~/Music/Ladyland/Bounces/<workspace> (.wav)",
+                    "Master 最終出力を ~/Music/Ladyland/Bounces/<Workspace> に WAV 録音",
+                    "Master-Ausgang als WAV in ~/Music/Ladyland/Bounces/<Workspace> aufnehmen"
                 ))
 
                 Menu {

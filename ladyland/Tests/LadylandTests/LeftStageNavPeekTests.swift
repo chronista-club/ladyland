@@ -21,6 +21,17 @@ struct LeftStageNavPeekTests {
         #expect(outline.map(\.voices) == [1, 0, 1, 2])
     }
 
+    @Test("voice バッジは稼働トラックだけを数え、`+` で足した空席は並べるが数えない")
+    func partOutlineVoicesCountActiveOnly() {
+        let outline = LeftStageNavModel.partOutline([
+            .init(index: 2, part: .bass),
+            .init(index: 42, part: .bass, isActive: false),
+        ])
+        let bass = outline[1]
+        #expect(bass.trackIndices == [2, 42])
+        #expect(bass.voices == 1)
+    }
+
     @Test("パート目次は空入力でも 4 パートを空のまま返す")
     func partOutlineEmpty() {
         let outline = LeftStageNavModel.partOutline([])

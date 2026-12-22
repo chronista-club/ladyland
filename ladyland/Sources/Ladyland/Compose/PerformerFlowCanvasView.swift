@@ -62,7 +62,7 @@ struct PerformerFlowCanvasView: View {
 
     // MARK: - 入力の組み立て（AppState → 純粋入力）
 
-    /// 所属トラックに数える席: 稼働トラック（音源/FX 搭載・カスタム名）+ いま見ている席
+    /// 所属トラックに数える席: 稼働トラック（音源/FX 搭載・カスタム名）+ `+` で足した席（explicitPart）+ いま見ている席
     /// + ドラムの演奏先（`+ トラック` で作った空の Drums 席が、鍵盤を持ち替えても `Drums` に見え続ける）
     @MainActor
     static func memberSlots(appState: AppState, drumFocused: Bool) -> [InstrumentSlot] {
@@ -74,6 +74,7 @@ struct PerformerFlowCanvasView: View {
         return (rack.slots + [rack.drumSlot]).filter { slot in
             ComposeFlowLayoutMath.isPerformerVisible(
                 hasNodes: !slot.allNodes.isEmpty, hasCustomName: slot.customName != nil,
+                hasExplicitPart: slot.explicitPart != nil,
                 isSelected: slot.index == focus || (showsDrumTarget && slot.index == drumTarget.index))
         }
     }

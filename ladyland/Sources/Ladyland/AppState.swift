@@ -1581,6 +1581,45 @@ final class AppState: ObservableObject {
         scheduleAutosave()  // [常時保存 29] 席を空にする
     }
 
+    // MARK: Compose 左リスト（design/22 §UI 2）
+
+    /// Compose 左 L-Peek に並べる席 = 中央キャンバスの演者と**同じ集合**
+    /// （稼働トラック + `+` で足した空席 + いま見ている席）。並べ替えはせず Track 1–64 → Drum の順
+    func composeNavSlots() -> [InstrumentSlot] {
+        PerformerFlowCanvasView.memberSlots(appState: self, drumFocused: drumSeatFocused)
+    }
+
+    /// 左 L-Peek のパート目次（voice バッジ = 稼働トラック数、中央の演者カードと同じ意味）
+    func composeNavOutline() -> [PartOutlineSection] {
+        LeftStageNavModel.partOutline(composeNavSlots().map {
+            PartTrackEntry(index: $0.index, part: $0.effectivePart, isActive: Self.isActiveTrack($0))
+        })
+    }
+
+    /// 今の音色（スタック一式）を棚へ写す。席はそのまま鳴り続ける。fullState を取るので重い保存の節目
+    func saveToDraftShelf(_ slot: InstrumentSlot) {
+        guard slot.keepCopyOnShelf() else { return }
+        objectWillChange.send()
+        saveRack(refresh: .all)
+    }
+
+    /// トラックを空にしてリストから外す（スタックは棚に残る・パート指定と名前も外す）
+    func clearTrack(_ slot: InstrumentSlot) {
+        unload(slot)
+        slot.explicitPart = nil
+        slot.customName = nil
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    /// `+` で足しただけの空席をリストから外す
+    func removeEmptyTrack(_ slot: InstrumentSlot) {
+        guard slot.allNodes.isEmpty else { return }
+        slot.explicitPart = nil
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
     /// タイル並び替え（番号バッジのドラッグ&ドロップ）: スロット中身の交換 →
     /// エディタウィンドウの担当替え → ルーティング同期。選択は楽器に追従する
     /// ため keyboard target の AU は変わらず、音は切れない

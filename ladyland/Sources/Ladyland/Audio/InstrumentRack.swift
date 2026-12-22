@@ -670,6 +670,14 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         }
     }
 
+    /// 今のスタックの写しを棚へ置く（席は外さない — Compose 左リストの右クリック「ドラフト棚へ保存」）
+    @discardableResult
+    func keepCopyOnShelf() -> Bool {
+        guard let draft = captureDraft() else { return false }
+        drafts.append(draft)
+        return true
+    }
+
     func rememberAsDefault() {
         defaultSnapshot = captureDraft()
     }

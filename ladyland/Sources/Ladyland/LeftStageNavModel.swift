@@ -4,19 +4,23 @@
 import Foundation
 import StoryKit
 
-/// `Compose` L-Peek: パート目次の入力 1 件（稼働トラック）。
+/// `Compose` L-Peek: パート目次の入力 1 件（中央キャンバスの演者と同じ集合 — `PerformerFlowCanvasView.memberSlots`）。
 struct PartTrackEntry: Equatable, Sendable {
     let index: Int
     let part: BandPart
+    /// 稼働トラック（音源/FX・カスタム名）か。`+` で足しただけの空席は false
+    var isActive: Bool = true
 }
 
 /// `Compose` L-Peek: パート 1 つ分の目次。
 struct PartOutlineSection: Equatable, Identifiable, Sendable {
     let part: BandPart
+    /// 並べる席（空の追加席も含む）
     let trackIndices: [Int]
+    /// ヘッダの voice バッジ = 稼働トラック数（中央キャンバスの演者カードと同じ意味）
+    let voices: Int
 
     var id: BandPart { part }
-    var voices: Int { trackIndices.count }
 }
 
 /// `Mix` L-Peek: 8ch バンク 1 つ分。
@@ -85,7 +89,9 @@ enum LeftStageNavModel {
     /// 4 パートを常に `BandPart.allCases` の順で返し、所属トラックは入力順で束ねる。
     static func partOutline(_ entries: [PartTrackEntry]) -> [PartOutlineSection] {
         BandPart.allCases.map { part in
-            PartOutlineSection(part: part, trackIndices: entries.filter { $0.part == part }.map(\.index))
+            let members = entries.filter { $0.part == part }
+            return PartOutlineSection(
+                part: part, trackIndices: members.map(\.index), voices: members.filter(\.isActive).count)
         }
     }
 

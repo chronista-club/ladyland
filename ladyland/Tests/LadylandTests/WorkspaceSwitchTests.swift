@@ -195,3 +195,64 @@ struct WorkspaceFolderTests {
         #expect(!WorkspacePaths.migrateLegacyStory(supportDirectory: dir, archivedSlug: "archived-studio"))
     }
 }
+
+@MainActor
+@Suite("Compose 左 L-Peek の整理（design/22 §UI 2）", .serialized)
+struct ComposeNavPeekTests {
+    private func session() async throws -> AppState {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: directory)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        return app
+    }
+
+    @Test("`+` で足した空トラックは中央キャンバスと同じく左リストに即座に出て、選択を外しても残る")
+    func addedEmptyTrackAppearsAndStays() async throws {
+        let app = try await session()
+        try await app.rack.load(LadySynth.catalogEntry, into: app.rack.slots[0])
+        let added = try #require(app.addTrack(in: .bass))
+        let navIndices = app.composeNavSlots().map(\.index)
+        let canvasIndices = PerformerFlowCanvasView.memberSlots(appState: app, drumFocused: false).map(\.index)
+        #expect(navIndices == canvasIndices, "左リストと中央キャンバスは同じ集合")
+        #expect(navIndices.contains(added.index))
+
+        app.select(0)  // 選択を外しても explicitPart の席は残る
+        #expect(app.composeNavSlots().map(\.index).contains(added.index))
+        let bass = try #require(app.composeNavOutline().first { $0.part == .bass })
+        #expect(bass.trackIndices == [added.index])
+        #expect(bass.voices == 0, "voice バッジは稼働トラック数（空席は数えない）")
+    }
+
+    @Test("右クリック: 空トラックを外す / 棚へ保存 / トラックを空にする")
+    func contextMenuActions() async throws {
+        let app = try await session()
+        let empty = try #require(app.addTrack(in: .guitar))
+        app.select(1)
+        app.removeEmptyTrack(empty)
+        #expect(empty.explicitPart == nil)
+        #expect(!app.composeNavSlots().map(\.index).contains(empty.index))
+
+        let seat = app.rack.slots[5]
+        try await app.rack.load(LadySynth.catalogEntry, into: seat)
+        seat.customName = "Lead"
+        seat.explicitPart = .kbd
+        app.saveToDraftShelf(seat)
+        #expect(seat.drafts.count == 1)
+        #expect(seat.audioUnit != nil, "棚へ保存しても席は鳴り続ける")
+
+        app.clearTrack(seat)
+        #expect(seat.audioUnit == nil)
+        #expect(seat.customName == nil)
+        #expect(seat.explicitPart == nil)
+        #expect(seat.drafts.count == 2, "外したスタックも棚に残る")
+        app.select(0)
+        #expect(!app.composeNavSlots().map(\.index).contains(seat.index))
+    }
+
+    @Test(".lldata の既定ファイル名に Workspace の slug が入る")
+    func lldataFileNameIncludesWorkspace() {
+        let date = Date(timeIntervalSince1970: 0)
+        #expect(LlDataSnapshot.fileName(for: date, workspace: "studio").hasPrefix("lldata-snapshot-studio-"))
+        #expect(LlDataSnapshot.fileName(for: date).hasPrefix("lldata-snapshot-19"))
+    }
+}

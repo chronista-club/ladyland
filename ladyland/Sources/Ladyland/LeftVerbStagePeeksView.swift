@@ -129,6 +129,8 @@ private struct NavTrackRow: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject var slot: InstrumentSlot
     var highContrast = false
+    /// Compose（Play ロック外）だけ右クリックの整理メニューを出す
+    var allowsEditing = false
 
     private var isDrum: Bool { slot.index == InstrumentRack.trackCount }
     private var isSelected: Bool { !isDrum && appState.rack.selected == slot.index }
@@ -173,6 +175,22 @@ private struct NavTrackRow: View {
             if !isDrum { appState.select(slot.index) }
         }
         .opacity(slot.mute ? 0.55 : 1)
+        .contextMenu {
+            if allowsEditing {
+                if slot.allNodes.isEmpty {
+                    Button(language.text("Remove Empty Track", "空トラックを外す", "Leere Spur entfernen")) {
+                        appState.removeEmptyTrack(slot)
+                    }
+                } else {
+                    Button(language.text("Save to Drafts Shelf", "ドラフト棚へ保存", "Im Entwurfsregal sichern")) {
+                        appState.saveToDraftShelf(slot)
+                    }
+                    Button(language.text("Clear Track (Remove)", "トラックを空にする（外す）", "Spur leeren (entfernen)")) {
+                        appState.clearTrack(slot)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -184,20 +202,32 @@ private struct ComposeStageNavPeek: View {
     @EnvironmentObject private var appState: AppState
     let isPerformanceLocked: Bool
     let onOpenTool: (LeftPeekKind) -> Void
-
-    private var activeSlots: [InstrumentSlot] {
-        (appState.rack.slots + [appState.rack.drumSlot]).filter(AppState.isActiveTrack)
-    }
+    /// 折りたたんだパート（初期 = すべて展開。`+` で足したパートは自動で開く）
+    @State private var collapsedParts: Set<BandPart> = []
 
     var body: some View {
-        let slots = activeSlots
+        let slots = appState.composeNavSlots()
         let byIndex = Dictionary(uniqueKeysWithValues: slots.map { ($0.index, $0) })
-        let outline = LeftStageNavModel.partOutline(slots.map { PartTrackEntry(index: $0.index, part: $0.effectivePart) })
+        let outline = appState.composeNavOutline()
 
         NavSectionTitle(title: language.text("Parts & Tracks", "パート & トラック", "Parts & Spuren"))
         ForEach(outline) { section in
+            let collapsed = collapsedParts.contains(section.part)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    Button {
+                        if collapsed { collapsedParts.remove(section.part) } else { collapsedParts.insert(section.part) }
+                    } label: {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(theme.textTertiary)
+                            .frame(width: 12, height: 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(collapsed
+                          ? language.text("Expand part", "パートを展開", "Part ausklappen")
+                          : language.text("Collapse part", "パートを折りたたむ", "Part einklappen"))
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(section.part.accentColor)
                         .frame(width: 3, height: 14)
@@ -212,7 +242,10 @@ private struct ComposeStageNavPeek: View {
                         .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgSubtle))
                     Spacer(minLength: 0)
                     if !isPerformanceLocked {
-                        Button { appState.addTrack(in: section.part) } label: {
+                        Button {
+                            collapsedParts.remove(section.part)
+                            appState.addTrack(in: section.part)
+                        } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(theme.textSecondary)
@@ -225,10 +258,12 @@ private struct ComposeStageNavPeek: View {
                     }
                 }
                 .padding(.horizontal, 4)
-                ForEach(section.trackIndices.compactMap { byIndex[$0] }) { slot in
-                    NavTrackRow(slot: slot)
+                if !collapsed {
+                    ForEach(section.trackIndices.compactMap { byIndex[$0] }) { slot in
+                        NavTrackRow(slot: slot, allowsEditing: !isPerformanceLocked)
+                    }
                 }
-                if section.trackIndices.isEmpty {
+                if !collapsed && section.trackIndices.isEmpty {
                     Text(language.text("(No tracks)", "（トラックなし）", "(Keine Spuren)"))
                         .font(LadylandFont.caption)
                         .foregroundColor(theme.textTertiary)
