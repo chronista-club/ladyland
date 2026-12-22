@@ -129,8 +129,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     private var controlThread: Thread?
     private let wake = DispatchSemaphore(value: 0)
 
-    /// 再サンプリング / Bounce の書き出し先（テストで差し替える）
-    var samplesDirectory: URL = MultiSamplerWAV.defaultSamplesDirectory
+    /// 再サンプリング / Bounce の書き出し先（Workspace ごと — design/22。テストで差し替える）。
+    /// main が書き、制御スレッドが読むのでロック越し
+    private var samplesDirectoryStorage: URL = MultiSamplerWAV.defaultSamplesDirectory
+    var samplesDirectory: URL {
+        get { lock.lock(); defer { lock.unlock() }; return samplesDirectoryStorage }
+        set { lock.lock(); samplesDirectoryStorage = newValue; lock.unlock() }
+    }
     private var markSnapStorage: MarkSnap = .zeroCross
     /// A2 MARK の頭出し補正（UI が書き、制御スレッドが読む）
     var markSnap: MarkSnap {

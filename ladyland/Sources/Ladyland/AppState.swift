@@ -38,6 +38,16 @@ final class AppState: ObservableObject {
     private let storyAudio = StoryAudioOutput()
     private let automaticallyLoadsStarterSet: Bool
     private let starterKitDirectory: URL
+    /// Application Support（Story の置き場 `stories/<slug>.kdl` の親 — design/22）
+    private let supportDirectory: URL
+
+    // MARK: Workspace（design/22）
+    /// 全 Workspace（アーカイブ済み含む、並び順）
+    @Published private(set) var workspaces: [WorkspaceRecord] = []
+    /// いま開いている Workspace（DB が開けないときは nil）
+    @Published private(set) var activeWorkspace: WorkspaceRecord?
+    /// 切替・新規・複製の最中（UI の二重押し防止）
+    @Published private(set) var isSwitchingWorkspace = false
     @Published private(set) var isLoadingStarterSet = false
     @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）
@@ -173,9 +183,12 @@ final class AppState: ObservableObject {
         guard clockBPM == nil, bpm.isFinite else { return }
         storyController.tempoWillChange()
         drumOrbits.tempoWillChange()
-        internalBPM = min(max(bpm, Self.internalBPMRange.lowerBound), Self.internalBPMRange.upperBound)
+        let clamped = min(max(bpm, Self.internalBPMRange.lowerBound), Self.internalBPMRange.upperBound)
+        guard clamped != internalBPM else { return }
+        internalBPM = clamped
         applyTempoToInstruments()
         refreshTransportReadout()
+        scheduleAutosave()  // [常時保存 28] 内部 BPM（Workspace ごと — design/22）
     }
 
     /// **テンポ同期**（mako 裁定 2026-08-05「テンポ同期を切ることもできる」）。
@@ -367,6 +380,7 @@ final class AppState: ObservableObject {
         supportDirectory: URL = StoryStore.defaultURL.deletingLastPathComponent()
     ) {
         self.automaticallyLoadsStarterSet = automaticallyLoadsStarterSet
+        self.supportDirectory = supportDirectory
         starterKitDirectory = supportDirectory.appendingPathComponent(
             StarterDrumKit.defaultDirectory.lastPathComponent,
             isDirectory: true)
@@ -628,6 +642,7 @@ final class AppState: ObservableObject {
             .map { String(decoding: $0, as: UTF8.self) }
         snapshot.tempoSync = tempoSyncEnabled
         snapshot.drumOrbits = drumOrbits.bank.persistedJSON
+        snapshot.internalBPM = internalBPM
 
         let slotCount = snapshot.slots.count
         let start = enter
@@ -1177,51 +1192,23 @@ final class AppState: ObservableObject {
         self.database = database
         autosaveReady = false
         canLoadStarterSet = false
+        // Workspace の置き場（Story / Bounces / Samples）をアクティブ Workspace へ向ける（design/22）
+        if (try? database.workspaces().contains { $0.id == RackDatabase.SeedWorkspace.archivedStudio }) == true {
+            WorkspacePaths.migrateLegacyStory(
+                supportDirectory: supportDirectory, archivedSlug: RackDatabase.SeedWorkspace.archivedStudio)
+        }
+        refreshWorkspaces()
+        bindWorkspaceResources()
         // 前回のラック構成を復元（design/06 §2「再起動しても並んでいる」）
         if let snapshot {
-            ledBus.enabled = snapshot.ledFeedback ?? true
-            // 画面のテーマ（読めない値は既定へ倒れる — ThemeStore.restore）
-            ThemeStore.shared.restore(from: snapshot.theme)
-            if let root = snapshot.keyRoot,
-               let scale = snapshot.keyScale.flatMap(ScaleKind.init(rawValue:)) {
-                keyScale = KeyScale(root: root, scale: scale)
-            }
-            // Keystage の ARP / CHORD（**保存があれば実機の値より優先**）。
-            // ladyland が SSOT なので、前回送った設定を復元して送り直す
-            if let sync = snapshot.tempoSync { tempoSyncEnabled = sync }
-            if let bank = DrumOrbitBank.decode(json: snapshot.drumOrbits) { drumOrbits.restore(bank) }
-            if let json = snapshot.rotoColors,
-               var decoded = try? JSONDecoder().decode(
-                   Roto.Colors.self, from: Data(json.utf8)) {
-                // 既定を白→青に変えた分の読み替え（mako 2026-08-04
-                // 「白じゃなくて別の青系に」）。**保存が既定より優先される**
-                // 仕組みなので、既定だけ変えても白のままだった
-                if decoded.assigned == Roto.Color.white {
-                    decoded.assigned = Roto.Color.azure
-                }
-                rotoColors = decoded
-            }
-            if let json = snapshot.keystage,
-               let decoded = try? JSONDecoder().decode(
-                   KeystageSettings.self, from: Data(json.utf8)) {
-                restoredKeystageSettings = decoded
-            }
-            // nil = keep（ペダル導入前のデータは従来の挙動のまま）
-            pedalMode = snapshot.pedalMode.flatMap(PedalMode.init(rawValue:)) ?? .keep
-            // nil = 標準極性（反転導入前のデータはそのまま）
-            pedalInverted = snapshot.pedalInverted ?? false
-            // 鍵盤 2 の固定（nil = 選択に追従。導入前のデータもそのまま）
-            secondKeyboardSlot = snapshot.secondKeyboardSlot
-            miniLabSlot = snapshot.miniLabSlot
-            // シンセ入力 1 の固定（同上）
-            synthInput1Slot = snapshot.synthInput1Slot
-            // LPD8 ノブの刺し先（nil = drums = 導入前の挙動）
-            lpd8KnobJack = snapshot.lpd8KnobJack.flatMap(Lpd8KnobJack.init(rawValue:)) ?? .drums
+            applyGlobalSettings(from: snapshot)
+            applyWorkspaceSettings(from: snapshot)
             restoreTask?.cancel()
             restoreTask = Task { @MainActor [weak self] in
                 guard let self, !Task.isCancelled else { return }
-                await rack.restore(from: snapshot)
+                await rack.restore(from: snapshot, replacingAllSlots: true)
                 guard !Task.isCancelled else { return }
+                applyWorkspaceSamplesDirectory()
                 updateRouting()
                 // 復元が終わってから常時保存を解禁 — 復元途中の
                 // 中途半端なラックを書いて構成を壊さない
@@ -1243,6 +1230,62 @@ final class AppState: ObservableObject {
             autosaveReady = true
             canLoadStarterSet = true
             return nil
+        }
+    }
+
+    /// アプリ共通の設定（Workspace を切り替えても維持 — 起動時だけ適用する）
+    private func applyGlobalSettings(from snapshot: RackSnapshot) {
+        ledBus.enabled = snapshot.ledFeedback ?? true
+        // 画面のテーマ（読めない値は既定へ倒れる — ThemeStore.restore）
+        ThemeStore.shared.restore(from: snapshot.theme)
+        if let json = snapshot.rotoColors,
+           var decoded = try? JSONDecoder().decode(
+               Roto.Colors.self, from: Data(json.utf8)) {
+            // 既定を白→青に変えた分の読み替え（mako 2026-08-04
+            // 「白じゃなくて別の青系に」）。**保存が既定より優先される**
+            // 仕組みなので、既定だけ変えても白のままだった
+            if decoded.assigned == Roto.Color.white {
+                decoded.assigned = Roto.Color.azure
+            }
+            rotoColors = decoded
+        }
+        // Keystage の ARP / CHORD（**保存があれば実機の値より優先**）。
+        // ladyland が SSOT なので、前回送った設定を復元して送り直す
+        if let json = snapshot.keystage,
+           let decoded = try? JSONDecoder().decode(
+               KeystageSettings.self, from: Data(json.utf8)) {
+            restoredKeystageSettings = decoded
+        }
+        // nil = keep（ペダル導入前のデータは従来の挙動のまま）
+        pedalMode = snapshot.pedalMode.flatMap(PedalMode.init(rawValue:)) ?? .keep
+        // nil = 標準極性（反転導入前のデータはそのまま）
+        pedalInverted = snapshot.pedalInverted ?? false
+    }
+
+    /// Workspace ごとの音楽コンテキストと機材スロット割当。**nil は既定へ戻す**（切替で前の Workspace の値を居座らせない）
+    private func applyWorkspaceSettings(from snapshot: RackSnapshot) {
+        if let root = snapshot.keyRoot,
+           let scale = snapshot.keyScale.flatMap(ScaleKind.init(rawValue:)) {
+            keyScale = KeyScale(root: root, scale: scale)
+        } else if keyScale != KeyScale(root: 0, scale: .major) {
+            keyScale = KeyScale(root: 0, scale: .major)
+        }
+        tempoSyncEnabled = snapshot.tempoSync ?? true
+        drumOrbits.restore(DrumOrbitBank.decode(json: snapshot.drumOrbits) ?? DrumOrbitBank())
+        // 鍵盤 2 / MiniLab / シンセ入力 1 の固定（nil = 選択に追従）
+        secondKeyboardSlot = snapshot.secondKeyboardSlot
+        miniLabSlot = snapshot.miniLabSlot
+        synthInput1Slot = snapshot.synthInput1Slot
+        // LPD8 ノブの刺し先（nil = drums = 導入前の挙動）
+        lpd8KnobJack = snapshot.lpd8KnobJack.flatMap(Lpd8KnobJack.init(rawValue:)) ?? .drums
+        let bpm = snapshot.internalBPM.flatMap { $0.isFinite ? $0 : nil } ?? RackDatabase.defaultBPM
+        let clamped = min(max(bpm, Self.internalBPMRange.lowerBound), Self.internalBPMRange.upperBound)
+        if clamped != internalBPM {
+            storyController.tempoWillChange()
+            drumOrbits.tempoWillChange()
+            internalBPM = clamped
+            applyTempoToInstruments()
+            refreshTransportReadout()
         }
     }
 
@@ -2686,6 +2729,7 @@ final class AppState: ObservableObject {
             .map { String(decoding: $0, as: UTF8.self) }
         snapshot.tempoSync = tempoSyncEnabled
         snapshot.drumOrbits = drumOrbits.bank.persistedJSON
+        snapshot.internalBPM = internalBPM
         let text = LlDataSnapshot.export(snapshot, at: Date(), includeBlobs: includeBlobs)
         try text.write(to: url, atomically: true, encoding: .utf8)
         NSLog("lldata exported: %@ (%dKB)", url.lastPathComponent, text.utf8.count / 1024)
@@ -3147,5 +3191,230 @@ final class AppState: ObservableObject {
         // focus pane を選択に追従させる（選択・ロード・入替の全経路がここを通る）
         refreshFocusPane()
 
+    }
+}
+
+// MARK: - Workspace（design/22 — hq / studio / archived-studio）
+
+extension AppState {
+    /// 非アーカイブ（メニューの一覧）
+    var activeWorkspaces: [WorkspaceRecord] { workspaces.filter { !$0.isArchived } }
+    /// アーカイブ済み（サブメニュー）
+    var archivedWorkspaces: [WorkspaceRecord] { workspaces.filter(\.isArchived) }
+
+    /// 切替・新規・複製・アーカイブを受け付けるか。
+    /// `Play` ロック中・録音中・切替中・DB なしは拒否する（誤切替と録音の分断を防ぐ）
+    var canChangeWorkspace: Bool {
+        database != nil && !isSwitchingWorkspace
+            && !windowPlacement.stageShell.isDestructiveEditLocked
+            && !masterRecorder.isRecording
+    }
+
+    /// アーカイブできるか（非アーカイブが 2 つ以上あるときだけ）
+    var canArchiveActiveWorkspace: Bool {
+        canChangeWorkspace && activeWorkspace?.isArchived == false && activeWorkspaces.count >= 2
+    }
+
+    private func refreshWorkspaces() {
+        guard let database else {
+            workspaces = []
+            activeWorkspace = nil
+            return
+        }
+        workspaces = (try? database.workspaces()) ?? []
+        activeWorkspace = (try? database.activeWorkspace()) ?? nil
+    }
+
+    /// アクティブ Workspace の置き場（Story / Master Bounce / Samples）へ付け替える
+    private func bindWorkspaceResources() {
+        guard let slug = activeWorkspace?.slug else { return }
+        storyController.rebind(to: WorkspacePaths.storyURL(slug: slug, supportDirectory: supportDirectory))
+        storyController.loop = storyController.document == StarterSet.story
+        rack.bounceDirectory = WorkspacePaths.bouncesDirectory(slug: slug)
+        MultiSamplerWAV.setWorkspaceSamplesDirectory(WorkspacePaths.samplesDirectory(slug: slug))
+        applyWorkspaceSamplesDirectory()
+    }
+
+    /// ラック内にロード済みの Finger Sampler 50 へアクティブ Workspace の Samples を注入する
+    private func applyWorkspaceSamplesDirectory() {
+        let directory = MultiSamplerWAV.defaultSamplesDirectory
+        for slot in rack.slots + [rack.drumSlot] {
+            if let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler {
+                sampler.samplesDirectory = directory
+            }
+        }
+    }
+
+    /// 開いている AU エディタウィンドウと Compose 下段 FocusGroup のタブを全部閉じる
+    private func closeAllPluginSurfaces() {
+        focusPaneView = nil
+        focusPaneNodeID = nil
+        for slot in rack.slots + [rack.drumSlot] { editors.closeAll(for: slot) }
+        for bus in rack.buses {
+            for node in bus.audioFXNodes { editors.close(for: node.id) }
+        }
+        for node in rack.masterStrip.audioFXNodes { editors.close(for: node.id) }
+        windowPlacement.composeFocusTabs = CUPinnableTabState()
+    }
+
+    /// 切替元を書き切る: 保存予約と進行中の復元を整理 → トランスポート停止 → 重い保存（同期）→ 面を閉じる
+    private func settleCurrentWorkspace() async {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        // 復元の途中（autosaveReady = false）なら半端なラックを書かない
+        let canSave = autosaveReady
+        if let task = restoreTask {
+            task.cancel()
+            await task.value
+            restoreTask = nil
+        }
+        transport(.stop)
+        if canSave {
+            saveRack(refresh: .all, synchronous: true)
+        }
+        autosaveReady = false
+        closeAllPluginSurfaces()
+    }
+
+    /// DB のアクティブ Workspace を読み、ラックを丸ごと入れ替える
+    private func loadActiveWorkspace() async {
+        guard let database else { return }
+        refreshWorkspaces()
+        bindWorkspaceResources()
+        var snapshot: RackSnapshot
+        do {
+            snapshot = try database.load() ?? RackSnapshot(slots: [], selected: 0)
+        } catch {
+            NSLog("workspace load failed: %@", String(describing: error))
+            snapshot = RackSnapshot(slots: [], selected: 0)
+        }
+        if snapshot.trackCount == nil { snapshot.trackCount = InstrumentRack.trackCount }
+        // 前の Workspace のドラム演奏先・Drum 席フォーカスを持ち越さない
+        lastDrumTrackIndex = nil
+        drumSeatFocused = false
+        applyWorkspaceSettings(from: snapshot)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await rack.restore(from: snapshot, replacingAllSlots: true)
+            // 出力デバイス: 保存先が今つながっていればそれ、無い / 未指定ならシステム既定へ（前の Workspace のを居座らせない）
+            if let uid = snapshot.outputDeviceUID, rack.outputDeviceUID == uid {
+                // restore 内の switchOutput が成功している
+            } else {
+                rack.useSystemDefaultOutput(keepWanted: snapshot.outputDeviceUID)
+            }
+            applyWorkspaceSamplesDirectory()
+            if rack.selected != snapshot.selected, (0..<InstrumentRack.trackCount).contains(snapshot.selected) {
+                select(snapshot.selected)
+            }
+            updateRouting()
+            autosaveReady = true
+            canLoadStarterSet = true
+            pruneComposeFocusTabs()
+            refreshFocusPane(afterDebounce: false)
+            objectWillChange.send()
+        }
+        restoreTask = task
+        await task.value
+    }
+
+    /// 切替の共通骨格: 切替元を書き切ってから `change` で DB 側を動かし（戻り値 = 次に開く id）、ラックを入れ替える
+    @discardableResult
+    private func performWorkspaceChange(_ change: (RackDatabase) throws -> String) async -> Bool {
+        guard canChangeWorkspace, let database else { return false }
+        isSwitchingWorkspace = true
+        defer { isSwitchingWorkspace = false }
+        await settleCurrentWorkspace()
+        do {
+            let target = try change(database)
+            try database.setActiveWorkspace(target)
+        } catch {
+            NSLog("workspace change failed: %@", String(describing: error))
+            startupError = AppCopy(
+                "Could not change workspace: \(error.localizedDescription)",
+                "Workspace を切り替えられませんでした: \(error.localizedDescription)",
+                "Workspace konnte nicht gewechselt werden: \(error.localizedDescription)")
+        }
+        // 失敗しても「今の DB のアクティブ」を読み直して、保存可能な状態へ戻す
+        await loadActiveWorkspace()
+        return true
+    }
+
+    /// Workspace を切り替える（アーカイブ済みも「開く」で一時的に閲覧・編集できる）
+    @discardableResult
+    func switchWorkspace(to id: String) async -> Bool {
+        guard id != activeWorkspace?.id else { return false }
+        return await performWorkspaceChange { _ in id }
+    }
+
+    /// 0 トラックのクリーン Workspace を作って切り替える
+    @discardableResult
+    func createWorkspace(named name: String) async -> Bool {
+        await performWorkspaceChange { database in
+            try database.createWorkspace(name: name).id
+        }
+    }
+
+    /// 現在の Workspace を（重い保存の後で）丸ごと複製して切り替える。Story も複製する。blob は共有
+    @discardableResult
+    func duplicateActiveWorkspace(named name: String) async -> Bool {
+        guard let source = activeWorkspace else { return false }
+        let supportDirectory = supportDirectory
+        return await performWorkspaceChange { database in
+            let copy = try database.duplicateWorkspace(source.id, name: name)
+            let from = WorkspacePaths.storyURL(slug: source.slug, supportDirectory: supportDirectory)
+            let to = WorkspacePaths.storyURL(slug: copy.slug, supportDirectory: supportDirectory)
+            if FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) {
+                try FileManager.default.createDirectory(
+                    at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: from, to: to)
+            }
+            return copy.id
+        }
+    }
+
+    /// 表示名だけを変える（slug / フォルダ / Story は不変）
+    func renameWorkspace(_ id: String, to name: String) {
+        guard let database else { return }
+        do {
+            try database.renameWorkspace(id, to: name)
+        } catch {
+            NSLog("workspace rename failed: %@", String(describing: error))
+        }
+        refreshWorkspaces()
+    }
+
+    /// アーカイブ。開いている Workspace なら残りの先頭の非アーカイブへ自動で移る。最後の 1 つは不可
+    @discardableResult
+    func archiveWorkspace(_ id: String) async -> Bool {
+        guard canChangeWorkspace, let database else { return false }
+        guard activeWorkspaces.contains(where: { $0.id == id }), activeWorkspaces.count >= 2 else { return false }
+        if id == activeWorkspace?.id {
+            return await performWorkspaceChange { database in
+                try database.setArchived(id, true)
+                guard let next = try database.workspaces(archived: false).first else {
+                    throw RackDatabase.WorkspaceError.lastActiveWorkspace
+                }
+                return next.id
+            }
+        }
+        do {
+            try database.setArchived(id, true)
+        } catch {
+            NSLog("workspace archive failed: %@", String(describing: error))
+            return false
+        }
+        refreshWorkspaces()
+        return true
+    }
+
+    /// アーカイブ解除（一覧へ戻すだけ。切替はしない）
+    func unarchiveWorkspace(_ id: String) {
+        guard let database else { return }
+        do {
+            try database.setArchived(id, false)
+        } catch {
+            NSLog("workspace unarchive failed: %@", String(describing: error))
+        }
+        refreshWorkspaces()
     }
 }

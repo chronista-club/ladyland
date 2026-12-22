@@ -94,3 +94,84 @@ struct UnloadTests {
         #expect(seat.drafts.count == 1)
     }
 }
+
+/// Workspace 切替（design/22）: 37 トラックの作業場 → 0 トラックの作業場で、旧 AU が engine の裏に残らない
+@MainActor
+@Suite("Workspace 切替のラック丸ごと入れ替え")
+struct WorkspaceRackReplacementTests {
+    @Test("replacingAllSlots: snapshot に無い稼働席（Track + Drum）を完全撤去し、席の属性を初期状態へ戻す")
+    func replacingAllSlotsTearsDownUnlistedSeats() async throws {
+        let rack = InstrumentRack()
+        let seat = rack.slots[7]
+        try await rack.load(LadySynth.catalogEntry, into: seat)
+        let oldUnit = try #require(seat.audioUnit)
+        let oldFX = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: seat)
+        let oldFXUnit = try #require(oldFX.avAudioUnit)
+        seat.customName = "Gadget"
+        seat.explicitPart = .bass
+        seat.rotoColor = 9
+        seat.gain = 0.3
+        seat.pan = -0.5
+        seat.mute = true
+        seat.solo = true
+        seat.knobMappings = [FaceKnobMapping(knob: 16, address: 1, name: "Cut")]
+        seat.rememberAsDefault()
+        try await rack.load(LadySampler.catalogEntry, into: rack.drumSlot)
+        let oldDrum = try #require(rack.drumSlot.audioUnit)
+
+        var clean = RackSnapshot(slots: [], selected: 0)
+        clean.trackCount = 64
+        await rack.restore(from: clean, replacingAllSlots: true)
+
+        #expect(seat.audioUnit == nil)
+        #expect(seat.allNodes.isEmpty)
+        #expect(oldUnit.engine == nil, "旧音源が engine から外れる")
+        #expect(oldFXUnit.engine == nil, "旧 FX が engine から外れる")
+        #expect(rack.drumSlot.audioUnit == nil)
+        #expect(oldDrum.engine == nil, "Drum 席も撤去される")
+        #expect(seat.customName == nil)
+        #expect(seat.explicitPart == nil)
+        #expect(seat.rotoColor == nil)
+        #expect(seat.gain == 0.8)
+        #expect(seat.pan == 0)
+        #expect(!seat.mute)
+        #expect(!seat.solo)
+        #expect(seat.knobMappings.isEmpty)
+        #expect(seat.defaultSnapshot == nil)
+        #expect(seat.outputTarget == .master)
+        #expect(seat.sends.isEmpty)
+        #expect(rack.snapshot().slots.isEmpty, "保存すると 0 トラック")
+    }
+
+    @Test("replacingAllSlots: 共有棚は snapshot の空席として載り、どの Workspace でも同じ棚が見える")
+    func sharedDraftsSurviveReplacement() async throws {
+        let rack = InstrumentRack()
+        try await rack.load(LadySynth.catalogEntry, into: rack.slots[2])
+        rack.unload(rack.slots[2])  // 棚に 1 着
+        let shelf = rack.snapshot().slots.first { $0.index == 2 }?.drafts
+        #expect(shelf?.count == 1)
+
+        var other = RackSnapshot(slots: [], selected: 0)
+        other.trackCount = 64
+        var shelfOnly = SlotSnapshot(
+            index: 2, componentType: 0, componentSubType: 0, componentManufacturer: 0,
+            name: "", gain: 0.8, state: nil, knobs: nil)
+        shelfOnly.drafts = shelf
+        other.slots = [shelfOnly]
+        await rack.restore(from: other, replacingAllSlots: true)
+        #expect(rack.slots[2].drafts.map(\.id) == shelf?.map(\.id))
+        #expect(rack.slots[2].audioUnit == nil)
+    }
+
+    @Test("部分ロード（replacingAllSlots: false）は他の席に触れない")
+    func partialRestoreKeepsOtherSeats() async throws {
+        let rack = InstrumentRack()
+        try await rack.load(LadySynth.catalogEntry, into: rack.slots[0])
+        rack.slots[0].customName = "Keep"
+        var partial = RackSnapshot(slots: [], selected: 0)
+        partial.trackCount = 64
+        await rack.restore(from: partial, resetGlobals: false)
+        #expect(rack.slots[0].audioUnit != nil)
+        #expect(rack.slots[0].customName == "Keep")
+    }
+}

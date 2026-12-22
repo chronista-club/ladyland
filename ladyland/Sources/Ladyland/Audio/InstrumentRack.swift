@@ -702,6 +702,26 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     fileprivate func exchangeDrafts(with other: InstrumentSlot) {
         swap(&drafts, &other.drafts)
     }
+
+    /// 席の属性を初期状態へ戻す（Workspace 切替で「新しい snapshot に無い席」を空ける — design/22）。
+    /// ノードの撤去は `tearDownSlotContentsWithoutStashing` が先に済ませている前提
+    fileprivate func resetSeatMetadata() {
+        customName = nil
+        explicitPart = nil
+        rotoColor = nil
+        gain = 0.8
+        pan = 0
+        mute = false
+        solo = false
+        soloSuppressed = false
+        knobMappings = []
+        defaultSnapshot = nil
+        drafts = []
+        outputTarget = .master
+        sends = [:]
+        focusedNodeID = nil
+        resetPeakHold()
+    }
 }
 
 extension InstrumentSlot: KnobControllableStrip {
@@ -844,6 +864,8 @@ final class InstrumentRack: ObservableObject {
     private var floorBurstTapInstalled = false
     /// Produce レンズ用 Master 出力 WAV バウンスレコーダ
     let masterRecorder = MasterAudioRecorder()
+    /// Master WAV Bounce の保存先（アクティブ Workspace の `~/Music/Ladyland/Bounces/<slug>/` — design/22）
+    var bounceDirectory: URL = MasterAudioRecorder.defaultBounceDirectory()
     private var offlineRenderFormat: AVAudioFormat?
     private var masterFXExplicitlyConfigured = false
 
@@ -1059,9 +1081,7 @@ final class InstrumentRack: ObservableObject {
         to url: URL? = nil,
         bitDepth: MasterBounceBitDepth = .pcm24Bit
     ) throws -> URL {
-        let targetURL = url ?? MasterAudioRecorder.makeTimestampedWAVURL(
-            in: MasterAudioRecorder.defaultBounceDirectory()
-        )
+        let targetURL = url ?? MasterAudioRecorder.makeTimestampedWAVURL(in: bounceDirectory)
         // In-Place Cue Monitor は録音開始の前に即解除（design/19）
         signalProbe.setRecording(true)
         do {
@@ -1666,6 +1686,25 @@ final class InstrumentRack: ObservableObject {
         NSLog(
             "format[%@]: AU %.0f / node %.0f / mixer %.0f / device %.0f%@",
             moment, au, node, mixer, device, mark)
+    }
+
+    /// Mac のシステム既定出力へ戻す（Workspace 切替で保存先デバイスが無い / 未指定のとき — design/22）。
+    /// 前の Workspace の出力デバイスを居座らせない。`keepWanted` = 保存デバイスが後から現れたら切り替える
+    func useSystemDefaultOutput(keepWanted: String?) {
+        outputDeviceUID = nil
+        wantedOutputUID = keepWanted
+        guard engine.isRunning, !engine.isInManualRenderingMode,
+              let def = OutputDevice.defaultOutputID() else { return }
+        let defaultUID = OutputDevice.all().first { $0.id == def }?.uid
+        guard OutputDevice.currentInfo(engine: engine)?.uid != defaultUID else { return }
+        slots.forEach { $0.allNotesOff() }
+        drumSlot.allNotesOff()
+        removeFloorBurstTap()
+        defer { installFloorBurstTapIfReady() }
+        _ = OutputDevice.select(id: def, engine: engine)
+        followOutputRate()
+        signalProbe.refresh()
+        signalProbe.revalidateRoute()
     }
 
     func resetOutputToDefault() {
@@ -2492,7 +2531,11 @@ final class InstrumentRack: ObservableObject {
         return snapshot
     }
 
-    func restore(from snapshot: RackSnapshot, resetGlobals: Bool = true) async {
+    /// - Parameter replacingAllSlots: true = **ラック丸ごとの入れ替え**（起動時復元・Workspace 切替）。
+    ///   snapshot.slots に無い稼働席（Track 0..<64 + Drum）も完全に撤去し、席の属性を初期状態へ戻す —
+    ///   非アクティブ Workspace の AU が AVAudioEngine の裏で動き続けない（design/22）。
+    ///   false = 席単位の部分ロード（.lldata の選択席取り込み）で、他の席には触れない
+    func restore(from snapshot: RackSnapshot, resetGlobals: Bool = true, replacingAllSlots: Bool = false) async {
         if resetGlobals {
             masterGain = min(1, max(0, snapshot.masterGain ?? 1))
             masterStrip.resetMeterState()
@@ -2581,6 +2624,12 @@ final class InstrumentRack: ObservableObject {
         }
 
         let savedTrackCount = snapshot.trackCount ?? 8
+        if replacingAllSlots {
+            for slot in slots + [drumSlot] {
+                tearDownSlotContentsWithoutStashing(slot)  // detachAll がノード参照も外す
+                slot.resetSeatMetadata()
+            }
+        }
         for snap in snapshot.slots {
             let slot: InstrumentSlot
             switch Self.restoreTarget(snapIndex: snap.index, savedTrackCount: savedTrackCount) {

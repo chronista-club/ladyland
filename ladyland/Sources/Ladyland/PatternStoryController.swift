@@ -22,7 +22,7 @@ final class PatternStoryController: ObservableObject {
     @Published var sculptsWithKnobs = false
 
     private(set) var timeline: StoryTimeline
-    private let store: StoryStore
+    private var store: StoryStore
     private var reloadTimer: Timer?
     private var clockTimer: Timer?
     private var lastTick = 0.0
@@ -54,6 +54,23 @@ final class PatternStoryController: ObservableObject {
         self.store = store
         document = store.document
         timeline = store.document.timeline
+        reload()
+        selectedPatternID = document.patterns.first?.id
+    }
+
+    /// いま読み書きしている KDL（Workspace ごと — design/22）
+    var storyURL: URL { store.url }
+
+    /// 別の Story ファイルへ付け替える（Workspace 切替）。再生・録音は止め、保留中の編集は旧ファイルへ書き切る
+    func rebind(to url: URL) {
+        guard url != store.url else { return }
+        if isPlaying || isRecording { stop() }
+        reload()  // 保留中のルール編集・録った take を旧ファイルへ書き切る
+        rulesSave?.cancel()
+        rulesSave = nil
+        pendingRules = [:]
+        unsavedCapture = nil
+        store = StoryStore(url: url)
         reload()
         selectedPatternID = document.patterns.first?.id
     }
