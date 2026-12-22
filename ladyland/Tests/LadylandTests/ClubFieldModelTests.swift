@@ -1,4 +1,5 @@
 // Action: mem_1Ci8fp2w8X3KR1aG2bWehK (Epic: mem_1Ci8fi2Qxccmv5pxCt61hn)
+// Action: mem_1CiGQ2N7oEWaxU7eZrnL54 (presence.List)
 // Phase 1 / Step 3: club-field 正規アドレス (#<name> / @<owner>#<name>)・Join 契約・変動駆動プランナ・実 QUIC Slave 同期テスト
 
 import Foundation
@@ -11,6 +12,7 @@ import UnisonClient
 struct ClubFieldModelTests {
     private static let liveAddress = ProcessInfo.processInfo.environment["LADYLAND_TEST_CLUB_FIELD_ADDR"]
     private static let liveTarget = ProcessInfo.processInfo.environment["LADYLAND_TEST_CLUB_FIELD_TARGET"]
+    private static let liveAutoTarget = ProcessInfo.processInfo.environment["LADYLAND_TEST_CLUB_FIELD_AUTO_TARGET"]
 
     @Test("手元省略形 #<name> を owner 空で解決し正規表記へ戻せる")
     func parsesShorthandFieldTarget() throws {
@@ -54,6 +56,11 @@ struct ClubFieldModelTests {
         #expect(defaults.enabled == true)
         #expect(defaults.address == ClubFieldAddress(host: "::1", port: 7879))
         #expect(defaults.target == ClubFieldTarget(owner: "", name: "studio"))
+        #expect(defaults.explicitTarget == nil)
+        for raw in ["", "invalid"] {
+            #expect(ClubFieldConfig.resolve(environment: ["LADYLAND_FIELD_TARGET": raw]).explicitTarget == nil)
+        }
+        #expect(ClubFieldConfig.resolve(environment: ["LADYLAND_FIELD_TARGET": "#studio"]).explicitTarget == .defaultStudio)
 
         let custom = ClubFieldConfig.resolve(environment: [
             "LADYLAND_FIELD": "1",
@@ -63,9 +70,35 @@ struct ClubFieldModelTests {
         #expect(custom.enabled == true)
         #expect(custom.address == ClubFieldAddress(host: "192.168.1.20", port: 17879))
         #expect(custom.target == ClubFieldTarget(owner: "anycreative", name: "anycreative-hq"))
+        #expect(custom.explicitTarget == custom.target)
 
         let disabled = ClubFieldConfig.resolve(environment: ["LADYLAND_FIELD": "0"])
         #expect(disabled.enabled == false)
+    }
+
+    @Test("List は有効な手元 Field の先頭を優先し、なければ名義付きの先頭を使う", arguments: [
+        (#"{"fields":[{"owner":"band","name":"other"},{"owner":"","name":""},{"owner":"","name":"hq"},{"owner":"","name":"studio"}]}"#, "#hq"),
+        (#"{"fields":[{"owner":"band","name":"hq"},{"owner":"other","name":"studio"}]}"#, "@band#hq"),
+        (#"{"fields":[]}"#, "#studio"),
+        (#"{"fields":[{"owner":"","name":""}]}"#, "#studio"),
+        (#"{"fields":[{"owner":"","name":"hq"}],"error":"unsupported"}"#, "#studio"),
+        (#"{"error":"unsupported"}"#, "#studio"),
+        ("bad JSON", "#studio"),
+    ])
+    func resolvesListTarget(reply: String, expected: String) {
+        #expect(ClubFieldProtocol.targetFromListReply(Data(reply.utf8)).canonical == expected)
+    }
+
+    @MainActor
+    @Test("実 Join 先は切断しても表示に残る")
+    func displaysLastJoinedTarget() async {
+        let link = FieldLink(config: .resolve(environment: [:]))
+        #expect(link.effectiveTarget == .defaultStudio)
+        link.recordJoinedField(.init(owner: "", name: "hq", place: "local", life: 1))
+        #expect(link.effectiveTarget.canonical == "#hq")
+        await link.stop()
+        #expect(link.fieldInfo == nil)
+        #expect(link.effectiveTarget.canonical == "#hq")
     }
 
     @Test(
@@ -274,7 +307,7 @@ struct ClubFieldModelTests {
             config: ClubFieldConfig(
                 enabled: false,
                 address: .defaultValue,
-                target: .defaultStudio
+                explicitTarget: .defaultStudio
             )
         )
         link.startSupply {
@@ -294,7 +327,8 @@ struct ClubFieldModelTests {
     func liveBidirectionalSlaveSyncWithClubField() async throws {
         let rawAddr = try #require(Self.liveAddress)
         let address = try #require(ClubFieldAddress(rawAddr))
-        let target = Self.liveTarget.flatMap(ClubFieldTarget.init) ?? .defaultStudio
+        let explicitTarget = Self.liveTarget.flatMap(ClubFieldTarget.init)
+        let target = Self.liveAutoTarget.flatMap(ClubFieldTarget.init) ?? explicitTarget ?? .defaultStudio
 
         // DarkNight 役の別クライアントとして同じ Field に Join する
         let peerConn = try await UnisonClient.connect(to: address.unison, trust: .skipVerify)
@@ -308,7 +342,10 @@ struct ClubFieldModelTests {
 
         // Ladyland 側の FieldLink を起動
         let link = FieldLink(
-            config: ClubFieldConfig(enabled: true, address: address, target: target)
+            config: ClubFieldConfig(
+                enabled: true, address: address,
+                explicitTarget: Self.liveAutoTarget == nil ? explicitTarget : nil
+            )
         )
         link.startSupply {
             .init(
@@ -322,6 +359,7 @@ struct ClubFieldModelTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(link.connected == true)
+        #expect(link.effectiveTarget == target)
 
         // Cue も発火
         link.sendCue("drop", label: "Drop")
@@ -359,6 +397,7 @@ struct ClubFieldModelTests {
         await link.stop()
         #expect(link.connected == false)
         #expect(link.remoteSlots.isEmpty)
+        #expect(link.effectiveTarget == target)
         await peerConnected.leave()
     }
 }

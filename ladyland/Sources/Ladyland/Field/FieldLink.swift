@@ -2,7 +2,7 @@
 // club-field への純粋な Slave 参加（design/07）。
 //
 // 常駐 club-field は外部プロセスに分離し、Ladyland は `ConnectedSlave` で同じ Field
-// （既定 `[::1]:7879` / `#studio`、または `@<owner>#<name>`）に入る。
+// （既定 `[::1]:7879`、入場先は明示指定または presence.List で検出）に入る。
 // Ladyland が書くのは `sound.{guitar,bass,drums,kbd}` の 4 ステム・`.pulse`・`.cue` だけ（変化した slot だけを `Set`）。
 // 同じ Field に入った DarkNight（`vision.camera` / `vision.light`）や lnx の slot 更新は `remoteSlots` に自動合流し、
 // `ssot` でデコード済みの投影として UI に渡す。
@@ -20,6 +20,7 @@ final class FieldLink: ObservableObject {
 
     @Published private(set) var connected = false
     @Published private(set) var fieldInfo: ClubFieldInfo?
+    @Published private var lastJoinedTarget: ClubFieldTarget?
     /// 手元の Slave に合流した全 slot の最新状態（DarkNight の `camera` / `ceiling` / `floor` 等もここに入る）。
     @Published private(set) var remoteSlots: [String: SlotState] = [:]
 
@@ -27,6 +28,7 @@ final class FieldLink: ObservableObject {
     var ssot: ClubFieldSSOTSnapshot { ClubFieldSSOTSnapshot.extract(from: remoteSlots) }
 
     let config: ClubFieldConfig
+    var effectiveTarget: ClubFieldTarget { lastJoinedTarget ?? config.target }
 
     private var supply: (() -> Supply)?
     private var runner: Task<Void, Never>?
@@ -36,6 +38,11 @@ final class FieldLink: ObservableObject {
 
     init(config: ClubFieldConfig = ClubFieldConfig.resolve()) {
         self.config = config
+    }
+
+    func recordJoinedField(_ info: ClubFieldInfo) {
+        fieldInfo = info
+        lastJoinedTarget = ClubFieldTarget(owner: info.owner, name: info.name)
     }
 
     /// 4 ステム・Pulse を供給して club-field 同期を開始する。
@@ -97,7 +104,7 @@ final class FieldLink: ObservableObject {
             }
             connection = conn
 
-            let (info, joinedSlave) = try await Self.timeout(seconds: 5) { [target = config.target] in
+            let (info, joinedSlave) = try await Self.timeout(seconds: 5) { [target = config.explicitTarget] in
                 try await ClubFieldProtocol.join(connection: conn, target: target)
             }
             connectedSlave = joinedSlave
@@ -106,13 +113,13 @@ final class FieldLink: ObservableObject {
             let initialSnapshot = await slave.snapshot()
             planner.reset()
             activeSlave = slave
-            fieldInfo = info
+            recordJoinedField(info)
             remoteSlots = initialSnapshot.slots
             connected = true
             loggedUnreachable = false
             NSLog(
                 "field: club-field 接続（%@ @ %@:%d, life=%llu）",
-                config.target.canonical,
+                effectiveTarget.canonical,
                 config.address.host,
                 Int(config.address.port),
                 info.life
