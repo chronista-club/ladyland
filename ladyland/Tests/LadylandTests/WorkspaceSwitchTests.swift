@@ -41,7 +41,7 @@ struct WorkspaceSwitchTests {
             #expect(app.storyController.storyURL == WorkspacePaths.storyURL(slug: "studio", supportDirectory: directory))
             #expect(app.storyController.document == StoryDocument.starter, "studio はクリーンな初期 Story")
             #expect(app.rack.bounceDirectory == WorkspacePaths.bouncesDirectory(slug: "studio"))
-            #expect(MultiSamplerWAV.defaultSamplesDirectory == WorkspacePaths.samplesDirectory(slug: "studio"))
+            #expect(app.workspaceSamplesDirectory == WorkspacePaths.samplesDirectory(slug: "studio"))
 
             #expect(await app.switchWorkspace(to: "hq"))
             #expect(app.rack.slots[0].audioUnit?.auAudioUnit is LadySynth)
@@ -135,7 +135,7 @@ struct WorkspaceSwitchTests {
     func multiSamplerGetsWorkspaceSamples() async throws {
         try await withSession { app, _, _ in
             #expect(await app.switchWorkspace(to: "studio"))
-            try await app.rack.load(LadyMultiSampler.catalogEntry, into: app.rack.slots[2])
+            #expect(await app.loadInstrument(LadyMultiSampler.catalogEntry, into: app.rack.slots[2]))
             let sampler = try #require(app.rack.slots[2].audioUnit?.auAudioUnit as? LadyMultiSampler)
             #expect(sampler.samplesDirectory == WorkspacePaths.samplesDirectory(slug: "studio"))
             #expect(await app.switchWorkspace(to: "hq"))

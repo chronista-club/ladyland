@@ -511,6 +511,8 @@ struct BandPartTests {
         }
 
         let migrated = try RackDatabase(path: url)
+        // v18（design/22）: 旧データは archived-studio へ退避される — そこを開いて読む
+        try migrated.setActiveWorkspace(RackDatabase.SeedWorkspace.archivedStudio)
         let loaded = try #require(try migrated.load())
         #expect(loaded.slots.count == 36)
         #expect(loaded.selected == 23)

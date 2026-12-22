@@ -3,7 +3,7 @@
 > **Status**: **実装済み**（2026-08-02）。`ladyland.sqlite` が永続化の SSOT
 > **本体**: [05-persistence-ssot.kdl](05-persistence-ssot.kdl)
 > **実装**: `ladyland/Sources/Ladyland/Audio/RackDatabase.swift`
-> **テスト**: `ladyland/Tests/LadylandTests/RackDatabaseTests.swift`
+> **テスト**: `ladyland/Tests/LadylandTests/RackDatabaseTests.swift`・`WorkspaceDatabaseTests.swift`（v18 マルチ Workspace）
 > **裁定**: mako 2026-08-02「GRDB 導入しよう。ここが SSOT」
 
 ## 一行で
@@ -12,11 +12,14 @@
 音量ノブ 1 回で 21MB を書き直していたのを、行 1 つの upsert にした。
 
 ```
-~/Library/Application Support/ladyland/ladyland.sqlite
-├── rackState   単一行（総数・選択・出力・キー・LED）
-├── slot        席（ロード済みのみ）→ stateHash で blob を参照
-├── draft       席の棚（Track Drafts）→ 同じ blob を共有できる
-└── blob        音色の実体。sha256 で内容アドレス・追記のみ・重複排除
+~/Library/Application Support/ladyland/ladyland.sqlite   （v18 — design/22 マルチ Workspace）
+├── workspace       作業場の目録（hq / studio / archived-studio …。id = 不変 slug）
+├── appSettings     単一行・共有（activeWorkspaceID・LED・ペダル・Keystage・ROTO 配色・テーマ）
+├── workspaceState  Workspace ごと（総数・選択・出力・Master・BPM・Key・Jack・Drum Orbits）
+├── slot / bus      Workspace ごと（PK に workspaceID）→ stateHash で blob を参照
+├── pluginNode      Workspace ごと。ただし draft の FX チェーンは共有スコープ（workspaceID = ''）
+├── draft           席の棚（Track Drafts）— 全 Workspace で共有
+└── blob            音色の実体。sha256 で内容アドレス・追記のみ・重複排除 — 全 Workspace で共有
 ```
 
 ## この spec が固定するもの — 3 層
@@ -77,6 +80,21 @@ mako 裁定 2026-08-01「データアクセスをチョッパヤかつ、並行�
 
 SQLite は DELETE でファイルを縮めない（空きページを再利用する）ため、
 実際に縮める `VACUUM` は全体書き直しになる **起動時だけ**に限る。
+
+## v18 — マルチ Workspace（2026-12-22、design/22）
+
+単一シングルトンだった作業場を、**同じ `ladyland.sqlite` の中で Workspace ごとに分けた**。
+
+- **共有層**: `appSettings`（`activeWorkspaceID` と機材・UI 共通設定）・`blob`・`draft`（+ draft の `pluginNode` は `workspaceID = ''`）
+- **分離層**: `workspaceState`・`slot`・`bus`・`pluginNode`（draft 以外）
+- `save` / `load` の API は変えていない — **常にアクティブ Workspace に向く**（既存テスト・起動経路はそのまま）
+- 軽い保存の stateHash 引き継ぎと `pluginNode` の置換は **この Workspace + 共有棚の行だけ**。棚の削除は snapshot が覆う席（`0...trackCount`）の範囲だけ
+- **GC は全 Workspace（アーカイブ済み含む）+ 共有棚の参照和集合** — 非アクティブの音色を誤回収しない
+- 切替先に状態行が無ければ**クリーン行を作ってから開く**（棚が載らないラックを保存して共有棚を消す事故を構造的に起こさない）
+
+**移行**: 既存行があれば丸ごと `archived-studio`（アーカイブ済み）へ退避し、`hq`（アクティブ）/ `studio` を 0 トラックで作る。
+空 DB なら `hq` / `studio` を作るが状態行は作らない（`load()` は nil = 初回起動のスターター投入の合図を保つ）。
+`rackState` は drop する（中身は `archived-studio` にある）。
 
 ## 移行と後戻り
 

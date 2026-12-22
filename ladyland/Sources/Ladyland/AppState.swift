@@ -48,6 +48,8 @@ final class AppState: ObservableObject {
     @Published private(set) var activeWorkspace: WorkspaceRecord?
     /// 切替・新規・複製の最中（UI の二重押し防止）
     @Published private(set) var isSwitchingWorkspace = false
+    /// アクティブ Workspace の Finger Sampler 50 書き出し先（`~/Music/Ladyland/Workspaces/<slug>/Samples/`）
+    private(set) var workspaceSamplesDirectory: URL?
     @Published private(set) var isLoadingStarterSet = false
     @Published private(set) var canLoadStarterSet = false
     /// LPD8 ノブ → ドラムスロットの顔つまみ（Keystage 側と独立のピックアップ）
@@ -3124,6 +3126,7 @@ final class AppState: ObservableObject {
 
     /// MIDIRouter の送り先を現在の状態に同期する
     private func updateRouting() {
+        applyWorkspaceSamplesDirectory()  // Finger Sampler 50 の書き出し先 = アクティブ Workspace（design/22）
         let slot = rack.selectedSlot
         // シンセ入力 1（Keystage）: **固定があればその席、無ければ選択に追従**
         // （spec/09 Jack。鍵盤 2 と同じ束縛の形）
@@ -3270,15 +3273,20 @@ extension AppState {
         storyController.rebind(to: WorkspacePaths.storyURL(slug: slug, supportDirectory: supportDirectory))
         storyController.loop = storyController.document == StarterSet.story
         rack.bounceDirectory = WorkspacePaths.bouncesDirectory(slug: slug)
-        MultiSamplerWAV.setWorkspaceSamplesDirectory(WorkspacePaths.samplesDirectory(slug: slug))
+        let samples = WorkspacePaths.samplesDirectory(slug: slug)
+        workspaceSamplesDirectory = samples
+        // 新しく生まれる個体の既定（プロセスに AppState は 1 つ）。ロード済み / ロード直後の個体は下で直接注入する
+        MultiSamplerWAV.setWorkspaceSamplesDirectory(samples)
         applyWorkspaceSamplesDirectory()
     }
 
     /// ラック内にロード済みの Finger Sampler 50 へアクティブ Workspace の Samples を注入する
+    /// 選択・ロード・入替の全経路（`updateRouting`）からも呼ばれるので、後からロードした個体にも効く
     private func applyWorkspaceSamplesDirectory() {
-        let directory = MultiSamplerWAV.defaultSamplesDirectory
+        guard let directory = workspaceSamplesDirectory else { return }
         for slot in rack.slots + [rack.drumSlot] {
-            if let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler {
+            if let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler,
+               sampler.samplesDirectory != directory {
                 sampler.samplesDirectory = directory
             }
         }
