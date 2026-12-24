@@ -13,8 +13,8 @@ struct SessionSlicerView: View {
     let snap: LadyMultiSampler.Snapshot
     let sampler: LadyMultiSampler
 
-    /// 窓は読み込みの世代と組で持つ。別のセッションになったら自動的に全体表示へ戻る
-    @State private var zoom: (generation: Int, viewport: ZoomViewport)?
+    /// 窓は「セッションを開いた回数」と組で持つ。別のセッションになったら自動的に全体表示へ戻る
+    @State private var zoom: (openCount: Int, viewport: ZoomViewport)?
     @State private var drag: (origin: CGPoint, mode: WaveformDrag)?
     @GestureState private var dragging = false
     @State private var pinchBase: ZoomViewport?
@@ -39,7 +39,7 @@ struct SessionSlicerView: View {
     // MARK: - 窓
 
     private func viewport(for snap: LadyMultiSampler.Snapshot) -> ZoomViewport {
-        guard let zoom, zoom.generation == snap.sessionGeneration, !zoom.viewport.isFit else {
+        guard let zoom, zoom.openCount == snap.sessionOpenCount, !zoom.viewport.isFit else {
             return ZoomViewport(duration: snap.sessionDuration)
         }
         // レート変更で作り直した素材は長さがわずかに変わりうるので、いまの長さで丸め直す
@@ -51,7 +51,7 @@ struct SessionSlicerView: View {
         let now = sampler.snapshot()
         guard now.sessionDuration > 0 else { return }
         let next = change(viewport(for: now), now)
-        zoom = (now.sessionGeneration, next)
+        zoom = (now.sessionOpenCount, next)
         following = now.auditionSeconds.map(next.contains) ?? true
     }
 
@@ -71,7 +71,7 @@ struct SessionSlicerView: View {
         if current.contains(cursor) {
             if !following { following = true }
         } else if following, !dragging {
-            zoom = (snap.sessionGeneration, current.following(cursor))
+            zoom = (snap.sessionOpenCount, current.following(cursor))
         }
     }
 
@@ -313,7 +313,7 @@ private struct SessionSlicerControls: View, Equatable {
 
 private struct PeakCanvas: View, Equatable {
     struct Key: Equatable {
-        /// 読み込みの世代。素材の長さ（作り直し中は 0）は `viewport.duration` が持つ
+        /// セッションの中身の世代。素材の長さ（作り直し中は 0）は `viewport.duration` が持つ
         var generation: Int
         var viewport: ZoomViewport
         var columns: Int

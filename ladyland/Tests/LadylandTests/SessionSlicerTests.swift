@@ -214,6 +214,29 @@ struct SessionSeekTests {
         #expect(LLMSAuditionPosition(sampler.kernel) < 0)
     }
 
+    @Test("開いているセッションと同じファイルが差し替わったら世代が進む（波形を描き直す）。無関係な読み込みでは進まない")
+    func replacedSourceAdvancesGeneration() throws {
+        let sampler = try makeSampler()
+        let url = try makeFile()
+        try sampler.loadSessionSource(url: url)
+        let before = sampler.snapshot()
+        try sampler.assignFile(url: makeFile(), to: .s1)
+        sampler.loadStarterKit()
+        #expect(sampler.snapshot().sessionGeneration == before.sessionGeneration)
+
+        // 同じパスの中身を無音へ差し替えて、パッドへ読み直す
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Self.rate, channels: 1))
+        let silence = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+        silence.frameLength = 44100
+        try FileManager.default.removeItem(at: url)
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: silence)
+        try sampler.assignFile(url: url, to: .k)
+        #expect(sampler.snapshot().sessionGeneration > before.sessionGeneration)
+        #expect(sampler.sessionWaveformPeaks(startSeconds: 0, endSeconds: 1, columns: 8).highs.max() == 0)
+        // セッションを開き直したわけではないので、ズーム窓は保つ
+        #expect(sampler.snapshot().sessionOpenCount == before.sessionOpenCount)
+    }
+
     @Test("範囲外は端に留め、NaN は無視し、新しいセッションで 0 に戻る")
     func clampAndReset() throws {
         let sampler = try makeSampler()

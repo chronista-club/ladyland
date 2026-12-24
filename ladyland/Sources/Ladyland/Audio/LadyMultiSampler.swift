@@ -117,8 +117,10 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     private var selection: (start: Double, end: Double)?
     /// 選択が無いときの A1 試聴の開始位置（秒）
     private var seekSecondsStorage: Double = 0
-    /// セッションを読み込む / 復元するたびに進む（画面のズーム窓を全体表示へ戻す合図）
+    /// 開いているセッションの中身が変わるたびに進む（波形を描き直す合図）
     private var sessionGeneration = 0
+    /// セッションを開く / 復元するたびに進む（ズーム窓を全体表示へ戻す合図。レート変更の作り直しでは進めない）
+    private var sessionOpenCount = 0
     private var retired: [(fence: UInt64, buffer: MultiSourceBuffer)] = []
     private typealias Capture = (left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, capacity: Int)
     private var capture: Capture?
@@ -441,6 +443,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         LLMSSetSource(kernel, Int32(slot), buffer.descriptor)
         if let old { retired.append((LLMSFence(kernel), old)) }
         sources[slot] = LoadedSource(key: key, name: Self.displayName(for: key), buffer: buffer, envelope: envelope)
+        if key == sessionSourceKey { sessionGeneration += 1 }
         publishZonesLocked()
         return slot
     }
@@ -579,6 +582,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         selection = nil
         seekSecondsStorage = 0
         sessionGeneration += 1
+        sessionOpenCount += 1
         pruneSourcesLocked()
         lock.unlock()
         onStateChanged?()
@@ -1307,6 +1311,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         sessionSourceKey = doc.sessionSource
         seekSecondsStorage = 0
         sessionGeneration += 1
+        sessionOpenCount += 1
         if let start = doc.selectionStart, let end = doc.selectionEnd, end > start {
             selection = (start, end)
         } else {
@@ -1360,6 +1365,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         var sessionEnvelope: LadySampler.PeakEnvelope?
         var sessionDuration: Double
         var sessionGeneration: Int
+        var sessionOpenCount: Int
         var seekSeconds: Double
         var selection: (start: Double, end: Double)?
         var auditionSeconds: Double?
@@ -1399,6 +1405,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             sessionEnvelope: session?.envelope,
             sessionDuration: session?.buffer?.duration ?? 0,
             sessionGeneration: sessionGeneration,
+            sessionOpenCount: sessionOpenCount,
             seekSeconds: seekSecondsStorage,
             selection: selection,
             auditionSeconds: flow.auditioning && position >= 0 ? Double(position) / rate : nil,
