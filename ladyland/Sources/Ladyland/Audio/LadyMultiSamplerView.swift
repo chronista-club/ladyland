@@ -15,11 +15,24 @@ struct LadyMultiSamplerView: View {
     @Environment(\.creoTheme) private var theme
     let sampler: LadyMultiSampler
 
+    /// 選んだファイルの行き先
+    private enum FilePurpose {
+        case session
+        /// Workspace の `Sessions/` へコピーしてから開く
+        case importedSession
+        case pad(FgdpPadID)
+
+        /// 取り込みは一覧（`BounceScanner.audioExtensions`）に出る形式だけ。mp3 等は `開く…` で開ける
+        var contentTypes: [UTType] {
+            if case .importedSession = self { return BounceScanner.audioExtensions.sorted().compactMap { UTType(filenameExtension: $0) } }
+            return [.audio]
+        }
+    }
+
     @State private var importing = false
-    @State private var importTarget: FgdpPadID?
+    @State private var purpose: FilePurpose = .session
     @State private var message: String?
     @State private var loading = false
-    @State private var dragAnchor: Double?
 
     var body: some View {
         // 20fps の写し。毎 tick 動くのは波形カーソル・選択範囲・パッドのドット輝度だけ。
@@ -31,15 +44,16 @@ struct LadyMultiSamplerView: View {
                 SamplerTopBar(
                     state: SamplerTopBar.State(snap, message: message),
                     sampler: sampler,
-                    onLoadBounce: { load($0, to: nil) },
-                    onOpen: { importTarget = nil; importing = true },
+                    onLoadSource: { load($0, as: .session) },
+                    onOpen: { purpose = .session; importing = true },
+                    onImport: { purpose = .importedSession; importing = true },
                     onMessage: { message = $0 }
                 )
                 .equatable()
                 divider
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                        slicer(snap)
+                        SessionSlicerView(snap: snap, sampler: sampler)
                         SamplerSnapPicker(markSnap: sampler.markSnap, sampler: sampler).equatable()
                     }
                     .padding(CreoUITokens.spacingS)
@@ -57,117 +71,43 @@ struct LadyMultiSamplerView: View {
             }
             .overlay(Rectangle().stroke(theme.surfaceBorder, lineWidth: 1))
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: purpose.contentTypes, allowsMultipleSelection: false) { result in
             guard case let .success(urls) = result, let url = urls.first else { return }
-            load(url, to: importTarget)
+            load(url, as: purpose)
         }
     }
 
     private var divider: some View { Rectangle().fill(theme.surfaceBorder).frame(height: 1) }
 
     /// 長尺は変換に時間がかかるので main の外で読む
-    private func load(_ url: URL, to pad: FgdpPadID?) {
+    private func load(_ url: URL, as purpose: FilePurpose) {
         loading = true
         message = language.text("Loading \(url.lastPathComponent)…", "\(url.lastPathComponent) を読み込み中…",
                                 "Lade \(url.lastPathComponent)…")
         let sampler = sampler
+        let sessions = sampler.sessionsDirectory  // コピー中に Workspace を切り替えても、選んだ時点の置き場へ
         Task.detached {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let failure: String?
+            let result: String
             do {
-                if let pad { try sampler.assignFile(url: url, to: pad) } else { try sampler.loadSessionSource(url: url) }
-                failure = nil
+                var opened = url
+                switch purpose {
+                case .session: try sampler.loadSessionSource(url: url)
+                case .importedSession:
+                    opened = try SessionImporter.importFile(url, into: sessions)
+                    try sampler.loadSessionSource(url: opened)
+                case let .pad(pad): try sampler.assignFile(url: url, to: pad)
+                }
+                result = opened.deletingPathExtension().lastPathComponent
             } catch {
-                failure = error.localizedDescription
+                result = error.localizedDescription
             }
             await MainActor.run {
                 loading = false
-                message = failure ?? url.deletingPathExtension().lastPathComponent
+                message = result
             }
         }
-    }
-
-    // MARK: - 中段: 波形スライサー
-
-    private func slicer(_ snap: LadyMultiSampler.Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-            HStack {
-                Text(snap.sessionName ?? language.text("No session source — open a recording or pick from Bounces",
-                                                      "セッション音源なし — 録音を開くか Bounces から選ぶ",
-                                                      "Keine Session-Quelle"))
-                    .font(LadylandFont.caption)
-                    .foregroundColor(snap.sessionName == nil ? theme.textTertiary : theme.textPrimary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let selection = snap.selection {
-                    Text(String(format: "%.3f – %.3f s", selection.start, selection.end))
-                        .font(LadylandFont.captionNumber).foregroundColor(theme.textSecondary)
-                }
-                Button(snap.auditionSeconds == nil ? "▶︎ A1" : "■ A1") {
-                    if snap.auditionSeconds == nil { sampler.startAudition() } else { sampler.stopAudition() }
-                }
-                .controlSize(.small)
-                .disabled(snap.sessionName == nil)
-            }
-            waveform(snap)
-                .frame(height: 120)
-        }
-    }
-
-    private func waveform(_ snap: LadyMultiSampler.Snapshot) -> some View {
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let duration = max(0.0001, snap.sessionDuration)
-            ZStack(alignment: .topLeading) {
-                Rectangle().fill(theme.surfaceBgSubtle)
-                if let envelope = snap.sessionEnvelope, !envelope.isEmpty {
-                    Canvas { context, size in
-                        let count = envelope.lows.count
-                        let mid = size.height / 2
-                        var path = Path()
-                        for index in 0..<count {
-                            let x = size.width * CGFloat(index) / CGFloat(count)
-                            path.move(to: CGPoint(x: x, y: mid - CGFloat(envelope.highs[index]) * mid))
-                            path.addLine(to: CGPoint(x: x, y: mid - CGFloat(envelope.lows[index]) * mid))
-                        }
-                        context.stroke(path, with: .color(theme.textSecondary), lineWidth: 1)
-                    }
-                    .drawingGroup()
-                    .allowsHitTesting(false)
-                }
-                if let selection = snap.selection {
-                    let x0 = width * selection.start / duration, x1 = width * selection.end / duration
-                    Rectangle().fill(theme.brandPrimary.opacity(0.18))
-                        .frame(width: max(1, x1 - x0)).offset(x: x0)
-                    handle.offset(x: x0)
-                    handle.offset(x: x1 - 2)
-                }
-                if let start = snap.markStartSeconds {
-                    Rectangle().fill(theme.semanticWarningText).frame(width: 1).offset(x: width * start / duration)
-                }
-                if let end = snap.markEndSeconds {
-                    Rectangle().fill(theme.semanticWarningText).frame(width: 1).offset(x: width * end / duration)
-                }
-                if let cursor = snap.auditionSeconds {
-                    Rectangle().fill(theme.semanticSuccessText).frame(width: 1)
-                        .offset(x: width * min(1, cursor / duration))
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 2).onChanged { value in
-                let seconds = { (x: CGFloat) in min(max(0, Double(x / width)), 1) * duration }
-                let anchor = dragAnchor ?? seconds(value.startLocation.x)
-                dragAnchor = anchor
-                let current = seconds(value.location.x)
-                sampler.setSelection(start: min(anchor, current), end: max(anchor, current))
-            }.onEnded { _ in dragAnchor = nil })
-        }
-        .clipShape(Rectangle())
-    }
-
-    private var handle: some View {
-        Rectangle().fill(theme.brandPrimary).frame(width: 2)
     }
 
     // MARK: - 中段: 26 パッド
@@ -226,7 +166,7 @@ struct LadyMultiSamplerView: View {
         .contextPopUpMenu { [sampler, language] in
             [
                 .action(language.text("Assign File…", "ファイルを割り当て…", "Datei zuweisen…")) {
-                    importTarget = info.pad; importing = true
+                    purpose = .pad(info.pad); importing = true
                 },
                 .action(language.text("Clear", "空にする", "Leeren")) { sampler.clearPad(info.pad) },
             ]
@@ -261,8 +201,9 @@ private struct SamplerTopBar: View, Equatable {
     @Environment(\.creoTheme) private var theme
     let state: State
     let sampler: LadyMultiSampler
-    let onLoadBounce: (URL) -> Void
+    let onLoadSource: (URL) -> Void
     let onOpen: () -> Void
+    let onImport: () -> Void
     let onMessage: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -290,7 +231,7 @@ private struct SamplerTopBar: View, Equatable {
             if let message = state.message {
                 Text(message).font(LadylandFont.caption).foregroundColor(theme.textTertiary).lineLimit(1)
             }
-            bouncesButton
+            sourcesButton
             Button(language.text("Open…", "開く…", "Öffnen…"), action: onOpen)
             Button("Starter Kit") { sampler.loadStarterKit() }
             Toggle("FGDP Local Off", isOn: Binding(
@@ -313,25 +254,23 @@ private struct SamplerTopBar: View, Equatable {
         .padding(CreoUITokens.spacingS)
     }
 
-    /// `Bounces/` 直下 + 全 Workspace サブフォルダ（`Bounces/<slug>/`）を横断（design/22）。
+    /// この Workspace の `Sessions/` + 全 Workspace 横断の `Bounces/` + 取り込み（design/22 §4）。
     /// ディスクを見るのはクリックした瞬間の 1 回だけ（平時の 20fps 写しではスキャンしない）
-    private var bouncesButton: some View {
+    private var sourcesButton: some View {
         Button {} label: {
             HStack(spacing: 4) {
-                Text(language.text("Bounces", "Bounces", "Bounces"))
+                Text(language.text("Sources", "音源", "Quellen"))
                 Spacer(minLength: 0)
                 PopUpMenuIndicator()
             }
         }
         .frame(width: 96)
-        .popUpMenu { [language, onLoadBounce] in
-            let files = BounceScanner.scan(MultiSamplerWAV.bouncesDirectory)
-            guard !files.isEmpty else {
-                return [.label(language.text("No recordings in ~/Music/Ladyland/Bounces",
-                                             "~/Music/Ladyland/Bounces に録音がありません",
-                                             "Keine Aufnahmen in ~/Music/Ladyland/Bounces"))]
-            }
-            return files.map { entry in .action(entry.title) { onLoadBounce(entry.url) } }
+        .popUpMenu { [language, sampler, onLoadSource, onImport] in
+            SessionSourceMenu.items(
+                language: language,
+                sessions: SessionScanner.scan(sampler.sessionsDirectory),
+                bounces: BounceScanner.scan(MultiSamplerWAV.bouncesDirectory),
+                onLoad: onLoadSource, onImport: onImport)
         }
     }
 }
@@ -350,9 +289,9 @@ private struct SamplerSnapPicker: View, Equatable {
 
     var body: some View {
         HStack {
-            Text(language.text("Drag to select, then A2 (or click a pad) to assign.",
-                               "ドラッグで範囲を選び、A2 → 下のパッドで割り当て。",
-                               "Bereich ziehen, dann A2 und ein Pad."))
+            Text(language.text("Click to seek, drag to select, then A2 and a pad to assign.",
+                               "クリックでシーク、ドラッグで範囲を選び、A2 → 下のパッドで割り当て。",
+                               "Klicken = Position, ziehen = Bereich, dann A2 und ein Pad."))
                 .font(LadylandFont.caption).foregroundColor(theme.textTertiary)
             Spacer(minLength: 0)
             Picker("Snap", selection: Binding(get: { markSnap }, set: { sampler.markSnap = $0 })) {

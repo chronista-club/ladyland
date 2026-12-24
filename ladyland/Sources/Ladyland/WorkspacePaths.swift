@@ -3,6 +3,7 @@
 //! - Story: `<supportDirectory>/stories/<slug>.kdl`
 //! - Master WAV Bounce: `~/Music/Ladyland/Bounces/<slug>/`（Bounces は全 Workspace から横断で見える）
 //! - Finger Sampler 50 の切り出し・バウンス: `~/Music/Ladyland/Workspaces/<slug>/Samples/`
+//! - Workspace 所持のセッション録音: `~/Music/Ladyland/Workspaces/<slug>/Sessions/`
 //!
 //! 鍵は **不変の slug**（`WorkspaceRecord.slug`）。表示名を変えてもフォルダは動かない。
 
@@ -36,6 +37,13 @@ enum WorkspacePaths {
         root.appendingPathComponent("Workspaces", isDirectory: true)
             .appendingPathComponent(slug, isDirectory: true)
             .appendingPathComponent("Samples", isDirectory: true)
+    }
+
+    /// `~/Music/Ladyland/Workspaces/<slug>/Sessions/`（直下 + 1 階層下のセッションフォルダ）
+    static func sessionsDirectory(slug: String, root: URL = musicRoot) -> URL {
+        root.appendingPathComponent("Workspaces", isDirectory: true)
+            .appendingPathComponent(slug, isDirectory: true)
+            .appendingPathComponent("Sessions", isDirectory: true)
     }
 
     /// 旧ルート直下の `story.kdl` を archived-studio の Story へ引き継ぐ（1 度きり。元ファイルは残す）。

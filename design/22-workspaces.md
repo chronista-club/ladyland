@@ -27,11 +27,11 @@
 | 状態 | `activeWorkspaceID`、`ledFeedback` / `pedalMode` / `pedalInverted` / `keystage` / `rotoColors` / `theme` | `trackCount` / `selected` / `outputDeviceUID` / `masterGain` / `masterFXConfigured`、`internalBPM`（v18 で初めて永続化・既定 120）/ `tempoSync` / `keyRoot` / `keyScale`、Jack（`synthInput1Slot` / `secondKeyboardSlot` / `miniLabSlot` / `lpd8KnobJack`）、`drumOrbits` |
 | 席・FX | `draft`（棚）と draft の FX チェーン（`pluginNode.workspaceID = ''`） | `slot` / `bus` / `pluginNode`（slot・default・bus・master） |
 | 実体 | `blob` | — |
-| ファイル | — | `stories/<slug>.kdl`、`~/Music/Ladyland/Bounces/<slug>/`、`~/Music/Ladyland/Workspaces/<slug>/Samples/` |
+| ファイル | — | `stories/<slug>.kdl`、`~/Music/Ladyland/Bounces/<slug>/`、`~/Music/Ladyland/Workspaces/<slug>/Samples/`、`~/Music/Ladyland/Workspaces/<slug>/Sessions/` |
 
 - **棚は全 Workspace で共有**: `hq` で棚に入れた音色を `studio` の同じ席の棚から引き出せる（`archived-studio` の棚も見える）。
   Workspace に席の行が無い index の棚は「棚だけの空席」として載る（`load()`）。
-- **id = 不変 slug**（`[a-z0-9-]+`、重複は `-2` で採番）。表示名を変えても Story・Bounces・Samples のパスは動かない。
+- **id = 不変 slug**（`[a-z0-9-]+`、重複は `-2` で採番）。表示名を変えても Story・Bounces・Samples・Sessions のパスは動かない。
 
 ## 2. 移行（`v18-workspaces`）
 
@@ -50,11 +50,11 @@
  ② transport(.stop) → 切替元を重い保存（refresh: .all・同期）
  ③ AU エディタウィンドウと Compose 下段 FocusGroup のタブを全部閉じる
  ④ DB の activeWorkspaceID を切替（状態行が無ければクリーン行を作る）
- ⑤ Story を stories/<slug>.kdl へ rebind、Bounces / Samples の置き場を付け替え
+ ⑤ Story を stories/<slug>.kdl へ rebind、Bounces / Samples / Sessions の置き場を付け替え
  ⑥ Workspace 値（BPM・Key・Jack・Drum Orbits）を適用 — nil は既定へ戻す（前の値を居座らせない）
  ⑦ rack.restore(from:, replacingAllSlots: true)
  ⑧ 出力デバイス: 保存 UID へ切替成功ならそのまま、未接続 / 未指定ならシステム既定へ
- ⑨ ロード済み Finger Sampler 50 へ Samples を注入 → routing 更新 → 常時保存を解禁
+ ⑨ ロード済み Finger Sampler 50 へ Samples / Sessions を注入 → routing 更新 → 常時保存を解禁
 ```
 
 - **完全 teardown**（⑦）: `snapshot.slots` に**無い**稼働席（Track 0..<64 + Drum）も `tearDownSlotContentsWithoutStashing` で engine から外し、
@@ -69,8 +69,13 @@
 | 置き場 | パス | 振る舞い |
 |---|---|---|
 | Master WAV Bounce | `~/Music/Ladyland/Bounces/<slug>/` | Workspace 切替に追従（録音中は切替自体を拒否） |
-| Bounces メニュー（Finger Sampler 50） | `Bounces/` 直下 + 1 階層下の全サブフォルダ | 横断スキャンして新しい順。サブフォルダ由来は `[studio] Ladyland-Bounce-…` のようにラベル付き — `studio` の録音を `hq` からワンクリックでサンプリング |
+| 音源メニューの `Bounces ▸`（Finger Sampler 50） | `Bounces/` 直下 + 1 階層下の全サブフォルダ | 横断スキャンして新しい順。サブフォルダ由来は `[studio] Ladyland-Bounce-…` のようにラベル付き — `studio` の録音を `hq` からワンクリックでサンプリング |
 | Resample / Zone Bounce | `~/Music/Ladyland/Workspaces/<slug>/Samples/` | 新しく生まれる個体は `MultiSamplerWAV.defaultSamplesDirectory`、ロード済みの個体は切替時に注入。絶対パスで保存済みのサンプルはそのまま読める |
+| セッション録音（Workspace 所持） | `~/Music/Ladyland/Workspaces/<slug>/Sessions/` 直下 + 1 階層下（`Sessions/sess_20260923/*.wav`） | 注入の経路は Samples と同じ（`sessionsDirectory`）。その Workspace の音源メニューにだけ出る |
+
+**音源メニュー**（Finger Sampler 50 上段の `音源`）: この Workspace のセッション（フォルダは `sess_20260923 ▸` の 2 段、新しい 50 本）→ `Bounces ▸` → `セッションを Workspace に取り込む…`。
+取り込みは `Sessions/` 直下への**コピー**（wav / aif / aiff / caf。同名は連番で上書きしない。既に `Sessions/` の中にあるファイルはコピーせずそのまま開く）。隠しファイルへ写し終えてから名前を付けるので、途中のファイルは一覧に出ない。
+`開く…` はコピーせず、その場のファイルを参照する。
 
 ## 5. UI
 

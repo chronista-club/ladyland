@@ -50,6 +50,7 @@ final class AppState: ObservableObject {
     @Published private(set) var isSwitchingWorkspace = false
     /// アクティブ Workspace の Finger Sampler 50 書き出し先（`~/Music/Ladyland/Workspaces/<slug>/Samples/`）
     private(set) var workspaceSamplesDirectory: URL?
+    private(set) var workspaceSessionsDirectory: URL?
     /// Workspace の世代（切替・セッション復元のたびに進む）。`await` を挟むラック変更は開始時の世代を控え、
     /// 復帰時に変わっていたらラックにも保存にも触れずに戻る（Santa R1 F2）
     private(set) var workspaceGeneration: UInt64 = 0
@@ -1226,7 +1227,7 @@ final class AppState: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 await rack.restore(from: snapshot, replacingAllSlots: true)
                 guard !Task.isCancelled else { return }
-                applyWorkspaceSamplesDirectory()
+                applyWorkspaceSamplerDirectories()
                 updateRouting()
                 // 復元が終わってから常時保存を解禁 — 復元途中の
                 // 中途半端なラックを書いて構成を壊さない
@@ -3207,7 +3208,7 @@ final class AppState: ObservableObject {
 
     /// MIDIRouter の送り先を現在の状態に同期する
     private func updateRouting() {
-        applyWorkspaceSamplesDirectory()  // Finger Sampler 50 の書き出し先 = アクティブ Workspace（design/22）
+        applyWorkspaceSamplerDirectories()  // Finger Sampler 50 の Samples / Sessions = アクティブ Workspace（design/22）
         let slot = rack.selectedSlot
         // シンセ入力 1（Keystage）: **固定があればその席、無ければ選択に追従**
         // （spec/09 Jack。鍵盤 2 と同じ束縛の形）
@@ -3348,7 +3349,7 @@ extension AppState {
         activeWorkspace = (try? database.activeWorkspace()) ?? nil
     }
 
-    /// アクティブ Workspace の置き場（Story / Master Bounce / Samples）へ付け替える
+    /// アクティブ Workspace の置き場（Story / Master Bounce / Samples / Sessions）へ付け替える
     private func bindWorkspaceResources() {
         guard let slug = activeWorkspace?.slug else { return }
         storyController.rebind(to: WorkspacePaths.storyURL(slug: slug, supportDirectory: supportDirectory))
@@ -3358,18 +3359,20 @@ extension AppState {
         workspaceSamplesDirectory = samples
         // 新しく生まれる個体の既定（プロセスに AppState は 1 つ）。ロード済み / ロード直後の個体は下で直接注入する
         MultiSamplerWAV.setWorkspaceSamplesDirectory(samples)
-        applyWorkspaceSamplesDirectory()
+        let sessions = WorkspacePaths.sessionsDirectory(slug: slug)
+        workspaceSessionsDirectory = sessions
+        MultiSamplerWAV.setWorkspaceSessionsDirectory(sessions)
+        applyWorkspaceSamplerDirectories()
     }
 
-    /// ラック内にロード済みの Finger Sampler 50 へアクティブ Workspace の Samples を注入する
+    /// ラック内にロード済みの Finger Sampler 50 へアクティブ Workspace の Samples / Sessions を注入する
     /// 選択・ロード・入替の全経路（`updateRouting`）からも呼ばれるので、後からロードした個体にも効く
-    private func applyWorkspaceSamplesDirectory() {
-        guard let directory = workspaceSamplesDirectory else { return }
+    private func applyWorkspaceSamplerDirectories() {
+        guard let samples = workspaceSamplesDirectory, let sessions = workspaceSessionsDirectory else { return }
         for slot in rack.slots + [rack.drumSlot] {
-            if let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler,
-               sampler.samplesDirectory != directory {
-                sampler.samplesDirectory = directory
-            }
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
+            if sampler.samplesDirectory != samples { sampler.samplesDirectory = samples }
+            if sampler.sessionsDirectory != sessions { sampler.sessionsDirectory = sessions }
         }
     }
 
@@ -3439,7 +3442,7 @@ extension AppState {
             } else {
                 rack.useSystemDefaultOutput(keepWanted: snapshot.outputDeviceUID)
             }
-            applyWorkspaceSamplesDirectory()
+            applyWorkspaceSamplerDirectories()
             if rack.selected != snapshot.selected, (0..<InstrumentRack.trackCount).contains(snapshot.selected) {
                 select(snapshot.selected)
             }

@@ -70,6 +70,16 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - `onTransport` は制御スレッドから来るので `Task { @MainActor }` で渡す。ロード・差し替えの節目（`updateRouting`）で張り直す。
 - Slice A の C++ 核には触れていない（Swift 側に `SP303Flow.syncOrbit` / `LadyMultiSampler.syncOrbitState` を足しただけ）。
 
+### 5.1 長尺セッション（30〜42 分）の波形スライサー
+
+`SessionSlicerView`（画面）/ `SessionWaveform.swift`（純粋モデル）/ `SessionLibrary.swift`（一覧・取り込み）。音源の置き場は [design 22 §4](22-workspaces.md)。
+
+- **2 段**: 上 = 全体ミニマップ（22pt。クリック / ドラッグで可視窓を移動、全体表示中のクリックはシーク）、下 = `ZoomViewport`（最小 0.25 秒）のズーム波形。
+- **操作**: クリック（3pt 未満）= シーク、ドラッグ = 選択、選択の端 ±7pt = その端だけ微調整（どちらも `Snap` を通る）。ズームは `−` / `+` / `Fit` / `Zoom Sel`・ピンチ・`⌥ + 縦スクロール`（カーソル中心）、移動はミニマップ・`◀ ▶`・横スクロール。
+- **A1 の開始位置**: 選択があればその頭、無ければシーク位置（`seekSeconds`。保存しない・読み込みで 0）。実機の `A1` も同じ。試聴中のシークはその場で移る（頭は核の 5ms フェードイン。C++ 核は変えていない）。
+- **追従**: 試聴カーソルが窓の右端を超えたら次のページへ。自分でカーソルの見えない所へ窓を動かしたら追うのをやめ、カーソルが見える所へ戻れば再開する。
+- **ピーク**: `MultiSourceBuffer.commit` で 64 / 1024 フレームの min/max の段を 1 回だけ作り、1 列 256 フレーム未満は生サンプル、それ以上は段から集計する（間引かないのでアタックを取りこぼさない。可視区間の両端は端数を生サンプルで読み、区間外のピークを混ぜない。内側の列境界はブロック境界に揃える = ずれは 1/8 列以下）。`lock` の中ではバッファの参照を取るだけで、集計はロックの外。窓・幅・素材が変わらない tick では描き直さない。
+
 ## 6. Compose 下段への統合（`ComposeFocusTabID`）
 
 - 下段のタブは `CUPinnableTabState<ComposeFocusTabID>`。`ComposeFocusTabID = .plugin(UUID) | .drumOrbits(trackIndex:)`。
@@ -125,10 +135,12 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - FGDP-50 の打鍵 → Overdub 刻印（クオンタイズ Off / 1/16 / Swing の聴感）と二重発音が無いこと
 - `A5` 押下中の打鍵 → 針の通過で打点が消える／`A5` を離すと止まる
 - `A7` で選択パッドの周期が巡回し、3 拍 × 4 拍のポリリズムが聴こえる
+- 長尺セッションの波形: ピンチ / 横スクロール / `⌥ + スクロール` の手触り、試聴中のシークのつながり（§5.1）
 - 盤面の自動選択（FGDP-50 / LPD8）と Right / Left 反転
 - `[Sync to Story]` 後に Edit で `story.kdl` の Drum パターンが見え、Produce の Bounce に入る
 
 ## 改訂履歴
 
+- 2026-12-24: 長尺セッションの波形スライサー（§5.1）— ズーム窓・ミニマップ・シーク試聴・端の微調整。
 - 2026-12-22: 実機確認の根治 — `activeDrumSlot`（§6.1）で FGDP-50 / LPD8・Overdub・`[◎ P]` を `Drums` で見えている席に束ねた。FGDP-50 の一級機材化（lnx Plug & Identify・トレース名・Jack 行、§6.2）。`Lady MultiSampler` を **`Finger Sampler 50`** に改名（mako 裁定「FGDP-50 専用くらいに考えてる」。AU の `'ldms'` とクラス名は内部識別子として据え置き — 保存済みラックは subtype で復元されるので無変換で読める）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分け、変換導線は作らない。
 - 2026-12-22: 新設。Slice B（Drum Pad Orbits、`mem_1CiF7S6oEZWspkEhyvgKro`）— 純粋モデル・再生 / Overdub / ERASE エンジン・`A4–A7` 双方向同期・`ComposeFocusTabID`・StoryKit Drum 席・永続化。

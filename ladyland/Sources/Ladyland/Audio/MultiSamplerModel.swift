@@ -556,6 +556,19 @@ enum MultiSamplerWAV {
         workspaceSamples.withLock { $0 = url }
     }
 
+    private static let workspaceSessions = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
+    /// 新しく生まれる Finger Sampler 50 のセッション置き場 = アクティブ Workspace の
+    /// `~/Music/Ladyland/Workspaces/<slug>/Sessions/`（未設定なら `~/Music/Ladyland/Sessions`）。design/22
+    static var defaultSessionsDirectory: URL {
+        workspaceSessions.withLock { $0 }
+            ?? WorkspacePaths.musicRoot.appendingPathComponent("Sessions", isDirectory: true)
+    }
+
+    static func setWorkspaceSessionsDirectory(_ url: URL?) {
+        workspaceSessions.withLock { $0 = url }
+    }
+
     /// `~/Music/Ladyland/Bounces`（Master WAV Bounce の保存先 = セッション録音の置き場）
     static var bouncesDirectory: URL {
         FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
