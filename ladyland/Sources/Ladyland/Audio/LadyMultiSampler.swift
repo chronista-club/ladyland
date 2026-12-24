@@ -36,6 +36,8 @@ final class MultiSourceBuffer: @unchecked Sendable {
     let capacity: Int
     let rate: Double
     let descriptor: UnsafeMutablePointer<LLMSSource>
+    /// 波形表示用の min/max の段（`commit` で 1 回だけ作り、以後不変）
+    private(set) var peakPyramid: SourcePeakPyramid?
 
     init(capacity: Int, stereo: Bool, rate: Double) {
         self.capacity = max(1, capacity)
@@ -67,6 +69,7 @@ final class MultiSourceBuffer: @unchecked Sendable {
     func commit(frames: Int) {
         self.frames = min(frames, capacity)
         descriptor.pointee.frames = Int64(self.frames)
+        peakPyramid = SourcePeakPyramid(left: left, right: right, frames: self.frames)
     }
 
     var isStereo: Bool { right != nil }
@@ -112,6 +115,10 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     private var sessionSourceKey: String?
     /// 波形の選択（秒）
     private var selection: (start: Double, end: Double)?
+    /// 選択が無いときの A1 試聴の開始位置（秒）
+    private var seekSecondsStorage: Double = 0
+    /// セッションを読み込む / 復元するたびに進む（画面のズーム窓を全体表示へ戻す合図）
+    private var sessionGeneration = 0
     private var retired: [(fence: UInt64, buffer: MultiSourceBuffer)] = []
     private typealias Capture = (left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, capacity: Int)
     private var capture: Capture?
@@ -138,6 +145,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     var samplesDirectory: URL {
         get { samplesDirectoryStorage.withLock { $0 } }
         set { samplesDirectoryStorage.withLock { $0 = newValue } }
+    }
+    /// Workspace 所持のセッション録音の置き場（音源メニューの一覧と取り込み先）。ロックの扱いは `samplesDirectory` と同じ
+    private let sessionsDirectoryStorage = OSAllocatedUnfairLock<URL>(
+        initialState: MultiSamplerWAV.defaultSessionsDirectory)
+    var sessionsDirectory: URL {
+        get { sessionsDirectoryStorage.withLock { $0 } }
+        set { sessionsDirectoryStorage.withLock { $0 = newValue } }
     }
     private var markSnapStorage: MarkSnap = .zeroCross
     /// A2 MARK の頭出し補正（UI が書き、制御スレッドが読む）
@@ -563,6 +577,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         if flow.auditioning { LLMSAuditionStop(kernel); flow.auditionStopped() }
         sessionSourceKey = key
         selection = nil
+        seekSecondsStorage = 0
+        sessionGeneration += 1
         pruneSourcesLocked()
         lock.unlock()
         onStateChanged?()
@@ -968,7 +984,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     func startAudition() {
         lock.lock()
         if let slot = slotLocked(for: sessionSourceKey), sources[slot]?.buffer != nil {
-            let from = selection.map { Int64(($0.start * engineRate).rounded()) } ?? 0
+            let from = Int64(((selection?.start ?? seekSecondsStorage) * engineRate).rounded())
             LLMSAuditionStart(kernel, Int32(slot), from, 1)
             flow.auditionStarted()
         } else {
@@ -982,6 +998,47 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         LLMSAuditionStop(kernel)
         flow.auditionStopped()
         lock.unlock()
+    }
+
+    /// 選択が無いときの A1 試聴の開始位置（秒）
+    var seekSeconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return seekSecondsStorage
+    }
+
+    /// シーク。試聴中ならその場で新しい位置から鳴らし続ける
+    func seekSession(to seconds: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard seconds.isFinite, let slot = slotLocked(for: sessionSourceKey), let buffer = sources[slot]?.buffer else { return }
+        seekSecondsStorage = min(max(0, seconds), buffer.duration)
+        // 素材の終わりで止まった直後（flow がまだ気づいていない）に鳴らし直さないよう、核の位置も見る
+        if flow.auditioning, LLMSAuditionPosition(kernel) >= 0 {
+            LLMSAuditionStart(kernel, Int32(slot), Int64((seekSecondsStorage * engineRate).rounded()), 1)
+        }
+    }
+
+    // MARK: - 波形スライサー
+
+    private var sessionBuffer: MultiSourceBuffer? {
+        lock.lock(); defer { lock.unlock() }
+        return bufferLocked(for: sessionSourceKey)
+    }
+
+    /// 可視区間のピーク。`lock` 下では参照を取るだけで、集計はロックの外（制御スレッドを待たせない）
+    func sessionWaveformPeaks(startSeconds: Double, endSeconds: Double, columns: Int) -> LadySampler.PeakEnvelope {
+        sessionBuffer?.waveformPeaks(startSeconds: startSeconds, endSeconds: endSeconds, columns: columns)
+            ?? LadySampler.PeakEnvelope(lows: [], highs: [])
+    }
+
+    /// 波形ドラッグの端を `markSnap` で補正する（A2 MARK と同じ規則）
+    func snapSeconds(_ seconds: Double) -> Double {
+        lock.lock()
+        let buffer = bufferLocked(for: sessionSourceKey)
+        let mode = markSnapStorage
+        lock.unlock()
+        guard mode != .off, seconds.isFinite, let buffer, buffer.frames > 0 else { return seconds }
+        let clamped = min(max(0, seconds), buffer.duration)
+        return Double(Self.snap(Int((clamped * buffer.rate).rounded()), in: buffer, mode: mode)) / buffer.rate
     }
 
     // MARK: - A2 MARK → パッド
@@ -1248,6 +1305,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         flow.quantize = doc.quantize
         flow.cycle = doc.cycle
         sessionSourceKey = doc.sessionSource
+        seekSecondsStorage = 0
+        sessionGeneration += 1
         if let start = doc.selectionStart, let end = doc.selectionEnd, end > start {
             selection = (start, end)
         } else {
@@ -1300,6 +1359,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         var sessionName: String?
         var sessionEnvelope: LadySampler.PeakEnvelope?
         var sessionDuration: Double
+        var sessionGeneration: Int
+        var seekSeconds: Double
         var selection: (start: Double, end: Double)?
         var auditionSeconds: Double?
         var markStartSeconds: Double?
@@ -1337,6 +1398,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             sessionName: session?.name,
             sessionEnvelope: session?.envelope,
             sessionDuration: session?.buffer?.duration ?? 0,
+            sessionGeneration: sessionGeneration,
+            seekSeconds: seekSecondsStorage,
             selection: selection,
             auditionSeconds: flow.auditioning && position >= 0 ? Double(position) / rate : nil,
             markStartSeconds: flow.markStart.map { Double($0) / rate },

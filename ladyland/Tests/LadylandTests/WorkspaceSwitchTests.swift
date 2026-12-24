@@ -140,10 +140,12 @@ struct WorkspaceSwitchTests {
             #expect(await app.loadInstrument(LadyMultiSampler.catalogEntry, into: app.rack.slots[2]))
             let sampler = try #require(app.rack.slots[2].audioUnit?.auAudioUnit as? LadyMultiSampler)
             #expect(sampler.samplesDirectory == WorkspacePaths.samplesDirectory(slug: "studio"))
+            #expect(sampler.sessionsDirectory == WorkspacePaths.sessionsDirectory(slug: "studio"))
             #expect(await app.switchWorkspace(to: "hq"))
             #expect(await app.switchWorkspace(to: "studio"))
             let restored = try #require(app.rack.slots[2].audioUnit?.auAudioUnit as? LadyMultiSampler)
             #expect(restored.samplesDirectory == WorkspacePaths.samplesDirectory(slug: "studio"))
+            #expect(restored.sessionsDirectory == WorkspacePaths.sessionsDirectory(slug: "studio"))
         }
     }
 }
@@ -178,6 +180,7 @@ struct WorkspaceFolderTests {
     func pathsAreKeyedBySlug() {
         let root = URL(fileURLWithPath: "/tmp/music")
         #expect(WorkspacePaths.samplesDirectory(slug: "studio", root: root).path == "/tmp/music/Workspaces/studio/Samples")
+        #expect(WorkspacePaths.sessionsDirectory(slug: "studio", root: root).path == "/tmp/music/Workspaces/studio/Sessions")
         #expect(WorkspacePaths.bouncesDirectory(slug: "hq", root: root).path == "/tmp/music/Bounces/hq")
         #expect(WorkspacePaths.storyURL(slug: "hq", supportDirectory: URL(fileURLWithPath: "/tmp/support")).path
                 == "/tmp/support/stories/hq.kdl")
