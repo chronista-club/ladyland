@@ -277,6 +277,18 @@ struct WaveformPeaksTests {
         for (index, high) in peaks.highs.enumerated() where high > 0 { #expect(abs(index - column) <= 1) }
     }
 
+    @Test("区間のすぐ外（1 フレーム手前・直後）のピークは端の列に混ざらない（生 / 細 / 粗の各段）", arguments: [480, 64, 4])
+    func excludesTransientsOutsideRange(columns: Int) {
+        let buffer = pulses(seconds: 2, left: [(64, 1), (48065, 1)], right: [(64, -1), (48065, -1)])
+        let silent = buffer.waveformPeaks(startSeconds: 65.0 / 48000, endSeconds: 48065.0 / 48000, columns: columns)
+        #expect(silent.highs == [Float](repeating: 0, count: columns))
+        #expect(silent.lows == [Float](repeating: 0, count: columns))
+        // 1 フレームずつ広げれば両端の列に出る（終端の半フレームは秒 → フレームの丸め誤差よけ）
+        let wide = buffer.waveformPeaks(startSeconds: 64.0 / 48000, endSeconds: 48066.5 / 48000, columns: columns)
+        #expect(wide.highs.first == 1 && wide.highs.last == 1)
+        #expect(wide.lows.first == -1 && wide.lows.last == -1)
+    }
+
     @Test("素材の外は 0、不正な区間は空（落ちない）")
     func outOfRange() {
         let buffer = MultiSourceBuffer(left: [Float](repeating: 0.5, count: 48000), right: nil, rate: Self.rate)

@@ -24,7 +24,7 @@ struct SourcePeakPyramid {
 
     static let fineBlock = 64
     static let coarseRatio = 16
-    /// 1 列に段のブロックが 4 個以上入るときだけその段を使う（列の端のずれは 1/4 列以下）
+    /// 1 列に段のブロックが 4 個以上入るときだけその段を使う
     static let blocksPerColumn = 4
 
     let fine: Level
@@ -88,35 +88,53 @@ extension MultiSourceBuffer {
         }
         var lows = [Float](repeating: 0, count: columns), highs = lows
         let limit = Double(frames)
-        // Int へ直す前に素材の範囲へ丸める（桁外れの秒数でも落ちない）
-        func frame(_ column: Int) -> Int { Int(min(max(0, (first + Double(column) * perColumn).rounded(.down)), limit)) }
         let level = peakPyramid?.level(framesPerColumn: perColumn)
+        // 列の境目。Int へ直す前に素材の範囲へ丸める（桁外れの秒数でも落ちない）。
+        // 段を使うとき、内側の境目はブロックに揃える（ずれは 1/8 列以下・各サンプルはちょうど 1 列に入る）。
+        // 可視区間の両端だけは揃えず、端数を生サンプルまで降りて読む — 全列でやると飛び飛びの読みで 0.3ms を超える
+        func frame(_ column: Int) -> Int {
+            var position = first + Double(column) * perColumn
+            if let level, column > 0, column < columns {
+                position = (position / Double(level.block)).rounded() * Double(level.block)
+            }
+            return Int(min(max(0, position.rounded(.down)), limit))
+        }
         for column in 0..<columns {
             let position = first + Double(column) * perColumn
             guard position < limit, position + perColumn > 0 else { continue }
             let start = frame(column)
             let end = min(frames, max(start + 1, frame(column + 1)))
             guard start < end else { continue }
-            var range: (low: Float, high: Float)
-            if let level {
-                let from = start / level.block
-                let to = min(level.lows.count, (end + level.block - 1) / level.block)
-                range = level.lows.withUnsafeBufferPointer { lows in
-                    level.highs.withUnsafeBufferPointer { highs in
-                        SourcePeakPyramid.range(lows.baseAddress! + from, highs.baseAddress! + from, to - from)
-                    }
-                }
-            } else {
-                range = SourcePeakPyramid.range(left + start, left + start, end - start)
-                if let right {
-                    let other = SourcePeakPyramid.range(right + start, right + start, end - start)
-                    range = (min(range.low, other.low), max(range.high, other.high))
-                }
-            }
+            let range = peakRange(start, end, level: level)
             lows[column] = min(0, range.low)
             highs[column] = max(0, range.high)
         }
         return LadySampler.PeakEnvelope(lows: lows, highs: highs)
+    }
+
+    /// `[start, end)` の厳密な最小・最大。段から読むのは区間に完全に収まるブロックだけで、
+    /// 両端の端数は 1 つ細かい段（最後は生サンプル）で読む — 区間外のピークを混ぜない
+    private func peakRange(_ start: Int, _ end: Int, level: SourcePeakPyramid.Level?) -> (low: Float, high: Float) {
+        guard start < end else { return (0, 0) }
+        if let level, let pyramid = peakPyramid {
+            let from = (start + level.block - 1) / level.block, to = end / level.block
+            let finer = level.block == pyramid.fine.block ? nil : pyramid.fine
+            guard from < to else { return peakRange(start, end, level: finer) }
+            let body = level.lows.withUnsafeBufferPointer { lows in
+                level.highs.withUnsafeBufferPointer { highs in
+                    SourcePeakPyramid.range(lows.baseAddress! + from, highs.baseAddress! + from, to - from)
+                }
+            }
+            let head = peakRange(start, from * level.block, level: finer)
+            let tail = peakRange(to * level.block, end, level: finer)
+            return (min(body.low, head.low, tail.low), max(body.high, head.high, tail.high))
+        }
+        var range = SourcePeakPyramid.range(left + start, left + start, end - start)
+        if let right {
+            let other = SourcePeakPyramid.range(right + start, right + start, end - start)
+            range = (min(range.low, other.low), max(range.high, other.high))
+        }
+        return range
     }
 }
 
