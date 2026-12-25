@@ -1284,6 +1284,7 @@ final class AppState: ObservableObject {
                 // 復元が終わってから常時保存を解禁 — 復元途中の
                 // 中途半端なラックを書いて構成を壊さない
                 autosaveReady = true
+                migrateLegacyPre113SamplerTracksIfNeeded()
                 canLoadStarterSet = true
                 hasExplicitEmptySelection = false
                 pruneComposeFocusTabs()
@@ -2003,10 +2004,6 @@ final class AppState: ObservableObject {
         drumOrbits.isControlNote = { [weak self] track, note in
             self?.isSamplerControlNote(track: track, note: note) ?? false
         }
-        drumOrbits.isFlowMode = { [weak self] track in
-            guard let flow = self?.multiSampler(on: track)?.flowState else { return false }
-            return flow.mode == .flow && flow.learningPad == nil
-        }
         // Story がこのトラックの投影（Sync to Story）を再生している間は Orbits から同じ打点を鳴らさない
         drumOrbits.isTrackSuppressed = { [weak self] track in
             guard let story = self?.storyController, story.isPlaying else { return false }
@@ -2261,6 +2258,7 @@ final class AppState: ObservableObject {
                 router.observeNotes { [weak self] track, status, note, velocity, source, time in
                     DispatchQueue.main.async {
                         // FLOW の A1–A8（ORBIT REC / ERASE …）はテイクに入れない
+                        // （FGDP-50 の LinkGroup 8ms 同時ゴーストは `MIDIRouter.routeFingerDrum` の入口で除外済み）
                         guard let self, !self.isSamplerControlNote(track: track, note: note) else { return }
                         self.storyController.captureNote(track: track, status: status, note: note,
                             velocity: velocity, source: source, time: time)
@@ -3117,6 +3115,7 @@ final class AppState: ObservableObject {
             await rack.restore(from: partial, resetGlobals: includeGlobals, expectingGeneration: rackGeneration)
             // 二重防護: 適用中に Workspace が替わっていたら、グローバル反映も保存もしない（Santa R2-3）
             guard workspaceGeneration == generation, rack.contentGeneration == rackGeneration else { return }
+            var restoredOrbitsFromSnapshot = false
             if includeGlobals {
                 ledBus.enabled = partial.ledFeedback ?? ledBus.enabled
                 ThemeStore.shared.restore(from: partial.theme)
@@ -3148,11 +3147,17 @@ final class AppState: ObservableObject {
                     rotoColors = decoded
                 }
                 if let tempo = partial.tempoSync { tempoSyncEnabled = tempo }
-                if let bank = DrumOrbitBank.decode(json: partial.drumOrbits) { drumOrbits.restore(bank) }
+                if let bank = DrumOrbitBank.decode(json: partial.drumOrbits) {
+                    drumOrbits.restore(bank)
+                    restoredOrbitsFromSnapshot = true
+                }
             }
             updateRouting()
+            // `.lldata` に Story は含まれないため Story は触らず、Orbits も `.lldata` から実際に復元したときだけ変換する
+            let migratedLegacy = migrateLegacyPre113SamplerTracksIfNeeded(
+                remapOrbits: restoredOrbitsFromSnapshot, remapStory: false, saveSynchronously: false)
             pushBaseColors()
-            saveRack(refresh: .all)  // 入れた音色を SSOT にも書く
+            saveRack(refresh: .all, synchronous: migratedLegacy)  // 入れた音色を SSOT にも書く
             pruneComposeFocusTabs()
             NSLog("lldata applied: %d slots", partial.slots.count)
         }
@@ -3442,7 +3447,11 @@ final class AppState: ObservableObject {
         router.setKeyboardTarget(delivery: synth1Slot.midiDeliveryTarget(), track: synth1Slot.index)
         // ドラムの演奏先（FGDP-50 / LPD8）: 固定の Drum 席ではなく `Drums` パートで見えている席
         let drumSlot = activeDrumSlot
-        router.setDrumsTarget(delivery: drumSlot.midiDeliveryTarget(), track: drumSlot.index)
+        router.setDrumsTarget(
+            delivery: drumSlot.midiDeliveryTarget(),
+            track: drumSlot.index,
+            multiSampler: drumSlot.audioUnit?.auAudioUnit as? LadyMultiSampler
+        )
         wireDrumOrbitTransport()
 
         // ROTO の面も塗り直す（選択・ロード・割当の変更はすべてここを通る）
@@ -3600,6 +3609,41 @@ extension AppState {
         }
     }
 
+    /// PR #113 以前の旧推定 `padNotes`（`legacyPre113Guessed`）から `p07` へ自動移行したトラックについて、
+    /// 同じトラックの `DrumOrbitDocument` 打点と `StoryDocument` の `.midi` パターンノートを一括で `p07` へ張り替える。
+    /// 移行発生時は `saveRack(refresh: .all, synchronous: true)` でサンプラーの `fullState` blob と `drumOrbits` を
+    /// 即座に同期コミットし、クラッシュ・強制終了後の次回起動で二重移行が起きないことを保証する。
+    @discardableResult
+    func migrateLegacyPre113SamplerTracksIfNeeded(
+        remapOrbits: Bool = true,
+        remapStory: Bool = true,
+        saveSynchronously: Bool = true
+    ) -> Bool {
+        var migratedTracks: [Int] = []
+        let allTracks = Array(0..<InstrumentRack.trackCount) + [StoryDocument.drumTrackIndex]
+        for track in allTracks {
+            guard multiSampler(on: track)?.consumePendingLegacyPre113MapMigration() == true else { continue }
+            migratedTracks.append(track)
+            if remapOrbits {
+                drumOrbits.remapNotes(track: track, from: .legacyPre113Guessed, to: .p07)
+            }
+        }
+        guard !migratedTracks.isEmpty else { return false }
+        if saveSynchronously {
+            autosaveTask?.cancel()
+            autosaveTask = nil
+            saveRack(refresh: .all, synchronous: true)
+        }
+        if remapStory {
+            for track in migratedTracks where storyController.document.patterns.contains(where: { $0.trackIndex == track }) {
+                _ = storyController.edit { doc in
+                    doc.remapTrackNotes(track: track, from: .legacyPre113Guessed, to: .p07)
+                }
+            }
+        }
+        return true
+    }
+
     /// 開いている AU エディタウィンドウと Compose 下段 FocusGroup のタブを全部閉じる
     private func closeAllPluginSurfaces() {
         focusPaneTask?.cancel()
@@ -3673,6 +3717,7 @@ extension AppState {
             hasExplicitEmptySelection = false  // 復元直後の空席選択は「明示」ではない（Santa R2-4）
             updateRouting()
             autosaveReady = true
+            migrateLegacyPre113SamplerTracksIfNeeded()
             canLoadStarterSet = true
             pruneComposeFocusTabs()
             refreshFocusPane(afterDebounce: false)

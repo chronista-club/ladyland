@@ -550,41 +550,219 @@ struct DrumOrbitSamplerIntegrationTests {
         #expect(!h.controller.isRecording)
     }
 
-    @Test("padInput: FLOW 操作子直後 8ms 以内・同一ベロシティの LinkGroup ゴーストを除外")
-    func padInputSuppressesLinkGroupGhost() {
+    @Test("routeFingerDrum → padInput: FLOW / PLAY 両モードで上段 A1–A8 直後 8ms 以内・同一ベロシティの LinkGroup ゴーストを除外し、下部和音・LPD8 は通す")
+    func padInputSuppressesLinkGroupGhost() throws {
+        let sampler = try makeSampler()
         let h = Harness()
         let map = FgdpPadMap.p07
-        h.controller.isControlNote = { _, note in map.pad(forNote: note)?.isTopRow == true }
+        let router = MIDIRouter()
+        router.setDrumsTarget(delivery: nil, track: drum, multiSampler: sampler)
+        router.observeDrumHits { track, status, note, velocity, time in
+            MainActor.assumeIsolated {
+                h.controller.padInput(track: track, status: status, note: note, velocity: velocity, time: time)
+            }
+        }
+        h.controller.isControlNote = { _, note in
+            sampler.flowState.mode == .flow && sampler.flowState.learningPad == nil
+                && sampler.padMap.pad(forNote: note)?.isTopRow == true
+        }
         h.controller.setRecording(true)
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 1.000)
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 100, time: 1.002)
+
+        // FLOW モード: A1 + 同時 H1 同一ベロシティ → 両方とも Orbits に選択・刻印されない
+        router.routeFingerDrum(0x99, map.note(for: .a1), 100, time: 1.000)
+        router.routeFingerDrum(0x99, map.note(for: .h1), 100, time: 1.002)
         #expect(h.controller.selectedNote(for: drum) == nil)
         #expect(!h.controller.document(for: drum).hasHits)
         // 異なるベロシティは通常受理
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 95, time: 1.003)
+        router.routeFingerDrum(0x99, map.note(for: .h1), 95, time: 1.003)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .h1))
         #expect(h.controller.document(for: drum).orbit(for: map.note(for: .h1)).hits.count == 1)
         // 8ms 超の同一ベロシティも通常受理
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .s1), velocity: 100, time: 1.020)
+        router.routeFingerDrum(0x99, map.note(for: .s1), 100, time: 1.020)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .s1))
         #expect(h.controller.document(for: drum).orbit(for: map.note(for: .s1)).hits.count == 1)
-        // PLAY モード（isFlowMode == false）では操作子でない A8/K の 4ms 打鍵も通常受理
-        h.controller.isControlNote = { _, _ in false }
-        h.controller.isFlowMode = { _ in false }
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a8), velocity: 100, time: 2.000)
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .k), velocity: 100, time: 2.004)
-        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
-        // Pad Learn 中（isFlowMode == false かつ isControlNote == true）でも A1 は選択・記録されない
-        h.controller.isControlNote = { _, note in map.pad(forNote: note)?.isTopRow == true }
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 2.500)
-        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
-        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a1)).hits.isEmpty)
-        // FLOW モード: 同一操作子 A1 を 0ms と 6ms に連打すると窓が更新され、10ms の H1 ゴーストも抑制される
-        h.controller.isFlowMode = { _ in true }
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 3.000)
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 3.006)
-        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 100, time: 3.010)
-        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
+
+        // PLAY モード: A1→H1 / A7→A2 の同時ゴーストを捨て、叩いた A1 / A7 自体にフォーカス・記録が残る
+        sampler.setMode(.play)
+        router.routeFingerDrum(0x99, map.note(for: .a1), 65, time: 2.000)
+        router.routeFingerDrum(0x99, map.note(for: .h1), 65, time: 2.001)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .a1))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a1)).hits.count == 1)
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .h1)).hits.count == 1) // 増えない
+
+        router.routeFingerDrum(0x99, map.note(for: .a7), 55, time: 2.050)
+        router.routeFingerDrum(0x99, map.note(for: .a2), 55, time: 2.051)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .a7))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a7)).hits.count == 1)
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a2)).hits.isEmpty)
+
+        // 下部 18 パッド同士（K + M2）の同一ベロシティ同時和音は抑止せず両方通す
+        router.routeFingerDrum(0x99, map.note(for: .k), 100, time: 2.100)
+        router.routeFingerDrum(0x99, map.note(for: .m2), 100, time: 2.101)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .m2))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .k)).hits.count == 1)
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .m2)).hits.count == 1)
+
+        // 同一上段パッド A1 を 0ms と 6ms に連打すると窓が更新され、10ms の H1 ゴーストも抑制される
+        sampler.setMode(.flow)
+        router.routeFingerDrum(0x99, map.note(for: .a1), 100, time: 3.000)
+        router.routeFingerDrum(0x99, map.note(for: .a1), 100, time: 3.006)
+        router.routeFingerDrum(0x99, map.note(for: .h1), 100, time: 3.010)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .m2))
+
+        // LPD8（routeDrums）からの同一ベロシティ同時打鍵は上段番号と重なっても抑止しない
+        sampler.setMode(.play)
+        router.routeDrums(0x99, map.note(for: .a3), 90, deviceID: "lpd8")
+        router.routeDrums(0x99, map.note(for: .c1), 90, deviceID: "lpd8")
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a3)).hits.count == 1)
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .c1)).hits.count == 1)
+    }
+
+    @Test("legacyPre113Guessed 自動移行: 終了時保存なしで強制終了・再起動を繰り返しても二重変換されず [37, 47] が保たれる")
+    @MainActor
+    func legacyPre113MigrationPersistsWithoutCleanShutdown() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-orbit-mig-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try RackDatabase.inMemory()
+
+        // 初回保存: 旧マップ（K=36, S1=38）のサンプラー + Orbits + Story を DB / story.kdl へ書く
+        do {
+            let setup = AppState(supportDirectory: dir)
+            await (try setup.restoreSession(from: db))?.value
+            setup.storyController.edit { $0 = StoryDocument() }
+            try await setup.rack.load(LadyMultiSampler.catalogEntry, into: setup.rack.slots[0])
+            let sampler = try #require(setup.multiSampler(on: 0))
+            sampler.loadStarterKit()
+            sampler.applyPadMap(.legacyPre113Guessed)
+            setup.drumOrbits.toggleStep(0, track: 0, note: FgdpPadMap.legacyPre113Guessed.note(for: .k), velocity: 110)
+            setup.drumOrbits.toggleStep(4, track: 0, note: FgdpPadMap.legacyPre113Guessed.note(for: .s1), velocity: 100)
+            setup.syncDrumOrbitsToStory(track: 0)
+            setup.saveRack(refresh: .all, synchronous: true)
+        }
+
+        let p07 = FgdpPadMap.p07
+        let expectedNotes: Set<UInt8> = [p07.note(for: .k), p07.note(for: .s1)] // [37, 47]
+
+        // 終了時保存（saveRack / prepareForTermination）を一切呼ばずに 3 回起動を繰り返す
+        for launch in 1...3 {
+            let app = AppState(supportDirectory: dir)
+            await (try app.restoreSession(from: db))?.value
+            let sampler = try #require(app.multiSampler(on: 0))
+            #expect(sampler.padMap == p07, "launch \(launch): padMap is p07")
+            #expect(Set(app.drumOrbits.document(for: 0).notes) == expectedNotes, "launch \(launch): orbits stay [37, 47]")
+            let pattern = try #require(app.storyController.document.patterns.first { $0.trackIndex == 0 })
+            guard case let .midi(events) = pattern.kind else {
+                Issue.record("expected .midi pattern on launch \(launch)")
+                return
+            }
+            #expect(Set(events.map(\.note)) == expectedNotes, "launch \(launch): story stays [37, 47]")
+        }
+    }
+
+    @Test(".lldata 席のみ取り込み（includeGlobals=false）: 旧サンプラーを読み込んでも現在の Workspace の p07 Orbits / Story を壊さない")
+    @MainActor
+    func lldataSlotOnlyImportDoesNotCorruptExistingWorkspaceOrbitsOrStory() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-lldata-mig-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try RackDatabase.inMemory()
+
+        // 旧マップ（legacyPre113Guessed）のサンプラーを持つ .lldata を作る
+        let exportedText: String
+        do {
+            let exporter = AppState(supportDirectory: dir.appendingPathComponent("exp", isDirectory: true))
+            await (try exporter.restoreSession(from: try RackDatabase.inMemory()))?.value
+            try await exporter.rack.load(LadyMultiSampler.catalogEntry, into: exporter.rack.slots[0])
+            let legacySampler = try #require(exporter.multiSampler(on: 0))
+            legacySampler.loadStarterKit()
+            legacySampler.applyPadMap(.legacyPre113Guessed)
+            exporter.rack.refreshAllStateCaches()
+            let snap = exporter.rack.snapshot()
+            exportedText = LlDataSnapshot.export(snap, at: Date(timeIntervalSince1970: 0))
+        }
+        let lldata = try LlDataSnapshot.import(exportedText)
+
+        // 受け側 Workspace は既に p07（K=37, S1=47）の Orbits と Story を持っている
+        let p07 = FgdpPadMap.p07
+        let expectedNotes: Set<UInt8> = [p07.note(for: .k), p07.note(for: .s1)] // [37, 47]
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: db))?.value
+        app.storyController.edit { $0 = StoryDocument() }
+        app.drumOrbits.toggleStep(0, track: 0, note: p07.note(for: .k), velocity: 110)
+        app.drumOrbits.toggleStep(4, track: 0, note: p07.note(for: .s1), velocity: 100)
+        app.syncDrumOrbitsToStory(track: 0)
+        app.saveRack(refresh: .all, synchronous: true)
+
+        // 席 0 だけ（includeGlobals: false）を取り込む
+        app.applySnapshot(lldata, slotIndices: [0], includeGlobals: false)
+        while app.isApplyingSnapshot {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(app.multiSampler(on: 0)?.padMap == p07)
+        #expect(Set(app.drumOrbits.document(for: 0).notes) == expectedNotes, "現在の p07 Orbits [37, 47] が壊れない")
+        let pattern = try #require(app.storyController.document.patterns.first { $0.trackIndex == 0 })
+        if case let .midi(events) = pattern.kind {
+            #expect(Set(events.map(\.note)) == expectedNotes, "現在の p07 Story [37, 47] が壊れない")
+        } else {
+            Issue.record("expected .midi pattern")
+        }
+    }
+
+    @Test("Story ライブ録音: FGDP-50 の LinkGroup ゴーストは除外し、Keystage 等の鍵盤和音（C4=60 + E4=64 同一ベロシティ）は 2 音とも録音する")
+    @MainActor
+    func storyRecordingKeepsKeyboardChordsWhileFilteringFgdpGhost() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-story-chord-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        app.storyController.edit { $0 = StoryDocument() }
+        try await app.rack.load(LadyMultiSampler.catalogEntry, into: app.rack.drumSlot)
+        let drumSampler = try #require(app.multiSampler(on: StoryDocument.drumTrackIndex))
+        drumSampler.setMode(.play)
+        app.select(0)
+        app.router.setKeyboardTarget(delivery: nil, track: 0)
+        app.router.setDrumsTarget(
+            delivery: nil, track: StoryDocument.drumTrackIndex, multiSampler: drumSampler)
+
+        // Story 録音を開始（capture + observeNotes が配線される）
+        app.storyController.toggleRecord()
+        try await Task.sleep(for: .milliseconds(5))
+
+        // 1) Keystage（routeKeyboard）から C4(60 = p07 の A7 と同番号) + E4(64) を同一ベロシティ 100 で同時打鍵
+        app.router.routeKeyboard(0x90, 60, 100, origin: .keystage, deviceID: "keystage")
+        app.router.routeKeyboard(0x90, 64, 100, origin: .keystage, deviceID: "keystage")
+        try await Task.sleep(for: .milliseconds(15))
+        app.router.routeKeyboard(0x80, 60, 0, origin: .keystage, deviceID: "keystage")
+        app.router.routeKeyboard(0x80, 64, 0, origin: .keystage, deviceID: "keystage")
+
+        // 2) FGDP-50（routeFingerDrum）から A1(54) + H1(50 ゴースト) を同一ベロシティ 80 で同時打鍵
+        app.router.routeFingerDrum(0x99, 54, 80, deviceID: "fgdp-live", time: ProcessInfo.processInfo.systemUptime)
+        app.router.routeFingerDrum(0x99, 50, 80, deviceID: "fgdp-live", time: ProcessInfo.processInfo.systemUptime)
+        try await Task.sleep(for: .milliseconds(15))
+        app.router.routeFingerDrum(0x99, 54, 0, deviceID: "fgdp-live")
+        app.router.routeFingerDrum(0x99, 50, 0, deviceID: "fgdp-live")
+
+        // DispatchQueue.main.async キューを消化してから録音を閉じて保存
+        try await Task.sleep(for: .milliseconds(30))
+        app.storyController.stop()
+
+        let keystageNotes = app.storyController.document.patterns
+            .filter { $0.trackIndex == 0 }
+            .flatMap { pattern -> [UInt8] in
+                if case let .midi(notes) = pattern.kind { return notes.map(\.note) }
+                return []
+            }
+        #expect(Set(keystageNotes) == [60, 64], "鍵盤の同時和音 C4(60) + E4(64) は 2 音とも録音される")
+
+        let fgdpNotes = app.storyController.document.patterns
+            .filter { $0.trackIndex == StoryDocument.drumTrackIndex }
+            .flatMap { pattern -> [UInt8] in
+                if case let .midi(notes) = pattern.kind { return notes.map(\.note) }
+                return []
+            }
+        #expect(fgdpNotes == [54], "FGDP-50 の A1(54) のみ録音され、同時 H1(50) ゴーストは除外される")
     }
 }
 

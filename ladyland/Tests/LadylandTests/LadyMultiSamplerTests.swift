@@ -900,6 +900,104 @@ struct LadyMultiSamplerAUTests {
         #expect(LLMSActiveVoices(sampler.kernel) > 0)
     }
 
+    @Test("PLAY: MIDIRouter.routeFingerDrum 入口で LinkGroup（A1→H1, A4→S1, A7→A2）を抑止し、Keystage / LPD8 の PLAY 和音は全音鳴る")
+    func playModeSuppressesFgdpLinkGroupWhilePreservingKeyboardAndLpd8Chords() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.setMode(.play)
+
+        let router = MIDIRouter()
+        let delivery = MIDIDeliveryTarget(
+            identityToken: AnyHashable("test-ldms"),
+            midiStages: [],
+            sinks: [.init(scheduleBlock: sampler.scheduleMIDIEventBlock, instrument: nil)],
+            probe: nil,
+            probeRanges: MIDIProbeTap.stageRanges(activeIndices: [], totalStages: 0)
+        )
+        router.setKeyboardTarget(delivery: delivery, track: 0)
+        router.setDrumsTarget(delivery: delivery, track: 0, multiSampler: sampler)
+
+        // 1) FGDP-50: A1 (54) + 同時 H1 (50) 同一ベロシティ → A1 のみ発音・フォーカス（H1 に奪われない）
+        router.routeFingerDrum(0x99, note(.a1), 65, time: 1.000)
+        router.routeFingerDrum(0x99, note(.h1), 65, time: 1.001)
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        #expect(sampler.focusedPad == .a1)
+        router.routeFingerDrum(0x99, note(.a1), 0, time: 1.050)
+        router.routeFingerDrum(0x99, note(.h1), 0, time: 1.050)
+
+        // 2) FGDP-50: A4 (57) + 同時 S1 (47) 同一ベロシティ → A4 のみ発音・フォーカス
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        router.routeFingerDrum(0x99, note(.a4), 46, time: 2.000)
+        router.routeFingerDrum(0x99, note(.s1), 46, time: 2.001)
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        #expect(sampler.focusedPad == .a4)
+
+        // 3) FGDP-50: A7 (60) + 同時 A2 (55) 同一ベロシティ → A7 のみ発音・フォーカス
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        router.routeFingerDrum(0x99, note(.a7), 55, time: 3.000)
+        router.routeFingerDrum(0x99, note(.a2), 55, time: 3.001)
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        #expect(sampler.focusedPad == .a7)
+
+        // 4) FGDP-50: 下部 18 パッド同士（K + S1）の同時・同一ベロシティ打鍵は和音として 2 ボイスとも鳴る
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        router.routeFingerDrum(0x99, note(.k), 100, time: 4.000)
+        router.routeFingerDrum(0x99, note(.s1), 100, time: 4.001)
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 2)
+
+        // 5) Keystage（routeKeyboard）: G3(55 = A2) + C3(48 = S2) + E3(52 = R2) の同一ベロシティ 100 三和音が 3 ボイスとも鳴る
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        router.routeKeyboard(0x90, 55, 100, origin: .keystage, deviceID: "keystage")
+        router.routeKeyboard(0x90, 48, 100, origin: .keystage, deviceID: "keystage")
+        router.routeKeyboard(0x90, 52, 100, origin: .keystage, deviceID: "keystage")
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 3, "Keystage の同一ベロシティ三和音は抑止されず 3 音とも発音する")
+
+        // 6) LPD8（routeDrums）: 上段ノート番号と重なる 54 + 50 の同一ベロシティ同時打鍵も 2 ボイスとも鳴る
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        router.routeDrums(0x99, 54, 100, deviceID: "lpd8")
+        router.routeDrums(0x99, 50, 100, deviceID: "lpd8")
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 2, "LPD8 の同一ベロシティ同時打鍵も抑止されず 2 音とも発音する")
+    }
+
+    @Test("restore: PR #113 以前の旧推定ノート表（A1..A8 = 64..71）は自動で P07 Normal Rx（36...61）へマイグレーションする")
+    func restoreAutoMigratesLegacyPre113GuessedPadMap() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        var legacyDoc = sampler.document()
+        legacyDoc.padNotes = FgdpPadMap.legacyPre113Guessed.encodedNotes()
+        for idx in legacyDoc.zones.indices {
+            if let pad = legacyDoc.zones[idx].pad {
+                let oldNote = Int(FgdpPadMap.legacyPre113Guessed.note(for: pad))
+                legacyDoc.zones[idx].keyLow = oldNote
+                legacyDoc.zones[idx].keyHigh = oldNote
+                legacyDoc.zones[idx].rootKey = oldNote
+            }
+        }
+        sampler.restore(legacyDoc)
+        #expect(sampler.padMap == .p07)
+        #expect(sampler.zone(for: .k)?.keyLow == 37)
+        #expect(sampler.zone(for: .m1)?.keyLow == 36)
+        #expect(sampler.zone(for: .a1)?.keyLow == 54)
+
+        // P01 Normal Tx やカスタム学習マップは勝手に書き換えない
+        var customDoc = sampler.document()
+        customDoc.padNotes = FgdpPadMap.p01NormalTx.encodedNotes()
+        sampler.restore(customDoc)
+        #expect(sampler.padMap == .p01NormalTx)
+    }
+
     @Test("Pad Learn: 同一バッチで drain しても LLMSControlEvent.timeNs で 100ms 間隔の 2 打を受理する")
     func padLearnBatchDrainUsesEventTimeNs() throws {
         let sampler = try makeSampler()
@@ -1228,6 +1326,26 @@ struct LadyMultiSamplerAUTests {
         let buffer = try LadyMultiSampler.load(url: makeSessionFile(stereo: true), rate: target)
         #expect(buffer.isStereo)
         #expect(abs(buffer.duration - 1) < 0.01, "\(buffer.frames) frames @ \(target)")
+    }
+
+    @Test("FgdpLinkGroupFilter: pairNoteOffs=true で抑制したゴースト Note On に対応する Note Off（80 / 90 vel=0）だけを対で捨てる")
+    func linkGroupFilterPairsSuppressedNoteOffs() {
+        var filter = FgdpLinkGroupFilter()
+        func check(_ status: UInt8, _ note: UInt8, _ velocity: UInt8, _ time: TimeInterval, _ isTopRow: Bool) -> Bool {
+            filter.shouldSuppress(
+                status: status, note: note, velocity: velocity,
+                time: time, isTopRow: isTopRow, pairNoteOffs: true
+            )
+        }
+        // A1 (54, top row) + H1 (50, ghost) @ vel=65
+        #expect(!check(0x99, 54, 65, 1.000, true))
+        #expect(check(0x99, 50, 65, 1.001, false))
+        // ゴースト H1 の Note Off（99 32 00）は対で抑制、A1 の Note Off は通す
+        #expect(check(0x99, 50, 0, 1.050, false))
+        #expect(!check(0x99, 54, 0, 1.050, true))
+        // 続いて単独で叩いた H1 の Note On / Note Off は両方通る
+        #expect(!check(0x99, 50, 65, 1.100, false))
+        #expect(!check(0x89, 50, 0, 1.150, false))
     }
 
     @Test("MARK の頭出し: ゼロクロスへ寄せる")

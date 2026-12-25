@@ -38,8 +38,6 @@ final class DrumOrbitController: ObservableObject {
     var send: (Int, [UInt8]) -> Void = { _, _ in }
     /// FLOW の `A1–A8` のように、打鍵が操作子で発音・刻印の対象でないノート
     var isControlNote: (Int, UInt8) -> Bool = { _, _ in false }
-    /// 対象トラックが現在 `FLOW` モードか（`LinkGroup` 8ms 抑止を `FLOW` 中のみ適用する）
-    var isFlowMode: (Int) -> Bool = { _ in true }
     /// Story がこのトラックの投影を再生中（二重発音を避けて Orbits からは鳴らさない）
     var isTrackSuppressed: (Int) -> Bool = { _ in false }
     /// 永続状態が変わった（常時保存へ）
@@ -68,12 +66,10 @@ final class DrumOrbitController: ObservableObject {
     private var justRecorded: [SkipKey] = []
     /// 打点ドットの最終発音時刻（画面の減衰点灯用。publish しない — TimelineView が読む）
     private(set) var flashes: [FlashKey: TimeInterval] = [:]
-    /// FLOW 操作子（`A1–A8`）の直前打鍵（`LinkGroup` 8ms 同時ゴースト抑止用）
-    private var lastControlHit: (track: Int, note: UInt8, time: TimeInterval, velocity: UInt8)?
     private var timer: Timer?
 
     /// `P01 Maple` の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）同時送信の抑止窓（秒）
-    static let linkGroupWindowSeconds: TimeInterval = 0.008
+    static let linkGroupWindowSeconds: TimeInterval = FgdpLinkGroupFilter.windowSeconds
 
     private struct PendingOff {
         let track: Int
@@ -260,33 +256,11 @@ final class DrumOrbitController: ObservableObject {
 
     // MARK: 実演奏（Overdub / ERASE / Last-Hit）
 
-    /// Drum 経路の実演奏（Note On / Off）。`time` = router が受けた時刻（systemUptime）
+    /// Drum 経路の実演奏（Note On / Off）。`time` = router が受けた時刻（systemUptime）。
+    /// FGDP-50 の `LinkGroup` 8ms 同時ゴーストは上流の `MIDIRouter.routeFingerDrum` で除外済み。
     func padInput(track: Int, status: UInt8, note: UInt8, velocity: UInt8, time: TimeInterval) {
         guard note < 128, status & 0xf0 == 0x90, velocity > 0 else { return }
-        if isFlowMode(track) {
-            if isControlNote(track, note) {
-                if let last = lastControlHit,
-                   last.track == track,
-                   last.note != note,
-                   last.velocity == velocity,
-                   time >= last.time,
-                   time - last.time <= Self.linkGroupWindowSeconds {
-                    return
-                }
-                lastControlHit = (track: track, note: note, time: time, velocity: velocity)
-                return
-            }
-            if let last = lastControlHit,
-               last.track == track,
-               last.velocity == velocity,
-               time >= last.time,
-               time - last.time <= Self.linkGroupWindowSeconds {
-                return
-            }
-        } else {
-            lastControlHit = nil
-            guard !isControlNote(track, note) else { return }
-        }
+        guard !isControlNote(track, note) else { return }
         select(track: track, note: note)
         if isEraseActive {
             eraseArmed[track, default: []].insert(note)
@@ -393,6 +367,20 @@ final class DrumOrbitController: ObservableObject {
     func clearPad(track: Int, note: UInt8) { edit(track) { $0.update(note) { $0.hits.removeAll() } } }
     func clearAll(track: Int) { edit(track) { $0.clearAll() } }
 
+    /// パッドマップ自動移行に合わせてトラック内のオービット・選択ノート・消しゴム対象を張り替える
+    func remapNotes(track: Int, from oldMap: FgdpPadMap, to newMap: FgdpPadMap) {
+        guard oldMap != newMap else { return }
+        if let sel = selectedNotes[track], let pad = oldMap.pad(forNote: sel) {
+            selectedNotes[track] = newMap.note(for: pad)
+        }
+        if let armed = eraseArmed[track], !armed.isEmpty {
+            eraseArmed[track] = Set(armed.map { note in
+                oldMap.pad(forNote: note).map { newMap.note(for: $0) } ?? note
+            })
+        }
+        edit(track) { $0.remapNotes(from: oldMap, to: newMap) }
+    }
+
     /// 試聴（Option+クリック / 試打ボタン）
     func audition(track: Int, note: UInt8, velocity: UInt8 = 100) {
         guard !isControlNote(track, note) else { return }
@@ -451,5 +439,31 @@ extension StoryDocument {
         overrides.append(StoryOverride(
             id: Self.drumOrbitLayerID(track: orbit.trackIndex), startBeat: 0, lengthBeats: length,
             overridePatternID: id, mode: .layer))
+    }
+
+    /// 指定トラックの `.midi` パターンのノート番号をパッドマップ移行に合わせて張り替える（変更があれば `true`）
+    @discardableResult
+    mutating func remapTrackNotes(track: Int, from oldMap: FgdpPadMap, to newMap: FgdpPadMap) -> Bool {
+        guard oldMap != newMap else { return false }
+        var changed = false
+        for index in patterns.indices where patterns[index].trackIndex == track {
+            guard case var .midi(notes) = patterns[index].kind else { continue }
+            var patternChanged = false
+            for noteIndex in notes.indices {
+                if let pad = oldMap.pad(forNote: notes[noteIndex].note) {
+                    let mapped = newMap.note(for: pad)
+                    if mapped != notes[noteIndex].note {
+                        notes[noteIndex].note = mapped
+                        patternChanged = true
+                    }
+                }
+            }
+            if patternChanged {
+                notes.sort { ($0.beat, $0.note) < ($1.beat, $1.note) }
+                patterns[index].kind = .midi(notes: notes)
+                changed = true
+            }
+        }
+        return changed
     }
 }

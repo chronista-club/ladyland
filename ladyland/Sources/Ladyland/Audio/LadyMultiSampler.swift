@@ -129,6 +129,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     private var pendingResampleKey: String?
     private var observedFocusRevision: UInt64 = 0
     private var localControlOn = true
+    private var pendingLegacyPre113MapMigration = false
     private var heldNotes = Set<UInt8>()
     /// 割当後に鳴らし直したノート。ゲートを通った Note Off が再発音より先にボイスへ
     /// 届いていても、制御リングで Note Off を読んだら改めて離す
@@ -1396,7 +1397,21 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         lock.lock()
         detachFocusLocked()
         zones = Array(doc.zones.prefix(Int(LLMSMaxZones)))
-        flow.padMap = FgdpPadMap(encoded: doc.padNotes)
+        let decodedMap = FgdpPadMap(encoded: doc.padNotes)
+        if decodedMap == .legacyPre113Guessed {
+            pendingLegacyPre113MapMigration = true
+            flow.padMap = .p07
+            for index in zones.indices {
+                guard let pad = zones[index].pad else { continue }
+                let mapped = Int(FgdpPadMap.p07.note(for: pad))
+                zones[index].keyLow = mapped
+                zones[index].keyHigh = mapped
+                zones[index].rootKey = mapped
+            }
+        } else {
+            pendingLegacyPre113MapMigration = false
+            flow.padMap = decodedMap
+        }
         _ = flow.setMode(doc.mode)
         flow.quantize = doc.quantize
         flow.cycle = doc.cycle
@@ -1416,6 +1431,21 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         applyFocusLocked(doc.focusedPad)
         lock.unlock()
         notifyParameters()
+    }
+
+    /// `restore(_:)` 時に `legacyPre113Guessed → p07` 自動マイグレーションが走ったことを一度だけ消費する
+    /// （同じトラックの `DrumOrbitDocument` / `StoryDocument` のノート番号を同期移行するため）
+    func consumePendingLegacyPre113MapMigration() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let pending = pendingLegacyPre113MapMigration
+        pendingLegacyPre113MapMigration = false
+        return pending
+    }
+
+    /// RT / CoreMIDI スレッドからロック無しで参照できる `Pad Learn` 状態と上段 `A1–A8` ノート判定
+    nonisolated var isLearningPadMap: Bool { LLMSIsLearning(kernel) != 0 }
+    nonisolated func isActiveLinkGroupTopRowNote(_ note: UInt8) -> Bool {
+        LLMSIsActiveTopRowNote(kernel, Int32(note)) != 0
     }
 
     override var fullState: [String: Any]? {

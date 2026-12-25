@@ -205,16 +205,23 @@ final class MIDIRouter: @unchecked Sendable {
     }
 
     // Called under the router lock so the observation uses the same route as input.
-    private func observeNote(track: Int?, status: UInt8, note: UInt8, velocity: UInt8, deviceID: String) {
+    private func observeNote(
+        track: Int?, status: UInt8, note: UInt8, velocity: UInt8, deviceID: String,
+        now: Double = ProcessInfo.processInfo.systemUptime
+    ) {
         guard let track, let noteObserver, status & 0xf0 == 0x90 || status & 0xf0 == 0x80 else { return }
-        noteObserver(track, status, note, velocity, deviceID, ProcessInfo.processInfo.systemUptime)
+        noteObserver(track, status, note, velocity, deviceID, now)
     }
     private var drumsTarget: MIDIDeliveryTarget?
+    /// ドラム演奏先に載っている `Finger Sampler 50`（`routeFingerDrum` がロック無しで `padMap` 上段 / `Pad Learn` を参照する）
+    private var drumsMultiSampler: LadyMultiSampler?
     /// ドラムの演奏先の Story / Orbits トラック番号（`AppState.activeDrumTrackIndex`）。
     /// 既定は Drum 席（64）。録音・Overdub はこの番号で受ける — 鳴った席と刻む席を割らない
     private var drumsTrack: Int = StoryDocument.drumTrackIndex
     /// drums 経路でノートを送ったことのある機材（LPD8 / FGDP-50）。演奏先の切替で握りっぱなしの音を離す対象
     private var drumDeviceIDs: Set<String> = []
+    /// FGDP-50 経路（`routeFingerDrum`）ごとの `LinkGroup` 8ms 同時ゴースト抑止フィルタ（唯一の抑止入口）
+    private var fgdpLinkGroupFilters: [String: FgdpLinkGroupFilter] = [:]
     /// Drum 経路の実演奏 Note On / Off を覗く口（Drum Pad Orbits の Overdub / ERASE）。
     /// 引数 = (status, note, velocity, 受けた時刻 systemUptime)。シーケンサー自身の発音は
     /// `InstrumentSlot.sendMIDI` 直行で router を通らないので、ここには来ない
@@ -227,11 +234,14 @@ final class MIDIRouter: @unchecked Sendable {
     }
 
     /// Drum 経路のノート観測（ロック下で呼ぶ）。Story の録音・Overdub にはドラムの演奏先（`drumsTrack`）として渡す
-    private func observeDrumNoteLocked(status: UInt8, note: UInt8, velocity: UInt8, deviceID: String) {
+    private func observeDrumNoteLocked(
+        status: UInt8, note: UInt8, velocity: UInt8, deviceID: String,
+        now: Double = ProcessInfo.processInfo.systemUptime
+    ) {
         guard status & 0xf0 == 0x90 || status & 0xf0 == 0x80 else { return }
         drumDeviceIDs.insert(deviceID)
-        observeNote(track: drumsTrack, status: status, note: note, velocity: velocity, deviceID: deviceID)
-        drumHitObserver?(drumsTrack, status, note, velocity, ProcessInfo.processInfo.systemUptime)
+        observeNote(track: drumsTrack, status: status, note: note, velocity: velocity, deviceID: deviceID, now: now)
+        drumHitObserver?(drumsTrack, status, note, velocity, now)
     }
 
     private struct VoiceState {
@@ -290,6 +300,7 @@ final class MIDIRouter: @unchecked Sendable {
         lock.lock()
         let latched = latch.drain(deviceID: deviceID)
         let removed = deviceVoices.removeValue(forKey: deviceID) ?? [:]
+        fgdpLinkGroupFilters.removeValue(forKey: deviceID)
         var releases: [(MIDIDeliveryTarget?, UInt8, UInt8, UInt8)] = []
         var count = 0
         for (key, var voice) in removed {
@@ -677,23 +688,36 @@ final class MIDIRouter: @unchecked Sendable {
     }
 
     func setDrumsTarget(_ unit: AVAudioUnitMIDIInstrument?) {
-        setDrumsTarget(delivery: unit.map(MIDIDeliveryTarget.init(instrument:)))
+        setDrumsTarget(
+            delivery: unit.map(MIDIDeliveryTarget.init(instrument:)),
+            multiSampler: unit?.auAudioUnit as? LadyMultiSampler
+        )
     }
 
     /// ドラムの演奏先を差し替える。⚠️ 演奏先は `Drums` の席選びで動くので、**押さえたままのパッドを
     /// 旧い席に置き去りにしない**: drums 経路の機材が旧い席で鳴らしている音は旧い席へ Note Off を送り
     /// （Gate / Loop の音を止める）、Story 録音・Overdub の観測にも旧いトラックで Note Off を渡して対を閉じる
-    func setDrumsTarget(delivery target: MIDIDeliveryTarget?, track: Int = StoryDocument.drumTrackIndex) {
+    func setDrumsTarget(
+        delivery target: MIDIDeliveryTarget?,
+        track: Int = StoryDocument.drumTrackIndex,
+        multiSampler: LadyMultiSampler? = nil
+    ) {
         lock.lock()
-        guard target != drumsTarget || track != drumsTrack else {
+        guard target != drumsTarget || track != drumsTrack || multiSampler !== drumsMultiSampler else {
             lock.unlock()
             return
         }
+        let targetOrTrackChanged = target != drumsTarget || track != drumsTrack
         let oldTarget = drumsTarget
         let oldKey = oldTarget?.identityToken
         let oldTrack = drumsTrack
         drumsTarget = target
         drumsTrack = track
+        drumsMultiSampler = multiSampler
+        guard targetOrTrackChanged else {
+            lock.unlock()
+            return
+        }
         var releases: [(UInt8, UInt8)] = []
         let now = ProcessInfo.processInfo.systemUptime
         for device in drumDeviceIDs {
@@ -704,7 +728,7 @@ final class MIDIRouter: @unchecked Sendable {
                 .flatMap { $0.notes.soundingNotes }
             for note in voice.notes.drainAll() {
                 let status = 0x80 | (note.channel & 0x0F)
-                observeNote(track: oldTrack, status: status, note: note.note, velocity: 0, deviceID: device)
+                observeNote(track: oldTrack, status: status, note: note.note, velocity: 0, deviceID: device, now: now)
                 drumHitObserver?(oldTrack, status, note.note, 0, now)
                 if !otherNotes.contains(where: { $0.note == note.note && $0.channel == note.channel }) {
                     releases.append((status, note.note))
@@ -1204,11 +1228,34 @@ final class MIDIRouter: @unchecked Sendable {
 
     /// FGDP-50 など汎用フィンガードラムパッド → drums 経路。
     /// LPD8 専用の PROG 4 パッド選択やノブ CC 横取りを通さず、純粋にドラムスロットへ流す。
-    func routeFingerDrum(_ status: UInt8, _ data1: UInt8, _ data2: UInt8, deviceID: String = "fgdp") {
+    /// 素の `P01 Maple` が持つ `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）の 8ms 同時送信ゴーストは
+    /// 機材が確定しているこの入口 1 か所で `FLOW` / `PLAY` 共通に除外する（発音・Orbits・Story すべてに効き、他機材へ波及しない）。
+    func routeFingerDrum(
+        _ status: UInt8, _ data1: UInt8, _ data2: UInt8,
+        deviceID: String = "fgdp", time: Double? = nil
+    ) {
         lock.lock()
         let trace = traceHandler
         let target = drumsTarget
-        observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID)
+        let now = time ?? ProcessInfo.processInfo.systemUptime
+        if drumsMultiSampler?.isLearningPadMap == true {
+            fgdpLinkGroupFilters[deviceID]?.reset()
+        } else {
+            let isTopRow: Bool
+            if let sampler = drumsMultiSampler {
+                isTopRow = sampler.isActiveLinkGroupTopRowNote(data1)
+            } else {
+                isTopRow = FgdpPadMap.p07.pad(forNote: data1)?.isTopRow == true
+            }
+            if fgdpLinkGroupFilters[deviceID, default: FgdpLinkGroupFilter()].shouldSuppress(
+                status: status, note: data1, velocity: data2,
+                time: now, isTopRow: isTopRow, pairNoteOffs: true
+            ) {
+                lock.unlock()
+                return
+            }
+        }
+        observeDrumNoteLocked(status: status, note: data1, velocity: data2, deviceID: deviceID, now: now)
         deliverDrumLocked(deviceID, target: target, status: status, data1: data1, data2: data2)
         trace?(.fingerDrum(status: status, data1: data1, data2: data2, hasTarget: target != nil))
     }

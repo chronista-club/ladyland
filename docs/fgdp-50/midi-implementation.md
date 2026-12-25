@@ -111,7 +111,7 @@ Ladyland の標準プロファイルは **Kit = 素の `P01 Maple`** ＋ **Trigg
 - `A4` → `S1`
 - `A7` → `A2`
 
-該当パッドを叩くと **同一 USB パケット（< 2ms）・完全同一ベロシティ** で 2 音同時送信される。Ladyland 側では `Pad Learn`（80ms デバウンス + セッション内既割当ノート無視）と `FLOW` モード操作子（`LLMultiSampler.mm` の `msPush` と `DrumOrbitController.padInput` での 8ms 同一ベロシティ別ノート抑止）で吸収する。
+該当パッドを叩くと **同一 USB パケット（< 2ms）・完全同一ベロシティ** で 2 音同時送信される。Ladyland 側では `Pad Learn`（80ms デバウンス + セッション内既割当ノート無視）と、FGDP-50 入口 `MIDIRouter.routeFingerDrum` での `FLOW` / `PLAY` 両モード共通の上段 `A1–A8` 起点ゴースト抑止（`FgdpLinkGroupFilter`: 8ms 同一ベロシティ別ノート + 対称 Note Off 抑止）で吸収し、他機材の和音演奏に影響を与えず素の `P01 Maple` のまま全 26 パッドを独立運用する。
 
 ---
 
