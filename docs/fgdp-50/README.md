@@ -45,6 +45,7 @@ FGDP-50 ─ステレオミニ(アナログ)→ L6max ライン入力 ─→ 会�
 | P07-P12 | 同 **Rx** | **MIDI 受信用**。MIDINote が連番 |
 
 - Ladyland の標準プロファイルは **Kit = 素の `P01 Maple` + Trigger = `P07 Normal Rx`（26 パッド完全独立連番 `36...61`）**。`P01 Normal Tx`（22 音 GM、左右対称 4 組が同一ノート共有）も実測マップとして保持する（詳細は [midi-implementation.md §4](midi-implementation.md)）。
+  - 既存の保存済みスロットは `Pad Map ▾ → P07 Normal Rx (26 Pads)` でサンプル・音作りを保ったまま 1 クリック移行可能（`Drum Pad Orbits` の打点は MIDI ノート番号で管理される）。
 - パッド個別に設定可: `NoteOut` On/Off、`VelCurve`（Loud/Normal/Hard/Fixed/Spline/Offset 系 21種）、`VelMin/Max`、`ADGain`、AT 系（ug p.81-）
 
 ## 3. パッドへの機能割当（ug p.109-113）

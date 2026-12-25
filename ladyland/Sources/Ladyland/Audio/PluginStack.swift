@@ -13,20 +13,6 @@ final class MIDIFXStageBox: @unchecked Sendable {
     private var sampleTime: Double = 0
     private var scheduleBlock: AUScheduleMIDIEventBlock?
     private var renderBlock: AURenderBlock?
-    private var sequencerDriven: Bool = false
-
-    func markSequencerDriven(_ value: Bool) {
-        os_unfair_lock_lock(&lock)
-        sequencerDriven = value
-        os_unfair_lock_unlock(&lock)
-    }
-
-    func readSequencerDriven() -> Bool {
-        guard os_unfair_lock_trylock(&lock) else { return false }
-        let value = sequencerDriven
-        os_unfair_lock_unlock(&lock)
-        return value
-    }
 
     func bind(scheduleBlock: AUScheduleMIDIEventBlock?, renderBlock: AURenderBlock?) {
         os_unfair_lock_lock(&lock)
@@ -161,7 +147,6 @@ final class MIDIDeliveryTarget: @unchecked Sendable, Equatable {
         var events: [[UInt8]] = [Self.messageBytes(status: status, data1: data1, data2: data2)]
         probe?.observe(events, input: true, stages: probeRanges.input)
         for (k, stage) in midiStages.enumerated() {
-            stage.markSequencerDriven(false)
             events = stage.processImmediate(events)
             if let probe, k < probeRanges.after.count {
                 probe.observe(events, input: false, stages: probeRanges.after[k])

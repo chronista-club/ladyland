@@ -167,12 +167,23 @@ struct DrumOrbitLayoutTests {
         #expect(DrumOrbitLayout.fgdp50.cells(padMap: map).first { $0.label == "K" }?.note == 35)
     }
 
-    @Test("Fgdp50Silhouette: 26 パッド CAD 輪郭の対称性・アスペクト比・反転規則")
+    @Test("Fgdp50Silhouette: 26 パッド CAD 輪郭の Green 重心算出・対称性・アスペクト比・反転規則")
     func silhouetteSymmetryAndMirror() {
         #expect(Fgdp50Silhouette.contours.count == 26)
         #expect(Fgdp50Silhouette.aspectRatio == 1.4492)
+        // ① 全 26 パッドで contour.center が segments から直接算出した Green 重心と 1e-6 以内で一致し外接矩形内にある
+        for pad in FgdpPadID.allCases {
+            let c = Fgdp50Silhouette.contour(for: pad)
+            let computed = Fgdp50Silhouette.Contour.computeAreaCentroid(c.segments)!
+            #expect(abs(c.center.x - computed.x) < 1e-6)
+            #expect(abs(c.center.y - computed.y) < 1e-6)
+            #expect(c.boundingBox.contains(c.center))
+        }
+        // A1 の対称軸 x = 0.05365（旧手書き値の約 0.5pt ズレが無いこと）
+        #expect(abs(Fgdp50Silhouette.contour(for: .a1).center.x - 0.05365) < 1e-4)
+        // ② 実機 CAD 由来の中央・左右対称ペアが CAD 精度 (< 0.003) で対称
         for centerPad in [FgdpPadID.k, .s1, .s2, .h2] {
-            #expect(Fgdp50Silhouette.contour(for: centerPad).center.x == 0.5)
+            #expect(abs(Fgdp50Silhouette.contour(for: centerPad).center.x - 0.5) < 0.003)
         }
         let pairs: [(FgdpPadID, FgdpPadID)] = [
             (.c1, .c2), (.h1, .h3), (.r1, .r2), (.t1, .t6), (.t2, .t5), (.t3, .t4), (.m1, .m2),
@@ -180,11 +191,11 @@ struct DrumOrbitLayoutTests {
         for (left, right) in pairs {
             let l = Fgdp50Silhouette.contour(for: left)
             let r = Fgdp50Silhouette.contour(for: right)
-            #expect(abs(l.center.x + r.center.x - 1.0) < 1e-9)
-            #expect(l.center.y == r.center.y)
+            #expect(abs(l.center.x + r.center.x - 1.0) < 0.003)
+            #expect(abs(l.center.y - r.center.y) < 0.003)
             #expect(l.inradius == r.inradius)
         }
-        // 反転は下部 18 パッドのみ、上部 A1–A8 は固定
+        // ③ 反転は下部 18 パッドのみ厳密に n.x + m.x == 1.0 (< 1e-9)、上部 A1–A8 は固定
         for pad in FgdpPadID.allCases {
             let n = Fgdp50Silhouette.normalizedCenter(for: pad, mirrored: false)
             let m = Fgdp50Silhouette.normalizedCenter(for: pad, mirrored: true)
@@ -494,6 +505,12 @@ struct DrumOrbitSamplerIntegrationTests {
         h.controller.isFlowMode = { _ in false }
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a8), velocity: 100, time: 2.000)
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .k), velocity: 100, time: 2.004)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
+        // FLOW モード: 同一操作子 A1 を 0ms と 6ms に連打すると窓が更新され、10ms の H1 ゴーストも抑制される
+        h.controller.isFlowMode = { _ in true }
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 3.000)
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 3.006)
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 100, time: 3.010)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
     }
 }

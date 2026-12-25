@@ -390,7 +390,7 @@ struct MultiSamplerDocument: Equatable, Codable, Sendable {
 
 /// `Bn 7A vv`（CC 122）: `00` = Local Control Off（パッドと内蔵音源を切り離す）、`7F` = On。
 ///
-/// 接続検出時に自動で Off を送り、アプリ終了時（`willTerminate`）に On へ戻す。
+/// 接続検出時に自動で Off を送り、アプリ終了時（`prepareForTermination()` の `midiUse.stop()` による lease 解放前）に On へ戻す。
 /// 会場の退避路: `LADYLAND_FGDP_LOCAL_OFF=0` で自動送信を止める（手動トグルは常に有効）。
 enum FgdpLocalControl {
     /// CoreMIDI の Destination 名（docs/fgdp-50 §1。`"FGDP"` は含まれない）

@@ -264,19 +264,19 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         let token = instAU.token { actionFlags, timestamp, frameCount, _ in
             guard actionFlags.contains(.unitRenderAction_PreRender) else { return }
             var generated: [[UInt8]] = []
-            var isSequencerDriven = false
             for (idx, pair) in stages.enumerated() {
                 let (stage, au) = pair
                 if au.shouldBypassEffect { continue }
-                if stage.readSequencerDriven() { isSequencerDriven = true }
                 let inputs = idx == 0 ? [] : generated
                 generated = stage.tickRenderQuantum(
                     inputs: inputs, timestamp: timestamp, frameCount: frameCount)
             }
             guard !generated.isEmpty else { return }
             probe?.observeInstrumentInput(generated)
+            // 時間駆動 aumi の非同期クロック排出は物理パッド操作ではないため、
+            // LadyMultiSampler では常に発音専用（LLMSMIDIDirect）へ配信する
             for ev in generated where !ev.isEmpty {
-                if isSequencerDriven, let downstreamSampler {
+                if let downstreamSampler {
                     downstreamSampler.sendDirectMIDI(ev)
                     ev.withUnsafeBufferPointer { ptr in
                         for fxSched in fxSchedules {
@@ -496,7 +496,6 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         var activeStep = 0
         for node in midiFXNodes where !node.bypassed {
             guard let stage = node.midiStage else { continue }
-            stage.markSequencerDriven(fromSequencer)
             events = stage.processImmediate(events)
             if let probe, let ranges, activeStep < ranges.after.count {
                 probe.observe(events, input: false, stages: ranges.after[activeStep])

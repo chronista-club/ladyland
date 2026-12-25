@@ -5,8 +5,9 @@
 //!
 //! ⚠️ **静謐トーン（必須拘束）**:
 //! - パッドの面・外枠は発音で点滅させない。寸法（scale = 1.0）も色も動かさない
-//! - 打点 0 のパッドは針を出さず、細いリングだけで静止
-//! - 打点のあるパッドだけ 12 時起点・時計回りの細針。発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
+//! - 未登録（空）パッドはリングを描かず、下縁の控えめな刻印（地＝Ground）だけ
+//! - パターン登録済みパッドだけ針なしの静止オービット円を表示し、発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
+//! - 右ペインの拡大リング（`bigRing`）も時計の針は描かず、再生中かつ登録済みのときだけ円周上を滑る小位相ビーズを表示
 //! - 区画（ツールバー帯・左右ペイン境界）は直角 0pt。角丸はクリックできるボタン・パッドだけ
 
 import AppKit
@@ -200,9 +201,9 @@ struct DrumPadOrbitsFocusView: View {
                     Color.clear
                         .contentShape(localPath)
                         .frame(width: rect.width, height: rect.height)
+                        .help(cell.label)
                         .position(x: rect.midX, y: rect.midY)
                         .onTapGesture { tap(cell) }
-                        .help(cell.label)
                 }
             }
         }

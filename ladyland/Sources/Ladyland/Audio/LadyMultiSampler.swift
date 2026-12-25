@@ -1321,18 +1321,19 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         guard let destination = try? MIDISysExSender.destination(matching: FgdpLocalControl.destinationName) else {
             return false
         }
-        MIDISysExSender.sendRaw(bytes, to: destination)
-        return true
+        return MIDISysExSender.sendRaw(bytes, to: destination)
     }
 
-    /// 1 メッセージ（3 bytes 等）ずつ CoreMIDI `"Finger Drum Pad"` へ直接送る
+    /// 1 メッセージ（3 bytes 等）ずつ CoreMIDI `"Finger Drum Pad"` へ直接送る。全通成功時のみ `true`
     static func sendMessagesToFingerDrumPad(_ messages: [[UInt8]]) -> Bool {
         guard !messages.isEmpty,
               let destination = try? MIDISysExSender.destination(matching: FgdpLocalControl.destinationName) else {
             return false
         }
         for message in messages where !message.isEmpty {
-            MIDISysExSender.sendRaw(message, to: destination)
+            if !MIDISysExSender.sendRaw(message, to: destination) {
+                return false
+            }
         }
         return true
     }

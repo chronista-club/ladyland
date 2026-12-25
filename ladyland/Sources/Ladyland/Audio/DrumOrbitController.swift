@@ -69,7 +69,7 @@ final class DrumOrbitController: ObservableObject {
     /// 打点ドットの最終発音時刻（画面の減衰点灯用。publish しない — TimelineView が読む）
     private(set) var flashes: [FlashKey: TimeInterval] = [:]
     /// FLOW 操作子（`A1–A8`）の直前打鍵（`LinkGroup` 8ms 同時ゴースト抑止用）
-    private var lastControlHit: (track: Int, time: TimeInterval, velocity: UInt8)?
+    private var lastControlHit: (track: Int, note: UInt8, time: TimeInterval, velocity: UInt8)?
     private var timer: Timer?
 
     /// `P01 Maple` の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）同時送信の抑止窓（秒）
@@ -267,12 +267,13 @@ final class DrumOrbitController: ObservableObject {
             if isControlNote(track, note) {
                 if let last = lastControlHit,
                    last.track == track,
+                   last.note != note,
                    last.velocity == velocity,
                    time >= last.time,
                    time - last.time <= Self.linkGroupWindowSeconds {
                     return
                 }
-                lastControlHit = (track: track, time: time, velocity: velocity)
+                lastControlHit = (track: track, note: note, time: time, velocity: velocity)
                 return
             }
             if let last = lastControlHit,

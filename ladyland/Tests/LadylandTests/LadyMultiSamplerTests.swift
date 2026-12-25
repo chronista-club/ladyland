@@ -955,7 +955,7 @@ struct LadyMultiSamplerAUTests {
         #expect(actions == [.eraseHeld(true), .eraseHeld(false), .eraseHeld(true), .eraseHeld(false)])
     }
 
-    @Test("自動 Local Control Off: 失敗時は未完了のまま、成功後は prepareForTermination で復帰、=0 で完全無効")
+    @Test("自動 Local Control Off: 失敗時は未完了のまま同一世代のリトライ抑止、成功後は prepareForTermination で復帰、=0 で完全無効")
     @MainActor
     func autoLocalOffLifecycleContract() async throws {
         let dir = FileManager.default.temporaryDirectory
@@ -963,11 +963,10 @@ struct LadyMultiSamplerAUTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let app = AppState(supportDirectory: dir)
         var sentBatches: [[[UInt8]]] = []
-        var shouldSucceed = false
         app.fgdpIsConnectedForTest = { true }
         app.fgdpControlSender = { messages in
             sentBatches.append(messages)
-            return shouldSucceed
+            return false
         }
         // 退避路 =0 のときは自動 Off も終了復帰も一切送らない
         await app.applyFGDPAutoLocalControlOffIfNeeded(environment: ["LADYLAND_FGDP_LOCAL_OFF": "0"])
@@ -975,23 +974,119 @@ struct LadyMultiSamplerAUTests {
         #expect(sentBatches.isEmpty)
         #expect(!app.fgdpAutoLocalOffApplied)
 
-        // 送信失敗時は fgdpAutoLocalOffApplied = false のまま（次回再試行可能）
-        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
-        #expect(sentBatches.count == 1)
-        #expect(sentBatches[0] == FgdpLocalControl.frames(localOn: false))
-        #expect(!app.fgdpAutoLocalOffApplied)
-        #expect(app.fgdpLocalControlOn)
+        // 送信失敗時は fgdpAutoLocalOffApplied = false のまま、同一接続世代でのポーリング連打を抑止
+        let failDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fgdp-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: failDir) }
+        let failApp = AppState(supportDirectory: failDir)
+        var failSent: [[[UInt8]]] = []
+        failApp.fgdpIsConnectedForTest = { true }
+        failApp.fgdpControlSender = { messages in
+            failSent.append(messages)
+            return false
+        }
+        await failApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        await failApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(failSent.count == 1)
+        #expect(failSent[0] == FgdpLocalControl.frames(localOn: false))
+        #expect(!failApp.fgdpAutoLocalOffApplied)
+        #expect(failApp.fgdpLocalControlOn)
 
-        // 成功したらフラグが立ち、prepareForTermination で Local On 16 通を送り切る
-        shouldSucceed = true
-        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
-        #expect(app.fgdpAutoLocalOffApplied)
-        #expect(!app.fgdpLocalControlOn)
-        await app.prepareForTermination(environment: [:])
-        #expect(sentBatches.count == 3)
-        #expect(sentBatches[2] == FgdpLocalControl.frames(localOn: true))
+        // 成功したらフラグが立ち、prepareForTermination で Local On 16 通を送り切り、以後再送されない
+        let okDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fgdp-ok-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: okDir) }
+        let okApp = AppState(supportDirectory: okDir)
+        var okSent: [[[UInt8]]] = []
+        okApp.fgdpIsConnectedForTest = { true }
+        okApp.fgdpControlSender = { messages in
+            okSent.append(messages)
+            return true
+        }
+        await okApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(okApp.fgdpAutoLocalOffApplied)
+        #expect(!okApp.fgdpLocalControlOn)
+        await okApp.prepareForTermination(environment: [:])
+        #expect(okSent.count == 2)
+        #expect(okSent[1] == FgdpLocalControl.frames(localOn: true))
+        #expect(!okApp.fgdpAutoLocalOffApplied)
+        #expect(okApp.fgdpLocalControlOn)
+        #expect(okApp.fgdpTerminating)
+        await okApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(okSent.count == 2)
+    }
+
+    @Test("自動 Local Control Off: await 中に prepareForTermination が走っても完了待ち後に Local On が必ず送られ再送されない")
+    @MainActor
+    func autoLocalOffTerminationWaitsAndRestores() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fgdp-race-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        var sentBatches: [[[UInt8]]] = []
+        var releaseOff: CheckedContinuation<Bool, Never>?
+        var startedOff: CheckedContinuation<Void, Never>?
+        app.fgdpIsConnectedForTest = { true }
+        app.fgdpControlSender = { messages in
+            sentBatches.append(messages)
+            if messages == FgdpLocalControl.frames(localOn: false) {
+                startedOff?.resume()
+                startedOff = nil
+                return await withCheckedContinuation { cont in
+                    releaseOff = cont
+                }
+            }
+            return true
+        }
+        app.scheduleFGDPAutoLocalOffIfNeeded(environment: [:])
+        await withCheckedContinuation { cont in
+            if !sentBatches.isEmpty { cont.resume() } else { startedOff = cont }
+        }
+        // Off 送信が await 中の状態で終了へ入る（fgdpAutoLocalOffTask の完了を待って必ず Local On を送る）
+        let terminateTask = Task { @MainActor in
+            await app.prepareForTermination(environment: [:])
+        }
+        await Task.yield()
+        #expect(sentBatches.count == 1)
+        releaseOff?.resume(returning: true)
+        releaseOff = nil
+        await terminateTask.value
+        #expect(app.fgdpTerminating)
+        #expect(sentBatches == [FgdpLocalControl.frames(localOn: false), FgdpLocalControl.frames(localOn: true)])
         #expect(!app.fgdpAutoLocalOffApplied)
-        #expect(app.fgdpLocalControlOn)
+        #expect(!app.fgdpAutoLocalOffAttempted)
+        // 終了後は onSnapshot 相当で再呼び出ししても自動 Off は再送されない
+        app.scheduleFGDPAutoLocalOffIfNeeded(environment: [:])
+        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(sentBatches.count == 2)
+    }
+
+    @Test("PreRender 時間駆動 aumi の排出ノートは LadyMultiSampler で常に LLMSMIDIDirect へ流れ Pad Learn / FLOW を誤発火させない")
+    @MainActor
+    func preRenderClockedMIDIFXUsesDirectDelivery() async throws {
+        TimeDrivenPulseMIDIFXAU.registerIfNeeded()
+        let rack = InstrumentRack()
+        try rack.start()
+        defer { rack.engine.stop() }
+        rack.engine.mainMixerNode.outputVolume = 0.0
+        try await rack.load(LadyMultiSampler.catalogEntry, into: rack.slots[0])
+        let sampler = try #require(rack.slots[0].audioUnit?.auAudioUnit as? LadyMultiSampler)
+        sampler.loadStarterKit()
+        sampler.startPadLearn()
+        let mfxNode = try await rack.insertMIDIFX(TimeDrivenPulseMIDIFXAU.catalogEntry, into: rack.slots[0])
+        guard let pulseAU = mfxNode.auAudioUnit as? TimeDrivenPulseMIDIFXAU else {
+            Issue.record("expected TimeDrivenPulseMIDIFXAU")
+            return
+        }
+        pulseAU.armNote(note(.k), velocity: 110)
+        // 実エンジンが数ブロック render するのを待つ
+        for _ in 0..<80 where !pulseAU.didEmit || LLMSActiveVoices(sampler.kernel) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        sampler.processControlEvents()
+        #expect(pulseAU.didEmit)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)
+        #expect(sampler.flowState.learningPad == .a1)
     }
 
     @Test("PopUpMenuAnchorView: hitPath の内部だけヒットし、外接矩形内でも Bezier 外の角は nil")
@@ -1072,5 +1167,69 @@ struct LadyMultiSamplerAUTests {
         let snapped = LadyMultiSampler.snap(445, in: buffer, mode: .zeroCross)
         #expect(abs(snapped - 441) <= 1)
         #expect(LadyMultiSampler.snap(445, in: buffer, mode: .off) == 445)
+    }
+}
+
+
+/// テスト用の最小時間駆動 `aumi`: PreRender 量子駆動時に 1 度だけ Note On を排出する
+private final class TimeDrivenPulseMIDIFXAU: AUAudioUnit, @unchecked Sendable {
+    static let component = AudioComponentDescription(
+        componentType: kAudioUnitType_MIDIProcessor,
+        componentSubType: 0x5444504D,  // 'TDPM'
+        componentManufacturer: 0x4348524E,  // 'CHRN'
+        componentFlags: 0,
+        componentFlagsMask: 0
+    )
+    static let catalogEntry = InstrumentComponent(
+        name: "TimeDrivenPulseMIDIFX", manufacturer: "", description: component
+    )
+    private static var registered = false
+    static func registerIfNeeded() {
+        guard !registered else { return }
+        registered = true
+        AUAudioUnit.registerSubclass(
+            TimeDrivenPulseMIDIFXAU.self, as: component, name: "TimeDrivenPulseMIDIFX", version: 1
+        )
+    }
+
+    private let lock = NSLock()
+    private var armed: (note: UInt8, velocity: UInt8)?
+    private var emittedFlag = false
+    private var outBlock: AUMIDIOutputEventBlock?
+
+    var didEmit: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return emittedFlag
+    }
+
+    func armNote(_ note: UInt8, velocity: UInt8) {
+        lock.lock()
+        armed = (note, velocity)
+        emittedFlag = false
+        lock.unlock()
+    }
+
+    override var midiOutputEventBlock: AUMIDIOutputEventBlock? {
+        get { outBlock }
+        set { outBlock = newValue }
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        { [weak self] _, timestamp, _, _, _, _, _ in
+            guard let self else { return noErr }
+            self.lock.lock()
+            let pending = self.armed
+            self.armed = nil
+            if pending != nil { self.emittedFlag = true }
+            let output = self.outBlock
+            self.lock.unlock()
+            if let pending, let output {
+                var bytes: [UInt8] = [0x99, pending.note, pending.velocity]
+                _ = bytes.withUnsafeBufferPointer { ptr in
+                    output(AUEventSampleTime(timestamp.pointee.mSampleTime), 0, 3, ptr.baseAddress!)
+                }
+            }
+            return noErr
+        }
     }
 }

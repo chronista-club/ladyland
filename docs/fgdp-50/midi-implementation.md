@@ -120,4 +120,4 @@ Ladyland の標準プロファイルは **Kit = 素の `P01 Maple`** ＋ **Trigg
 - **Note Off 正規化**: FGDP-50 は `9n kk 00` しか送らないため、サンプラー・レコーダー・ラッチ・Poly AT 終了処理のすべてで `(status & 0xF0 == 0x80) || (status & 0xF0 == 0x90 && data2 == 0)` を Note Off として扱う。
 - **LPD8 横取りとの分離**: CoreMIDI 名 `"Finger Drum Pad"` は `MIDISourceRoute.fgdp` → `MIDIRouter.routeFingerDrum` を通し、LPD8 固有の PROG 4 パッド選択やノブ CC 横取りに巻き込まない。
 - **Active Sensing (`0xFE`)**: USB 接続中も `0xFE` が常時届くため、UMP Word 1 (`mt == 1`) のハンドラで `0xF8` 以外のシステムリアルタイムメッセージをトレース汚染させない（既存の `MIDIInput` は `0xF8` のみ抽出するため安全）。
-- **自動 Local Control Off**: 接続検出時に `Bn 7A 00`（全 16ch）を自動送信し、アプリ終了時（`willTerminate`）に `Bn 7A 7F`（全 16ch）で本体内蔵音源を復帰させる（退避路 `LADYLAND_FGDP_LOCAL_OFF=0`）。
+- **自動 Local Control Off**: 接続検出時に `Bn 7A 00`（全 16ch × 3 byte 単一メッセージ）を自動送信し、アプリ終了時（`prepareForTermination()` の `midiUse.stop()` による lease 解放前）に `Bn 7A 7F`（全 16ch × 3 byte 単一メッセージ）で本体内蔵音源を復帰させる（退避路 `LADYLAND_FGDP_LOCAL_OFF=0`）。

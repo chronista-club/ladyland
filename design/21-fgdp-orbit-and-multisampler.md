@@ -42,11 +42,11 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 | `DrumOrbitBank` | 全トラックぶん（永続化の単位） |
 | `DrumOrbitLayout` / `OrbitPadCell` | 盤面の物理配置（単位座標） |
 
-- **標準プロファイル**: Kit = 素の `P01 Maple` + Trigger = **`P07 Normal Rx`**（26 パッド完全独立連番 `36...61`）。`FgdpPadMap.p01NormalTx`（22 音 GM、対称 4 組共有）も定数として保持し、`SamplerTopBar` の `Pad Map` ▾ メニューからサンプル・音作りを保ったまま 1 クリックで張り替えられる（`LadyMultiSampler.applyPadMap`）。
+- **標準プロファイル**: Kit = 素の `P01 Maple` + Trigger = **`P07 Normal Rx`**（26 パッド完全独立連番 `36...61`）。`FgdpPadMap.p01NormalTx`（22 音 GM、対称 4 組共有）も定数として保持し、`SamplerTopBar` の `Pad Map` ▾ メニューからサンプル・音作りを保ったまま 1 クリックで張り替えられる（`LadyMultiSampler.applyPadMap`）。既存保存スロットも `Pad Map ▾ → P07 Normal Rx (26 Pads)` で 1 クリック移行でき、`Drum Pad Orbits` の打点は MIDI ノート番号で管理される。
   - ⚠️ `P01 Normal Tx` 選択時は左右対称 4 組（`H1=H3=42`, `T1=T6=43`, `T2=T5=47`, `T3=T4=48`）の共有ノートで両パッドの Zone が重なって鳴る仕様。
   - ⚠️ `Pad Learn` の 26 パッド独立学習は `P07 Normal Rx` 用。実機が `P01 Normal Tx`（22 音）のままだと重複ノートスキップにより完走しない。
 - **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0 を `lnx` の 3-byte 単一メッセージ制約に従い **16 通順次** 自動送信し、全通完走・接続維持時のみ完了扱いとする。終了時は `AppState.prepareForTermination()` で `midiUse.stop()` より**前に** CC 122 = 127 を送り切る（lease 解放直前 `onBeforeRelease` でも復帰）。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`（手動トグルの Off は自動復帰対象に混ぜない）。
-- **シーケンサー発音の `LLMSMIDIDirect` 分離**: `DrumOrbitController` と `PatternStoryController` の発音は `InstrumentSlot.sendMIDI(..., fromSequencer: true)` → `LadyMultiSampler.sendDirectMIDI`（`LLMSMIDIDirect`）でゲート非経由にし、`Pad Learn` / `waitingPadForChop` / `waitingPadForResample` / `FLOW` 操作子を誤発火させない。
+- **シーケンサー発音の `LLMSMIDIDirect` 分離**: `DrumOrbitController` と `PatternStoryController` の発音は `InstrumentSlot.sendMIDI(..., fromSequencer: true)` → `LadyMultiSampler.sendDirectMIDI`（`LLMSMIDIDirect`）でゲート非経由にし、時間駆動 `aumi` の非同期クロック排出（`PreRender` / `tickRenderQuantum`）も `LadyMultiSampler` では常に `LLMSMIDIDirect`（発音専用）へ流す。`Pad Learn`・割当待機・`FLOW` 操作子は物理パッドの即時入力のみが駆動する。
 - **`Pad Learn` 防御と `LinkGroup` 同時ゴースト抑止**: `SP303Flow` の学習中は (a) 直前打鍵から 80ms 未満の同時バーストと (b) 同一セッションで既割当のノートを無視する。`FLOW` モードでは `P01 Maple` 工場 ROM の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）に備え、`LLMultiSampler.mm` の `msPush`（発音・制御リングともスキップ）と `DrumOrbitController.padInput`（Overdub / Last-Hit 除外）の両方で「操作子打鍵から 8ms 以内・完全同一ベロシティの別ノート」を抑止する。
 - **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（既定 `P07 Normal Rx`、または `Pad Learn` 済み）に従う。
 - **クオンタイズ**: `.off` = 生の位相（マイクロタイミング保持）、`.sixteenth` = `steps` 等分へスナップ、`.sixteenthSwing` = 奇数ステップを 0.25 ステップ後ろへ（≈ 62.5% スイング）ずらした格子へスナップ。
