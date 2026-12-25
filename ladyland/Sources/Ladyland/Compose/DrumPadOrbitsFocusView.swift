@@ -5,7 +5,7 @@
 //!
 //! ⚠️ **静謐トーン（必須拘束）**:
 //! - パッドの面・外枠は発音で点滅させない。寸法（scale = 1.0）も色も動かさない
-//! - 未登録（空）パッドはリングを描かず、テキスト ON 時のみ内側右下隅に控えめな刻印（地＝Ground）を置く
+//! - 未登録（空）パッドはリングを描かず、テキスト ON 時のみ内側右下隅に控えめな刻印（またはサンプル名）を置く
 //! - パターン登録済みパッドだけ面積重心ど真ん中に針なしの静止オービット円（フル半径）を表示し、発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
 //! - 右ペインの拡大リング（`bigRing`）も時計の針は描かず、再生中かつ登録済みのときだけ円周上を滑る小位相ビーズを表示
 //! - 区画（ツールバー帯・左右ペイン境界）は直角 0pt。角丸はクリックできるボタン・パッドだけ
@@ -78,9 +78,9 @@ struct DrumPadOrbitsFocusView: View {
                 Label("Erase", systemImage: "delete.left")
             }
             .toggleStyle(.button)
-            .help(language.text("Erase: hits under the passing needle on the selected / struck pads are removed (A5)",
-                                "Erase: 選択中・叩いたパッドの、針が通過した打点を消す（A5）",
-                                "Erase: Schläge unter der Nadel auf gewählten / gespielten Pads löschen (A5)"))
+            .help(language.text("Erase: hits under the playhead on the selected / struck pads are removed (A5)",
+                                "Erase: 選択中・叩いたパッドの、再生位置が通過した打点を消す（A5）",
+                                "Erase: Schläge an der Abspielposition auf gewählten / gespielten Pads löschen (A5)"))
 
             Picker("", selection: Binding(get: { document.quantize }, set: { orbits.setQuantize($0, track: track) })) {
                 ForEach(FlowQuantize.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -274,11 +274,13 @@ struct DrumPadOrbitsFocusView: View {
         let center: CGPoint
         let baseRadius: CGFloat
         let bottomRight: CGPoint
+        let bottomRightMaxWidth: CGFloat
         let padHeight: CGFloat
         if let pad = cell.fgdpPad {
             center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
             baseRadius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.58
             bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area, mirrored: document.mirrored)
+            bottomRightMaxWidth = Fgdp50Silhouette.bottomRightMaxWidth(for: pad, in: area, mirrored: document.mirrored)
             let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
             padHeight = max(1, span.bottom - span.top)
         } else {
@@ -286,36 +288,50 @@ struct DrumPadOrbitsFocusView: View {
             baseRadius = min(rect.width, rect.height) * 0.34
             let inset = max(3, min(6, rect.height * 0.08))
             bottomRight = CGPoint(x: rect.maxX - inset, y: rect.maxY - inset)
+            bottomRightMaxWidth = max(12, rect.width - inset * 2)
             padHeight = rect.height
         }
         let geometry = Fgdp50Silhouette.orbitGeometry(
-            center: center, bottomRight: bottomRight, padHeight: padHeight, baseRadius: baseRadius
+            center: center, bottomRight: bottomRight,
+            bottomRightMaxWidth: bottomRightMaxWidth,
+            padHeight: padHeight, baseRadius: baseRadius
         )
         let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
         let showOrbit = !orbit.isIdle && !isFlowControl
-        // テキスト OFF 基準の重心ど真ん中レイアウト + テキスト ON 時は内側右下隅へ逃がす（0.0pt シフト不変）
+        // テキスト OFF 基準の重心ど真ん中オービット円（0.0pt シフト不変）
         if showOrbit {
             drawOrbit(orbit, note: cell.note, in: &canvas, center: geometry.orbitCenter,
                       radius: geometry.orbitRadius, beat: beat, uptime: uptime,
                       dotRadius: max(1.5, geometry.orbitRadius * 0.14), steps: false,
                       showPhaseBead: false)
-        } else if showPadLabels, isFlowControl, let role = cell.fgdpPad?.flowTitle {
-            canvas.draw(
-                Text(role)
-                    .font(.system(size: geometry.roleFontSize, weight: .medium))
-                    .foregroundColor(theme.textSecondary.opacity(0.85)),
-                at: geometry.roleCenter,
-                anchor: .center
-            )
         }
+        // 単一右下ラベルスロット（優先順: FLOW 役割名 > サンプル名 > Pad ID）
         if showPadLabels {
-            canvas.draw(
-                Text(cell.label)
-                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
-                    .foregroundColor(theme.textTertiary.opacity(0.45)),
-                at: geometry.groundBottomRight,
-                anchor: .bottomTrailing
+            let resolvedPad = cell.fgdpPad ?? padMap.pad(forNote: cell.note)
+            let sampleName = resolvedPad.flatMap { sampler?.sourceName(for: $0) }
+            let resolved = Fgdp50Silhouette.resolvePadLabel(
+                pad: cell.fgdpPad, fallbackLabel: cell.label,
+                flowMode: flowMode, sourceName: sampleName
             )
+            let color: Color = switch resolved.kind {
+            case .flowRole: theme.textSecondary.opacity(0.85)
+            case .sample: theme.textPrimary.opacity(0.85)
+            case .padID: theme.textTertiary.opacity(0.45)
+            }
+            let weight: Font.Weight = resolved.kind == .padID ? .semibold : .medium
+            let labelBox = CGRect(
+                x: geometry.labelBottomRight.x - geometry.labelMaxWidth,
+                y: geometry.labelBottomRight.y - geometry.labelFontSize - 4,
+                width: geometry.labelMaxWidth,
+                height: geometry.labelFontSize + 6
+            )
+            let text = Text(resolved.text)
+                .font(.system(size: geometry.labelFontSize, weight: weight))
+                .foregroundColor(color)
+            var clipped = canvas
+            clipped.clip(to: path)
+            clipped.clip(to: Path(labelBox))
+            clipped.draw(text, at: geometry.labelBottomRight, anchor: .bottomTrailing)
         }
     }
 

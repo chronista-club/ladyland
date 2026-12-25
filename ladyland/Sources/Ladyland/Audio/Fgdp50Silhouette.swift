@@ -19,74 +19,87 @@ enum Fgdp50Silhouette {
     /// 実機 CAD 外接矩形のアスペクト比（幅 / 高さ = `164.189 / 113.300`）
     static let aspectRatio: CGFloat = 1.4492
 
+    /// パッド右下単一ラベルスロットの表示優先順（`Finger Sampler 50` / `Drum Pad Orbits` 共通）:
+    /// 1. `FLOW` モード上段 `A1–A8` → `pad.flowTitle`（`SOURCE` 等）
+    /// 2. サンプル割当済み（`sourceName` 非空）→ `sourceName`（`K` → `Kick` 等）
+    /// 3. 未割当 → 公式 Pad 名（`A1`〜`K` / `P1`〜`P16` / `PAD 1`〜`8`）
+    enum PadLabelKind: Equatable, Sendable {
+        case flowRole
+        case sample
+        case padID
+    }
+
+    static func resolvePadLabel(
+        pad: FgdpPadID?,
+        fallbackLabel: String,
+        flowMode: Bool,
+        sourceName: String?
+    ) -> (text: String, kind: PadLabelKind) {
+        if flowMode, let pad, pad.isTopRow, let role = pad.flowTitle {
+            return (role, .flowRole)
+        }
+        if let name = sourceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return (name, .sample)
+        }
+        return (fallbackLabel, .padID)
+    }
+
     /// `Drum Pad Orbits` のパッド内レイアウト（**テキスト OFF 基準の重心ど真ん中・フル半径、0.0pt シフト不変**）
     struct PadOrbitGeometry: Equatable, Sendable {
         let orbitCenter: CGPoint
         let orbitRadius: CGFloat
-        let roleCenter: CGPoint
-        let roleFontSize: CGFloat
-        let groundFontSize: CGFloat
-        let groundBottomRight: CGPoint
+        let labelFontSize: CGFloat
+        let labelBottomRight: CGPoint
+        let labelMaxWidth: CGFloat
     }
 
     static func orbitGeometry(
         center: CGPoint,
         bottomRight: CGPoint,
+        bottomRightMaxWidth: CGFloat,
         padHeight: CGFloat,
         baseRadius: CGFloat
     ) -> PadOrbitGeometry {
         let h = max(1, padHeight)
-        let groundFontSize = max(6.0, min(9.0, h * 0.145))
-        let roleFontSize = max(5.5, min(8.5, h * 0.18))
+        let labelFontSize = max(6.0, min(9.0, h * 0.145))
         return PadOrbitGeometry(
             orbitCenter: center,
             orbitRadius: max(4, baseRadius),
-            roleCenter: center,
-            roleFontSize: roleFontSize,
-            groundFontSize: groundFontSize,
-            groundBottomRight: bottomRight
+            labelFontSize: labelFontSize,
+            labelBottomRight: bottomRight,
+            labelMaxWidth: max(12, bottomRightMaxWidth)
         )
     }
 
     /// `Finger Sampler 50` のパッド内レイアウト（ローカル座標系、**テキスト OFF 基準・0.0pt シフト不変**）。
     /// - 緑の発音レベル LED ドット: 内側左上隅 `topLeftAnchor`
-    /// - 図テキスト（サンプル名 / FLOW 役割名）: 面積重心ど真ん中 `center`
-    /// - 地側刻印（`A1`〜`K`）: 内側右下隅 `bottomRightAnchor`
+    /// - 単一ラベルスロット（役割名 > サンプル名 > Pad ID）: 内側右下隅 `bottomRightAnchor`
     struct SamplerPadGeometry: Equatable, Sendable {
         let ledDiameter: CGFloat
         let ledCenter: CGPoint
-        let figureFontSize: CGFloat
-        let figureCenter: CGPoint
-        let groundFontSize: CGFloat
-        let groundBottomRight: CGPoint
-        let labelWidth: CGFloat
+        let labelFontSize: CGFloat
+        let labelBottomRight: CGPoint
+        let labelMaxWidth: CGFloat
     }
 
     static func samplerPadGeometry(
         for pad: FgdpPadID,
         bounds: CGRect,
-        center: CGPoint,
         topLeft: CGPoint,
         bottomRight: CGPoint,
-        padHeight: CGFloat,
-        inradius: CGFloat
+        bottomRightMaxWidth: CGFloat
     ) -> SamplerPadGeometry {
-        let localCenter = CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY)
         let localTopLeft = CGPoint(x: topLeft.x - bounds.minX, y: topLeft.y - bounds.minY)
         let localBottomRight = CGPoint(x: bottomRight.x - bounds.minX, y: bottomRight.y - bounds.minY)
         let isNarrow = pad == .t2 || pad == .t3 || pad == .t4 || pad == .t5
         let ledDiameter: CGFloat = 5.0
-        let groundFontSize: CGFloat = pad.isTopRow ? 6.0 : (isNarrow ? 6.0 : 7.0)
-        let figureFontSize: CGFloat = pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
-        let labelWidth = max(24, pad == .k || pad == .s1 ? bounds.width * 0.72 : (isNarrow ? bounds.width * 0.86 : inradius * 2.1))
+        let labelFontSize: CGFloat = pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
         return SamplerPadGeometry(
             ledDiameter: ledDiameter,
             ledCenter: CGPoint(x: localTopLeft.x + ledDiameter * 0.5, y: localTopLeft.y + ledDiameter * 0.5),
-            figureFontSize: figureFontSize,
-            figureCenter: localCenter,
-            groundFontSize: groundFontSize,
-            groundBottomRight: localBottomRight,
-            labelWidth: labelWidth
+            labelFontSize: labelFontSize,
+            labelBottomRight: localBottomRight,
+            labelMaxWidth: max(14, bottomRightMaxWidth)
         )
     }
 
@@ -114,6 +127,9 @@ enum Fgdp50Silhouette {
         let topRight: CGPoint
         let bottomLeft: CGPoint
         let bottomRight: CGPoint
+        /// 右下／左下アンカーの `y` 位置における輪郭内の有効ラベル幅（正規化幅）
+        let bottomRightMaxWidth: CGFloat
+        let bottomLeftMaxWidth: CGFloat
 
         init(inradius: CGFloat, segments: [Segment]) {
             self.inradius = inradius
@@ -130,6 +146,8 @@ enum Fgdp50Silhouette {
             self.topRight = corners.topRight
             self.bottomLeft = corners.bottomLeft
             self.bottomRight = corners.bottomRight
+            self.bottomRightMaxWidth = corners.bottomRightMaxWidth
+            self.bottomLeftMaxWidth = corners.bottomLeftMaxWidth
         }
 
         private static func xSpan(_ points: [CGPoint], atY y: CGFloat) -> (left: CGFloat, right: CGFloat)? {
@@ -148,40 +166,74 @@ enum Fgdp50Silhouette {
             return (left, right)
         }
 
-        /// 水平スキャン線で異形輪郭の内側四隅（`topLeft / topRight / bottomLeft / bottomRight`）を算出する
+        /// 水平スキャン線で異形輪郭の内側四隅と右下／左下有効幅を算出する。
+        /// 下端は「半文字＋枠線マージン分（`minBottomMargin = 0.016`）」浮かせる。
         private static func computeInnerCorners(
             _ segments: [Segment],
             boundingBox box: CGRect
-        ) -> (topLeft: CGPoint, topRight: CGPoint, bottomLeft: CGPoint, bottomRight: CGPoint) {
+        ) -> (
+            topLeft: CGPoint, topRight: CGPoint,
+            bottomLeft: CGPoint, bottomRight: CGPoint,
+            bottomRightMaxWidth: CGFloat, bottomLeftMaxWidth: CGFloat
+        ) {
             let points = flatten(segments, stepsPerCurve: 32)
             let h = box.height
-            let xInset: CGFloat = 0.008
+            let xInset: CGFloat = 0.011
             let dy: CGFloat = 0.021
-            var bestBR = CGPoint(x: box.maxX - xInset, y: box.maxY - xInset)
+            let bottomPad: CGFloat = 0.008
+            let minBottomMargin: CGFloat = 0.016
+            let ybStart = box.minY + 0.45 * h
+            let ybEnd = max(ybStart, box.maxY - minBottomMargin)
+            let fallbackWidth = max(0.02, box.width - 2 * xInset)
+
+            var bestBR = CGPoint(x: box.maxX - xInset, y: ybEnd)
             var bestBRScore = -CGFloat.greatestFiniteMagnitude
-            var bestBL = CGPoint(x: box.minX + xInset, y: box.maxY - xInset)
+            var bestBRWidth = fallbackWidth
+            var bestBL = CGPoint(x: box.minX + xInset, y: ybEnd)
             var bestBLScore = -CGFloat.greatestFiniteMagnitude
+            var bestBLWidth = fallbackWidth
+            var bestBRWide: (point: CGPoint, score: CGFloat, width: CGFloat)?
+            var bestBLWide: (point: CGPoint, score: CGFloat, width: CGFloat)?
             var bestTL = CGPoint(x: box.minX + xInset, y: box.minY + xInset)
             var bestTLScore = -CGFloat.greatestFiniteMagnitude
             var bestTR = CGPoint(x: box.maxX - xInset, y: box.minY + xInset)
             var bestTRScore = -CGFloat.greatestFiniteMagnitude
 
-            for step in 0...46 {
-                let yb = box.minY + (0.50 + 0.46 * CGFloat(step) / 46.0) * h
-                if let s0 = xSpan(points, atY: yb), let s1 = xSpan(points, atY: yb - dy) {
-                    let xl = max(s0.left, s1.left) + xInset
-                    let xr = min(s0.right, s1.right) - xInset
-                    if xr > xl {
+            for step in 0...48 {
+                let yb = ybStart + (ybEnd - ybStart) * CGFloat(step) / 48.0
+                if let sLo = xSpan(points, atY: yb + bottomPad),
+                   let s0 = xSpan(points, atY: yb),
+                   let s1 = xSpan(points, atY: yb - dy) {
+                    let xr = min(sLo.right, s0.right, s1.right) - xInset
+                    let xl = max(sLo.left, s0.left, s1.left) + xInset
+                    // ラベル文字高さ帯 `[yb - dy, yb]` の有効幅（下端コーナー曲線で右端を先に縛った値）
+                    let textLeftForR = max(s0.left, s1.left) + xInset
+                    let textRightForL = min(s0.right, s1.right) - xInset
+                    if xr > textLeftForR {
+                        let wR = xr - textLeftForR
                         let scoreR = xr + 1.4 * yb
-                        if scoreR > bestBRScore { bestBRScore = scoreR; bestBR = CGPoint(x: xr, y: yb) }
+                        if scoreR > bestBRScore {
+                            bestBRScore = scoreR; bestBR = CGPoint(x: xr, y: yb); bestBRWidth = wR
+                        }
+                        if wR >= 0.055 && (bestBRWide == nil || scoreR > bestBRWide!.score) {
+                            bestBRWide = (CGPoint(x: xr, y: yb), scoreR, wR)
+                        }
+                    }
+                    if textRightForL > xl {
+                        let wL = textRightForL - xl
                         let scoreL = (1 - xl) + 1.4 * yb
-                        if scoreL > bestBLScore { bestBLScore = scoreL; bestBL = CGPoint(x: xl, y: yb) }
+                        if scoreL > bestBLScore {
+                            bestBLScore = scoreL; bestBL = CGPoint(x: xl, y: yb); bestBLWidth = wL
+                        }
+                        if wL >= 0.055 && (bestBLWide == nil || scoreL > bestBLWide!.score) {
+                            bestBLWide = (CGPoint(x: xl, y: yb), scoreL, wL)
+                        }
                     }
                 }
-                let yt = box.minY + (0.04 + 0.46 * CGFloat(step) / 46.0) * h
+                let yt = box.minY + (0.04 + 0.46 * CGFloat(step) / 48.0) * h
                 if let s0 = xSpan(points, atY: yt), let s1 = xSpan(points, atY: yt + dy) {
-                    let xl = max(s0.left, s1.left) + xInset
-                    let xr = min(s0.right, s1.right) - xInset
+                    let xl = max(s0.left, s1.left) + 0.008
+                    let xr = min(s0.right, s1.right) - 0.008
                     if xr > xl {
                         let scoreL = (1 - xl) + 1.4 * (1 - yt)
                         if scoreL > bestTLScore { bestTLScore = scoreL; bestTL = CGPoint(x: xl, y: yt) }
@@ -190,7 +242,9 @@ enum Fgdp50Silhouette {
                     }
                 }
             }
-            return (bestTL, bestTR, bestBL, bestBR)
+            if let wide = bestBRWide { bestBR = wide.point; bestBRWidth = wide.width }
+            if let wide = bestBLWide { bestBL = wide.point; bestBLWidth = wide.width }
+            return (bestTL, bestTR, bestBL, bestBR, bestBRWidth, bestBLWidth)
         }
 
         /// Bezier 輪郭を 32 分割ポリゴン化し、Green の定理で面積重心を厳密に算出する
@@ -413,6 +467,13 @@ enum Fgdp50Silhouette {
             ? CGPoint(x: 1 - contour.bottomLeft.x, y: contour.bottomLeft.y)
             : contour.bottomRight
         return CGPoint(x: rect.minX + normalized.x * rect.width, y: rect.minY + normalized.y * rect.height)
+    }
+
+    /// 盤面 `rect` 内の右下隅ラベル有効幅（`mirrored == true` は下部 18 パッドで `bottomLeftMaxWidth` を返す）
+    static func bottomRightMaxWidth(for pad: FgdpPadID, in rect: CGRect, mirrored: Bool = false) -> CGFloat {
+        let contour = contour(for: pad)
+        let flip = mirrored && !pad.isTopRow
+        return (flip ? contour.bottomLeftMaxWidth : contour.bottomRightMaxWidth) * rect.width
     }
 
     /// 盤面 `rect` 内の内側左上隅アンカー（`mirrored == true` は下部 18 パッドで `topRight` を反転）

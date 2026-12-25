@@ -166,6 +166,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     // （呼び出し箇所はすべてロック外。NSLock は再入できない）
     private var onStateChangedStorage: (() -> Void)?
     private var onTransportStorage: ((FlowTransportAction) -> Void)?
+    /// `.transport` 通知の追い越し防止（ロック順は常に `transportDeliveryLock -> lock` の単方向のみ）
+    private let transportDeliveryLock = NSLock()
     private var onLocalControlChangedStorage: ((Bool) -> Void)?
     private var fgdpOutputStorage: ([UInt8]) -> Bool = LadyMultiSampler.sendToFingerDrumPad
 
@@ -752,6 +754,14 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         notifyParameters()
     }
 
+    /// パッドに割り当てられたソースの表示名（未割当なら nil）
+    func sourceName(for pad: FgdpPadID) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let zone = zoneIndexLocked(for: pad).map({ zones[$0] }),
+              let slot = slotLocked(for: zone.sourceKey) else { return nil }
+        return sources[slot]?.name
+    }
+
     var focusedPad: FgdpPadID? {
         lock.lock(); defer { lock.unlock() }
         return flow.focusedPad
@@ -1000,8 +1010,19 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             case let .retrigger(pad, velocity):
                 retrigger(pad, velocity: velocity)
             case let .transport(action):
-                let handler = onTransport  // ロック下で取り出し、ロック外で呼ぶ
-                handler?(action)
+                // ロック順: transportDeliveryLock -> lock（追い越し・デッドロックを同時に防ぐ）
+                transportDeliveryLock.lock()
+                lock.lock()
+                let handler = onTransportStorage
+                let resolved: FlowTransportAction
+                if case .eraseHeld = action {
+                    resolved = .eraseHeld(flow.isEraseHeld)
+                } else {
+                    resolved = action
+                }
+                lock.unlock()
+                handler?(resolved)
+                transportDeliveryLock.unlock()
             case .modeChanged:
                 break
             case let .focus(pad):

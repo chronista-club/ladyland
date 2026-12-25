@@ -21,14 +21,14 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 2. 視覚・UX の拘束（Calm Hardware Orbit）
 
-1. **物理配置と 1:1（公式 PDF 純正 CAD ベクター輪郭）**: 盤面は `FGDP-50`（公式 PDF `fgdp50_ja_om_a0.pdf` p.1 の 26 パッド Bezier 輪郭を `Fgdp50Silhouette` に共通化。`aspectRatio = 1.4492`、同心円扇形のスマイルカーブ。`Drum Pad Orbits` と `Finger Sampler 50` の両方が同じベクター輪郭・内接円中心・内接円半径を使う）、`4×4`（36–51、MPC 流で左下 = 36）、`4×2`（LPD8 PROG 1：上段 44–47 / 下段 40–43）。`Right / Left` 反転は下部 18 だけ（`A1–A8` は固定）。
+1. **物理配置と 1:1（公式 PDF 純正 CAD ベクター輪郭）**: 盤面は `FGDP-50`（公式 PDF `fgdp50_ja_om_a0.pdf` p.1 の 26 パッド Bezier 輪郭を `Fgdp50Silhouette` に共通化。`aspectRatio = 1.4492`、同心円扇形のスマイルカーブ。`Drum Pad Orbits` と `Finger Sampler 50` の両方が同じベクター輪郭・面積重心・内接円半径を使う）、`4×4`（36–51、MPC 流で左下 = 36）、`4×2`（LPD8 PROG 1：上段 44–47 / 下段 40–43）。`Right / Left` 反転は下部 18 だけ（`A1–A8` は固定）。
 2. **自動選択**: 接続中の MIDI ソースに `"Finger Drum Pad"` が居れば `FGDP-50`、`LPD8` だけなら `4×2`。手で選んだら文書に保存され、以後はそれを守る（`DrumOrbitDocument.layout == nil` の間だけ自動）。
 3. **静謐トーン（必須）**:
    - パッドの面・外枠は発音で**点滅させない**。寸法（scale = 1.0）も色も静止。選択は外枠の色、ERASE の対象は赤い破線で**静的に**示すだけ。
    - **案 A（全レイアウト共通 — FGDP-50 / 4×4 / 4×2）**: 左盤面では **パターン（打点）が登録されているパッド（`!orbit.isIdle`、かつ `!(flowMode && cell.fgdpPad?.isTopRow == true)`）にだけ** **針なし静止オービット円**（細い静止リング・12 時小目盛・打点ドット。発音した打点ドットの輝度 `opacity` だけが 180ms で減衰点灯）を描画する。
    - **時計の針（`needle` 線）の廃止**: 左盤面は常時静止し、右インスペクタの拡大 `bigRing` も中心から伸びる針を描かず、再生中かつ `!orbit.isIdle` のときだけ円周上を滑る控えめな位相ビーズ（半径 `2.75pt`）を置く。
-   - **パッド記号＝内側右下隅・地側の刻印（テキスト OFF 基準の重心ど真ん中レイアウト）**: テキスト OFF 時の最適配置を基準とし、`Drum Pad Orbits` の静止オービット円は常に面積重心 `center` にフル半径（FGDP-50 は `inradius * 0.58`、4×4 / 4×2 は `min(w, h) * 0.34`）、`Finger Sampler 50` の緑 LED ドットは内側左上隅 `topLeftAnchor`、サンプル名 / `FLOW` 役割名は面積重心 `center` に固定する。テキスト ON 時はパッド識別名（`A1–K`, `P1–P16`, `PAD 1–8`、地＝`textTertiary.opacity(0.45)`）を各パッド輪郭の**内側右下隅 `bottomRightAnchor`**（異形 Bezier 輪郭のスキャン線交点から算出。左利き反転 `mirrored == true` は下部 18 パッドで `bottomLeft` / `topRight` を鏡像反転）へ逃がす。
-   - **盤面テキスト表示トグル（再配置ゼロ不変条件）**: `@AppStorage("ladyland.padSurface.showLabels")`（既定 `true`）で両画面の盤面テキスト（地刻印＋サンプル名 / `FLOW` 役割名）の表示を一括切替できる。`Fgdp50Silhouette.orbitGeometry` / `samplerPadGeometry` の座標・半径計算は `showPadLabels` に一切依存せず、`LadyMultiSamplerView` は `.opacity(...)` 切替するため、切替時も全非テキスト要素の移動量は **0.0pt**。ツールチップ・操作 UI の文字は維持する。
+   - **単一右下ラベルスロット（半文字マージン上＋サンプル名への置換）**: パッド内テキストは**内側右下隅 `bottomRightAnchor` の 1 箇所のみ**（中央テキストは置かない）。優先順は ① `FLOW` 上段 `A1–A8` → 役割名（`SOURCE` 等）② サンプル割当済み → サンプル名（`K` → `Kick` 等。`Drum Pad Orbits` でも同トラックの `LadyMultiSampler` を参照）③ 未割当 → 公式 Pad 名（`A1–K`, `P1–P16`, `PAD 1–8`）。下端は半文字＋枠線マージン分（正規化 `0.016` 以上）内側へ浮かせ、右寄せでその `y` の有効幅 `bottomRightMaxWidth` に収めてクリップ／省略する。左利き反転 `mirrored == true` は下部 18 パッドで `bottomLeft` / `topRight` と幅を鏡像反転する。
+   - **盤面テキスト表示トグル（再配置ゼロ不変条件）**: `@AppStorage("ladyland.padSurface.showLabels")`（既定 `true`）で両画面の単一右下ラベルの表示を一括切替できる。非テキスト要素（`Drum Pad Orbits` の面積重心フル半径オービット円 `inradius * 0.58` / 矩形 `min(w, h) * 0.34`、`Finger Sampler 50` の内側左上隅 LED ドット、パッド枠）は **0.0pt シフト**。ツールチップ・操作 UI の文字は維持する。
 4. **角**: ツールバー帯・左右ペイン境界・FocusGroup 外枠は直角 `0pt`。角丸はクリックできるボタン・パッド・周期ピルだけ（design/20 §1 と同じ規律）。
 
 ## 3. 純粋モデル（`DrumOrbitModel.swift`）
@@ -45,7 +45,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - **標準プロファイル**: Kit = 素の `P01 Maple` + Trigger = **`P07 Normal Rx`**（26 パッド完全独立連番 `36...61`）。`FgdpPadMap.p01NormalTx`（22 音 GM、対称 4 組共有）も定数として保持し、`SamplerTopBar` の `Pad Map` ▾ メニューからサンプル・音作りを保ったまま 1 クリックで張り替えられる（`LadyMultiSampler.applyPadMap`）。既存保存スロットも `Pad Map ▾ → P07 Normal Rx (26 Pads)` で 1 クリック移行でき、`Drum Pad Orbits` の打点は MIDI ノート番号で管理される。
   - ⚠️ `P01 Normal Tx` 選択時は左右対称 4 組（`H1=H3=42`, `T1=T6=43`, `T2=T5=47`, `T3=T4=48`）の共有ノートで両パッドの Zone が重なって鳴る仕様。
   - ⚠️ `Pad Learn` の 26 パッド独立学習は `P07 Normal Rx` 用。実機が `P01 Normal Tx`（22 音）のままだと重複ノートスキップにより完走しない。
-- **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0 を `lnx` の 3-byte 単一メッセージ制約に従い **16 通順次** 自動送信し、全通完走・接続維持時のみ完了扱いとする。終了時は `AppState.prepareForTermination()` で `midiUse.stop()` より**前に** CC 122 = 127 を送り切る（lease 解放直前 `onBeforeRelease` でも復帰）。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`（手動トグルの Off は自動復帰対象に混ぜない）。
+- **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0 を `lnx` の 3-byte 単一メッセージ制約に従い **16 通順次** 自動送信し、全通完走・接続維持時のみ完了扱いとする。終了時（`prepareForTermination`）および Ladyland 内で FGDP-50 を無効化する直前（`setEnabled(false)` 前、`Active` lease 中の `onWillDisable`）に CC 122 = 127 で復帰する（他アプリからの強制 takeover や USB 抜去時は `lnx` が先に `Active` 権限を閉じるため送信対象外）。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`（手動トグルの Off は自動復帰対象に混ぜない）。
 - **シーケンサー発音の `LLMSMIDIDirect` 分離**: `DrumOrbitController` と `PatternStoryController` の発音は `InstrumentSlot.sendMIDI(..., fromSequencer: true)` → `LadyMultiSampler.sendDirectMIDI`（`LLMSMIDIDirect`）でゲート非経由にし、時間駆動 `aumi` の非同期クロック排出（`PreRender` / `tickRenderQuantum`）も `LadyMultiSampler` では常に `LLMSMIDIDirect`（発音専用）へ流す。`Pad Learn`・割当待機・`FLOW` 操作子は物理パッドの即時入力のみが駆動する。
 - **`Pad Learn` 防御と `LinkGroup` 同時ゴースト抑止**: `SP303Flow` の学習中は (a) 直前打鍵から 80ms 未満の同時バーストと (b) 同一セッションで既割当のノートを無視する。`FLOW` モードでは `P01 Maple` 工場 ROM の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）に備え、`LLMultiSampler.mm` の `msPush`（発音・制御リングともスキップ）と `DrumOrbitController.padInput`（Overdub / Last-Hit 除外）の両方で「操作子打鍵から 8ms 以内・完全同一ベロシティの別ノート」を抑止する。
 - **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（既定 `P07 Normal Rx`、または `Pad Learn` 済み）に従う。

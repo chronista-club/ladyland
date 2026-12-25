@@ -935,6 +935,25 @@ struct LadyMultiSamplerAUTests {
         #expect(LLMSActiveVoices(sampler.kernel) == 0)
     }
 
+    @Test("CC123（All Notes Off）後は suppressedNoteOns がクリアされ次の通常 Note Off がボイスを閉じる")
+    func cc123ClearsSuppressedGhostNoteOffCounter() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.updateZone(for: .h1) { $0.triggerMode = .gate; $0.release = 0.005 }
+        // ゴースト Note On だけ発生（対応する Note Off が届かない状況）
+        midi(sampler, [0x99, note(.a1), 100, 0x99, note(.h1), 100])
+        // CC123 で全消音 → suppressedNoteOns をリセット
+        midi(sampler, [0xB9, 123, 0])
+        _ = render(sampler.kernel, frames: Int(rate * 0.05))
+        // 新しく H1 を保持して通常の Note Off を送ると、ゴースト扱いされず即座にリリースして閉じる
+        midi(sampler, [0x99, note(.h1), 90])
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        midi(sampler, [0x99, note(.h1), 0])
+        _ = render(sampler.kernel, frames: Int(rate * 0.1))
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+    }
+
     @Test("A5 ERASE 押下中の applyPadMap / startPadLearn は eraseHeld(false) を通知して張り付きを防ぐ")
     func eraseReleasedOnPadMapChangeAndLearn() throws {
         let sampler = try makeSampler()
@@ -998,22 +1017,30 @@ struct LadyMultiSamplerAUTests {
         defer { try? FileManager.default.removeItem(at: okDir) }
         let okApp = AppState(supportDirectory: okDir)
         var okSent: [[[UInt8]]] = []
+        var restoreSucceeds = false
         okApp.fgdpIsConnectedForTest = { true }
         okApp.fgdpControlSender = { messages in
             okSent.append(messages)
-            return true
+            return messages == FgdpLocalControl.frames(localOn: false) ? true : restoreSucceeds
         }
         await okApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
         #expect(okApp.fgdpAutoLocalOffApplied)
         #expect(!okApp.fgdpLocalControlOn)
+        // Local On 復帰が失敗したときは成功扱いへ偽装せずフラグを保持
+        let failedRestore = await okApp.restoreFGDPAutoLocalControlOnIfNeeded(environment: [:])
+        #expect(!failedRestore)
+        #expect(okApp.fgdpAutoLocalOffApplied)
+        #expect(!okApp.fgdpLocalControlOn)
+        // 復帰成功時に初めてフラグと UI が戻る
+        restoreSucceeds = true
         await okApp.prepareForTermination(environment: [:])
-        #expect(okSent.count == 2)
-        #expect(okSent[1] == FgdpLocalControl.frames(localOn: true))
+        #expect(okSent.count == 3)
+        #expect(okSent[2] == FgdpLocalControl.frames(localOn: true))
         #expect(!okApp.fgdpAutoLocalOffApplied)
         #expect(okApp.fgdpLocalControlOn)
         #expect(okApp.fgdpTerminating)
         await okApp.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
-        #expect(okSent.count == 2)
+        #expect(okSent.count == 3)
     }
 
     @Test("自動 Local Control Off: await 中に prepareForTermination が走っても完了待ち後に Local On が必ず送られ再送されない")
@@ -1111,26 +1138,23 @@ struct LadyMultiSamplerAUTests {
         #expect(anchor.hitTest(NSPoint(x: 12, y: 12)) == nil)
     }
 
-    @Test("SamplerTopBar / 盤面テキスト表示トグル: サンプル名の有無に関わらず LED と刻印の座標が不変（0.0pt シフト）")
+    @Test("SamplerTopBar / 盤面テキスト表示トグル: サンプル名の有無に関わらず LED と単一右下ラベルの座標が不変（0.0pt シフト）")
     func samplerPadGeometryIsInvariantToLabelContent() {
         let area = Fgdp50Silhouette.fittedRect(in: CGSize(width: 404, height: 280))
-        // 最も背が低い A1 と、最も幅が狭い T3 を含め全 26 パッドで境界内・重心整合・四隅配置を確認
+        // 最も背が低い A1 と、最も幅が狭い T3 を含め全 26 パッドで境界内・四隅配置を確認
         for pad in FgdpPadID.allCases {
             let bounds = Fgdp50Silhouette.bounds(for: pad, in: area)
-            let center = Fgdp50Silhouette.center(for: pad, in: area)
             let topLeft = Fgdp50Silhouette.topLeftAnchor(for: pad, in: area)
             let bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area)
-            let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
-            let inradius = Fgdp50Silhouette.inradius(for: pad, in: area)
+            let maxWidth = Fgdp50Silhouette.bottomRightMaxWidth(for: pad, in: area)
             let g = Fgdp50Silhouette.samplerPadGeometry(
-                for: pad, bounds: bounds, center: center,
-                topLeft: topLeft, bottomRight: bottomRight,
-                padHeight: max(1, span.bottom - span.top), inradius: inradius
+                for: pad, bounds: bounds, topLeft: topLeft,
+                bottomRight: bottomRight, bottomRightMaxWidth: maxWidth
             )
-            #expect(g.figureCenter == CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY))
-            #expect(g.ledCenter.x < g.groundBottomRight.x)
-            #expect(g.ledCenter.y < g.groundBottomRight.y)
-            #expect(g.groundBottomRight.x <= bounds.width && g.groundBottomRight.y <= bounds.height)
+            #expect(g.ledCenter.x < g.labelBottomRight.x)
+            #expect(g.ledCenter.y < g.labelBottomRight.y)
+            #expect(g.labelBottomRight.x <= bounds.width && g.labelBottomRight.y <= bounds.height)
+            #expect(g.labelMaxWidth > 0)
         }
     }
 

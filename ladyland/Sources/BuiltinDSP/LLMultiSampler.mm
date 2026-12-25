@@ -504,6 +504,10 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
                 msPushControl(s, 2, a, b, 1, channel, nowNs);
             }
         }
+        if (kind == 0xb0 && (a == 120 || a == 123)) {
+            std::memset(s->suppressedNoteOns, 0, sizeof(s->suppressedNoteOns));
+            s->hasLastFlowControl = false;
+        }
         if (!toVoice) return true;
         if (kind != 0x80 && kind != 0x90 && kind != 0xa0 && kind != 0xb0) return true;
         if (w - r >= msQueueSize) { s->dropped.fetch_add(1); LLMSSilence(s); return false; }

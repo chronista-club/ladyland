@@ -134,18 +134,24 @@ struct LadyMultiSamplerView: View {
         let learning = snap.learningPad == info.pad
         let control = snap.mode == .flow && info.pad.isTopRow
         let bounds = Fgdp50Silhouette.bounds(for: info.pad, in: area)
-        let center = Fgdp50Silhouette.center(for: info.pad, in: area)
         let topLeft = Fgdp50Silhouette.topLeftAnchor(for: info.pad, in: area)
         let bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: info.pad, in: area)
-        let span = Fgdp50Silhouette.verticalSpan(for: info.pad, in: area)
-        let inradius = Fgdp50Silhouette.inradius(for: info.pad, in: area)
+        let maxWidth = Fgdp50Silhouette.bottomRightMaxWidth(for: info.pad, in: area)
         let localOrigin = CGPoint(x: area.minX - bounds.minX, y: area.minY - bounds.minY)
         let localPath = Fgdp50Silhouette.path(for: info.pad, in: CGRect(origin: localOrigin, size: area.size))
         let geometry = Fgdp50Silhouette.samplerPadGeometry(
-            for: info.pad, bounds: bounds, center: center,
-            topLeft: topLeft, bottomRight: bottomRight,
-            padHeight: max(1, span.bottom - span.top), inradius: inradius
+            for: info.pad, bounds: bounds, topLeft: topLeft,
+            bottomRight: bottomRight, bottomRightMaxWidth: maxWidth
         )
+        let resolved = Fgdp50Silhouette.resolvePadLabel(
+            pad: info.pad, fallbackLabel: info.pad.rawValue,
+            flowMode: snap.mode == .flow, sourceName: info.sourceName
+        )
+        let labelColor: Color = switch resolved.kind {
+        case .flowRole: theme.textSecondary.opacity(0.85)
+        case .sample: theme.textPrimary.opacity(0.85)
+        case .padID: theme.textTertiary.opacity(0.45)
+        }
         return Button { sampler.focus(info.pad) } label: {
             ZStack(alignment: .topLeading) {
                 localPath.fill(control ? theme.surfaceBgSubtle : theme.surfaceBgBase)
@@ -158,24 +164,21 @@ struct LadyMultiSamplerView: View {
                     .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
                     .frame(width: geometry.ledDiameter, height: geometry.ledDiameter)
                     .position(geometry.ledCenter)
-                // 図（Figure）: 役割 / サンプル名（面積重心ど真ん中 + opacity 切替で再配置ゼロ）
-                Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
-                    .font(.system(size: geometry.figureFontSize, weight: .medium))
-                    .foregroundColor(control ? theme.textSecondary : theme.textTertiary)
+                // 単一右下ラベルスロット（優先順: FLOW 役割名 > サンプル名 > Pad ID、0.0pt シフト不変）
+                Text(resolved.text)
+                    .font(.system(size: geometry.labelFontSize, weight: resolved.kind == .padID ? .semibold : .medium))
+                    .foregroundColor(labelColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(width: geometry.labelWidth)
-                    .opacity(showPadLabels ? 1 : 0)
-                    .position(geometry.figureCenter)
-                // 地（Ground）: ハードウェア盤面のシルク刻印（内側右下隅 + opacity 切替で再配置ゼロ）
-                Text(info.pad.rawValue)
-                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
-                    .foregroundColor(theme.textTertiary.opacity(0.45))
-                    .lineLimit(1)
-                    .frame(width: geometry.groundBottomRight.x, height: geometry.groundBottomRight.y, alignment: .bottomTrailing)
+                    .frame(width: geometry.labelMaxWidth, alignment: .trailing)
+                    .offset(
+                        x: geometry.labelBottomRight.x - geometry.labelMaxWidth,
+                        y: geometry.labelBottomRight.y - geometry.labelFontSize - 2
+                    )
                     .opacity(showPadLabels ? 1 : 0)
             }
             .frame(width: bounds.width, height: bounds.height)
+            .clipShape(localPath)
             .contentShape(localPath)
         }
         .buttonStyle(.plain)

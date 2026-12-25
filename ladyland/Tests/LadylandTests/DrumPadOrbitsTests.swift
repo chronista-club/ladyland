@@ -214,41 +214,59 @@ struct DrumOrbitLayoutTests {
         #expect(abs(Fgdp50Silhouette.contour(for: .k).bottomY - 1.0) < 0.005)
     }
 
-    @Test("盤面テキスト OFF 基準最適レイアウト: 重心オービット円と内側四隅アンカー（通常・左利き反転）が輪郭内に収まり十分な余白を持つ")
+    @Test("単一右下ラベルスロット（半文字上マージン・サンプル名置換・反転対応）と重心オービット円のクリアランス")
     func zeroReflowPadGeometry() {
         let area = Fgdp50Silhouette.fittedRect(in: CGSize(width: 404, height: 280))
         #expect(Fgdp50Silhouette.showLabelsStorageKey == "ladyland.padSurface.showLabels")
+        // ラベル優先順: FLOW 上段役割 > サンプル名 > Pad ID
+        let flowRole = Fgdp50Silhouette.resolvePadLabel(pad: .a1, fallbackLabel: "A1", flowMode: true, sourceName: "Cowbell")
+        #expect(flowRole.text == "SOURCE" && flowRole.kind == .flowRole)
+        let sample = Fgdp50Silhouette.resolvePadLabel(pad: .k, fallbackLabel: "K", flowMode: true, sourceName: "Kick")
+        #expect(sample.text == "Kick" && sample.kind == .sample)
+        let playTop = Fgdp50Silhouette.resolvePadLabel(pad: .a1, fallbackLabel: "A1", flowMode: false, sourceName: "Cowbell")
+        #expect(playTop.text == "Cowbell" && playTop.kind == .sample)
+        let fallback = Fgdp50Silhouette.resolvePadLabel(pad: .k, fallbackLabel: "K", flowMode: true, sourceName: nil)
+        #expect(fallback.text == "K" && fallback.kind == .padID)
+        let blankFallback = Fgdp50Silhouette.resolvePadLabel(pad: .k, fallbackLabel: "K", flowMode: true, sourceName: "  ")
+        #expect(blankFallback.text == "K" && blankFallback.kind == .padID)
+
         for mirrored in [false, true] {
             for pad in FgdpPadID.allCases {
+                let c = Fgdp50Silhouette.contour(for: pad)
                 let path = Fgdp50Silhouette.path(for: pad, in: area, mirrored: mirrored).cgPath
                 let bounds = Fgdp50Silhouette.bounds(for: pad, in: area, mirrored: mirrored)
                 let center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: mirrored)
                 let topLeft = Fgdp50Silhouette.topLeftAnchor(for: pad, in: area, mirrored: mirrored)
                 let bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area, mirrored: mirrored)
+                let maxWidth = Fgdp50Silhouette.bottomRightMaxWidth(for: pad, in: area, mirrored: mirrored)
                 let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
                 let padHeight = max(1, span.bottom - span.top)
                 let inradius = Fgdp50Silhouette.inradius(for: pad, in: area)
-                // 内側四隅アンカーが実際の Bezier 輪郭内部に収まる（M1/C2/R2/T6 含む全 26 パッド・反転両対応）
+                // 半文字＋枠線マージン分、底辺からしっかり浮いている
+                #expect(c.boundingBox.maxY - c.bottomRight.y >= 0.0159, "\(pad): bottomRight margin too small")
+                #expect(c.boundingBox.maxY - c.bottomLeft.y >= 0.0159, "\(pad): bottomLeft margin too small")
+                #expect(maxWidth > 0)
+                // 内側四隅アンカーが実際の Bezier 輪郭内部に収まる
                 #expect(path.contains(topLeft), "\(pad) mirrored=\(mirrored): topLeft outside contour")
                 #expect(path.contains(bottomRight), "\(pad) mirrored=\(mirrored): bottomRight outside contour")
                 // Drum Pad Orbits 側: オービット円は重心ど真ん中・フル半径 0.58 で右下アンカーと十分なクリアランス
                 let orbit = Fgdp50Silhouette.orbitGeometry(
                     center: center, bottomRight: bottomRight,
+                    bottomRightMaxWidth: maxWidth,
                     padHeight: padHeight, baseRadius: inradius * 0.58
                 )
                 #expect(orbit.orbitCenter == center)
                 #expect(abs(orbit.orbitRadius - inradius * 0.58) < 1e-6)
                 let distToBR = hypot(bottomRight.x - center.x, bottomRight.y - center.y)
-                #expect(distToBR > orbit.orbitRadius + 8.0, "\(pad) mirrored=\(mirrored): insufficient orbit/label clearance (\(distToBR) vs \(orbit.orbitRadius))")
-                // Finger Sampler 50 側: LED は内側左上隅・図テキストは重心・地刻印は内側右下隅
+                #expect(distToBR > orbit.orbitRadius + 8.0, "\(pad) mirrored=\(mirrored): insufficient orbit/label clearance")
+                // Finger Sampler 50 側: LED は内側左上隅・単一ラベルスロットは内側右下隅
                 let sampler = Fgdp50Silhouette.samplerPadGeometry(
-                    for: pad, bounds: bounds, center: center,
-                    topLeft: topLeft, bottomRight: bottomRight,
-                    padHeight: padHeight, inradius: inradius
+                    for: pad, bounds: bounds, topLeft: topLeft,
+                    bottomRight: bottomRight, bottomRightMaxWidth: maxWidth
                 )
-                #expect(sampler.figureCenter == CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY))
-                #expect(sampler.ledCenter.x < sampler.groundBottomRight.x)
-                #expect(sampler.ledCenter.y < sampler.groundBottomRight.y)
+                #expect(sampler.ledCenter.x < sampler.labelBottomRight.x)
+                #expect(sampler.ledCenter.y < sampler.labelBottomRight.y)
+                #expect(sampler.labelMaxWidth > 0)
             }
         }
     }
