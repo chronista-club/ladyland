@@ -112,6 +112,8 @@ final class AppState: ObservableObject {
     private(set) var fgdpLocalControlOn = true
     /// ユーザーが手動で Local On に戻した間は `onSnapshot` で自動 Off を再送しない
     private var fgdpManualLocalOnOverride = false
+    /// 手動 Local Control On/Off 操作の単調増加世代（await 復帰後に古いトグルを打ち切る）
+    private var fgdpManualToggleRevision: UInt64 = 0
     private var fgdpConnectionGeneration: UInt64 = 0
     /// 直近の snapshot で FGDP-50 が見えていたか（再接続時の自動送信リセット用）
     private var wasFgdpConnected = false
@@ -2063,11 +2065,14 @@ final class AppState: ObservableObject {
             sampler.onLocalControlChanged = { [weak self] localOn in
                 Task { @MainActor in
                     guard let self else { return }
+                    self.fgdpManualToggleRevision &+= 1
+                    let rev = self.fgdpManualToggleRevision
                     self.fgdpLocalControlOn = localOn
                     if localOn {
                         self.fgdpManualLocalOnOverride = true
                         if let task = self.fgdpAutoLocalOffTask {
                             await task.value
+                            guard self.fgdpManualToggleRevision == rev, self.fgdpManualLocalOnOverride else { return }
                             if self.fgdpAutoLocalOffApplied || self.fgdpAutoLocalOffAttempted {
                                 await self.restoreFGDPAutoLocalControlOnIfNeeded()
                             }
