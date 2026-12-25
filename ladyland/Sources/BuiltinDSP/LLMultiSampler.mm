@@ -27,6 +27,8 @@ constexpr double stealSeconds = 0.0025;
 constexpr double auditionFadeSeconds = 0.005;
 /// OneShot の Decay がこれ以上なら「減衰なし」（素材の長さのまま鳴らす）
 constexpr float decayOff = 9.99f;
+/// FLOW モード操作子（A1–A8）直後の LinkGroup 同時ゴースト抑制窓（8ms）
+constexpr uint64_t msLinkGroupWindowNs = 8000000ULL;
 
 struct MSMessage { int64_t time; uint64_t generation; uint8_t status, a, b; bool relative; };
 bool msRelativeTime(int64_t time) { return time >= AUEventSampleTimeImmediate && time < 0; }
@@ -108,6 +110,11 @@ struct LLMultiSampler {
     std::atomic<const LLMSSource *> sources[LLMSMaxSources];
     std::atomic<uint8_t> roles[128];
     std::atomic<int> flowMode{0}, armPads{0}, learn{0};
+    // producer フラグ内で読み書きする（FLOW 操作子直後の LinkGroup 同時ゴースト抑止）
+    bool hasLastFlowControl = false;
+    uint64_t lastFlowControlNs = 0;
+    uint8_t lastFlowControlNote = 0;
+    uint8_t lastFlowControlVel = 0;
     MSMessage queue[msQueueSize];
     std::atomic<uint64_t> read{0}, write{0}, dropped{0};
     std::atomic_flag producer = ATOMIC_FLAG_INIT;
@@ -452,12 +459,29 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
     const bool flow = s->flowMode.load(std::memory_order_relaxed) != 0;
     const bool arm = s->armPads.load(std::memory_order_relaxed) != 0;
     const bool learn = s->learn.load(std::memory_order_relaxed) != 0;
+    const uint64_t nowNs = (gated && flow && !learn) ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
     msParseMIDI(bytes, length, [&](uint8_t status, uint8_t a, uint8_t b) {
         const uint8_t kind = status & 0xf0, channel = status & 15;
         bool toVoice = true;
         if (gated) {
             if (msIsNoteOn(status, b)) {
                 const uint8_t role = s->roles[a].load(std::memory_order_relaxed);
+                // 素の P01 Maple の LinkGroup（A1→H1, A4→S1, A7→A2）:
+                // FLOW 操作子直後 8ms 以内に同一ベロシティで届いた別ノートは発音も制御もスキップする
+                if (flow && !learn) {
+                    const bool isLinkGhost = s->hasLastFlowControl
+                        && a != s->lastFlowControlNote
+                        && b == s->lastFlowControlVel
+                        && nowNs >= s->lastFlowControlNs
+                        && (nowNs - s->lastFlowControlNs) <= msLinkGroupWindowNs;
+                    if (isLinkGhost) return true;
+                    if (role == LLMSRoleFlowPad) {
+                        s->hasLastFlowControl = true;
+                        s->lastFlowControlNs = nowNs;
+                        s->lastFlowControlNote = a;
+                        s->lastFlowControlVel = b;
+                    }
+                }
                 if (learn || (flow && role == LLMSRoleFlowPad) || (arm && role == LLMSRolePad)) toVoice = false;
                 msPushControl(s, 1, a, b, toVoice ? 1 : 0, channel);
             } else if (msIsNoteOff(status, b)) {

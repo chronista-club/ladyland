@@ -21,7 +21,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 2. 視覚・UX の拘束（Calm Hardware Orbit）
 
-1. **物理配置と 1:1**: 盤面は `FGDP-50`（上部 `A1–A8` + アーチ 18：`C1 H1 H2 H3 C2` / `R1 S1 R2` / `T1 T2 T3 S2 T4 T5 T6` / `M1 K M2`。`S1` と `K` は弓形のワイド）、`4×4`（36–51、MPC 流で左下 = 36）、`4×2`（LPD8 PROG 1：上段 44–47 / 下段 40–43）。`Right / Left` 反転は下部 18 だけ（`A1–A8` は固定）。
+1. **物理配置と 1:1（公式 PDF 純正 CAD ベクター輪郭）**: 盤面は `FGDP-50`（公式 PDF `fgdp50_ja_om_a0.pdf` p.1 の 26 パッド Bezier 輪郭を `Fgdp50Silhouette` に共通化。`aspectRatio = 1.4492`、同心円扇形のスマイルカーブ。`Drum Pad Orbits` と `Finger Sampler 50` の両方が同じベクター輪郭・内接円中心・内接円半径を使う）、`4×4`（36–51、MPC 流で左下 = 36）、`4×2`（LPD8 PROG 1：上段 44–47 / 下段 40–43）。`Right / Left` 反転は下部 18 だけ（`A1–A8` は固定）。
 2. **自動選択**: 接続中の MIDI ソースに `"Finger Drum Pad"` が居れば `FGDP-50`、`LPD8` だけなら `4×2`。手で選んだら文書に保存され、以後はそれを守る（`DrumOrbitDocument.layout == nil` の間だけ自動）。
 3. **静謐トーン（必須）**:
    - パッドの面・外枠は発音で**点滅させない**。寸法（scale = 1.0）も色も静止。選択は外枠の色、ERASE の対象は赤い破線で**静的に**示すだけ。
@@ -40,7 +40,11 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 | `DrumOrbitBank` | 全トラックぶん（永続化の単位） |
 | `DrumOrbitLayout` / `OrbitPadCell` | 盤面の物理配置（単位座標） |
 
-- **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（Pad Learn 済み）に従う。
+- **標準プロファイル**: Kit = 素の `P01 Maple` + Trigger = **`P07 Normal Rx`**（26 パッド完全独立連番 `36...61`）。`FgdpPadMap.p01NormalTx`（22 音 GM、対称 4 組共有）も定数として保持し、`SamplerTopBar` の `Pad Map` ▾ メニューからサンプル・音作りを保ったまま 1 クリックで張り替えられる（`LadyMultiSampler.applyPadMap`）。
+- **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0（全 16ch）を自動送信し、アプリ終了時（`willTerminate`）に CC 122 = 127 で復帰させる。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`。
+- **シーケンサー発音の `LLMSMIDIDirect` 分離**: `DrumOrbitController` と `PatternStoryController` の発音は `InstrumentSlot.sendMIDI(..., fromSequencer: true)` → `LadyMultiSampler.sendDirectMIDI`（`LLMSMIDIDirect`）でゲート非経由にし、`Pad Learn` / `waitingPadForChop` / `waitingPadForResample` / `FLOW` 操作子を誤発火させない。
+- **`Pad Learn` 防御と `LinkGroup` 同時ゴースト抑止**: `SP303Flow` の学習中は (a) 直前打鍵から 80ms 未満の同時バーストと (b) 同一セッションで既割当のノートを無視する。`FLOW` モードでは `P01 Maple` 工場 ROM の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）に備え、`LLMultiSampler.mm` の `msPush`（発音・制御リングともスキップ）と `DrumOrbitController.padInput`（Overdub / Last-Hit 除外）の両方で「操作子打鍵から 8ms 以内・完全同一ベロシティの別ノート」を抑止する。
+- **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（既定 `P07 Normal Rx`、または `Pad Learn` 済み）に従う。
 - **クオンタイズ**: `.off` = 生の位相（マイクロタイミング保持）、`.sixteenth` = `steps` 等分へスナップ、`.sixteenthSwing` = 奇数ステップを 0.25 ステップ後ろへ（≈ 62.5% スイング）ずらした格子へスナップ。
 - **重複防止**: 刻む位置の ±`0.25 / steps` に既存の打点があればベロシティを上書きする（二重に刻まない）。
 - **周期の切替**: 打点は正規化位相なので新しい周期へ伸び縮みする。分割数は既定のままなら新しい周期の既定へ追従し、手で変えていたら保つ。
@@ -126,12 +130,15 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 8. やらないこと（Non-goals）
 
-- `LLMultiSampler` C++ 核への変更（公開フック以外）。
+- FGDP-50 本体への SysEx による Trigger / Kit 設定書き換え（ハード仕様上できない）。
 - FGDP-50 への RGB LED 色送信（ハード仕様上できない）。
 - Orbit の発音のサンプル精度スケジューリング（main タイマー 250Hz。ジッタが問題になれば AU のレンダースレッド側へ移す）。
 
 ## 9. 実機確認待ち
 
+- `P07 Normal Rx` 標準プロファイルでの全 26 パッド発音・`FLOW` 操作子（`A1→H1`, `A4→S1`, `A7→A2` のゴースト無発火）
+- 接続時の自動 `Local Control Off` と終了時の `Local On` 復帰
+- `Fgdp50Silhouette` 26 パッド盤面の見た目・クリック / 右クリックの操作感（`Drum Pad Orbits` / `Finger Sampler 50`）
 - FGDP-50 の打鍵 → Overdub 刻印（クオンタイズ Off / 1/16 / Swing の聴感）と二重発音が無いこと
 - `A5` 押下中の打鍵 → 針の通過で打点が消える／`A5` を離すと止まる
 - `A7` で選択パッドの周期が巡回し、3 拍 × 4 拍のポリリズムが聴こえる
@@ -140,6 +147,8 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - `[Sync to Story]` 後に Edit で `story.kdl` の Drum パターンが見え、Produce の Bounce に入る
 
 ## 改訂履歴
+
+- 2026-12-26: 標準プロファイルを `P01 Maple` + `P07 Normal Rx`（26 連番 `36...61`）に確定。自動 `Local Control Off`（`LADYLAND_FGDP_LOCAL_OFF=0`）・`LLMSMIDIDirect` シーケンサー分離・`Pad Learn` 80ms デバウンス・`FLOW` `LinkGroup` 8ms 抑止・公式 PDF CAD ベクター輪郭 `Fgdp50Silhouette`（`Drum Pad Orbits` / `Finger Sampler 50` 共通）を追加。
 
 - 2026-12-24: 長尺セッションの波形スライサー（§5.1）— ズーム窓・ミニマップ・シーク試聴・端の微調整。
 - 2026-12-22: 実機確認の根治 — `activeDrumSlot`（§6.1）で FGDP-50 / LPD8・Overdub・`[◎ P]` を `Drums` で見えている席に束ねた。FGDP-50 の一級機材化（lnx Plug & Identify・トレース名・Jack 行、§6.2）。`Lady MultiSampler` を **`Finger Sampler 50`** に改名（mako 裁定「FGDP-50 専用くらいに考えてる」。AU の `'ldms'` とクラス名は内部識別子として据え置き — 保存済みラックは subtype で復元されるので無変換で読める）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分け、変換導線は作らない。

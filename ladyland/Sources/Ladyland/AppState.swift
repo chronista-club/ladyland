@@ -96,6 +96,10 @@ final class AppState: ObservableObject {
     let fieldLink = FieldLink()
     let floorBurst = FloorBurstLink()
     let lpd8Editor = Lpd8EditorModel()
+    /// FGDP-50 へ Local Control Off を適用済みか（接続時の自動送信 / 手動トグルで同期）
+    private(set) var fgdpLocalOffApplied = false
+    /// 直近の snapshot で FGDP-50 が見えていたか（再接続時の自動送信リセット用）
+    private var wasFgdpConnected = false
     let debugLog = DebugLog()
     let debugWindow = DebugWindowController()
     /// 起動時のウィンドウ配置 + 以後の追従保存（mako 裁定 2026-08-01）
@@ -453,12 +457,16 @@ final class AppState: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
-        // 終了時: LED を消灯してからラック構成 + 音色 blob を保存（design/06 §2・§8。
+        // 終了時: LED を消灯・FGDP-50 を Local On へ復帰してからラック構成 + 音色 blob を保存（design/06 §2・§8。
         // fullState 再取得 + 同期書き込み — プロセスが死ぬ前に書き切る）
         NotificationCenter.default
             .publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in
                 self?.ledBus.shutdown()
+                if FgdpLocalControl.isAutoOffEnabled() || self?.fgdpLocalOffApplied == true {
+                    _ = LadyMultiSampler.sendToFingerDrumPad(FgdpLocalControl.allChannels(localOn: true))
+                    self?.fgdpLocalOffApplied = false
+                }
                 self?.saveRack(refresh: .all, synchronous: true)
                 // ウィンドウ配置も書き切る（trailing 予約がプロセスの死で
                 // 消えて「最後の移動だけ覚えていない」を作らない）
@@ -746,6 +754,9 @@ final class AppState: ObservableObject {
             case "keystage": await self.keystage.releaseDevice()
             case "xtouch": await self.xtouch.stop()
             case "nanokontrol": self.surfaceGainPickup.reset()
+            case "fgdp":
+                self.fgdpLocalOffApplied = false
+                self.syncSamplerLocalControlFlags(on: true)
             default: break
             }
         }
@@ -763,6 +774,8 @@ final class AppState: ObservableObject {
                     guard let self else { throw MIDIUseError.unavailable }
                     try await self.midiUse.sendXTouch(bytes, lease: lease)
                 }
+            case "fgdp":
+                self.applyFGDPAutoLocalControlOffIfNeeded()
             default: break
             }
         }
@@ -772,6 +785,14 @@ final class AppState: ObservableObject {
             self.midi?.updateDevices(snapshot)
             self.midiConnectedSources = self.midi?.connectedSources ?? []
             self.midiConnected = self.midi?.connected ?? []
+            let fgdpConnected = self.midiConnected.contains { $0.route == .fgdp }
+            if fgdpConnected {
+                if !self.wasFgdpConnected { self.applyFGDPAutoLocalControlOffIfNeeded() }
+            } else if self.wasFgdpConnected {
+                self.fgdpLocalOffApplied = false
+                self.syncSamplerLocalControlFlags(on: true)
+            }
+            self.wasFgdpConnected = fgdpConnected
         }
     }
 
@@ -782,6 +803,7 @@ final class AppState: ObservableObject {
         // 以降の起動ログも全部乗る）
         debugLog.startCapture()
         debugLog.startFileLog()
+        NSLog("fgdp flags: LOCAL_OFF=%@", FgdpLocalControl.isAutoOffEnabled() ? "on" : "off")
 
         // ⚠️ **rack の init は捕捉より前に走る**ので、そこで出したログは
         // ファイルに残らない。自作シンセが列挙に出たかはここで確かめる
@@ -1945,7 +1967,9 @@ final class AppState: ObservableObject {
             guard let story = self?.storyController, story.isPlaying else { return 0 }
             return story.currentBeat
         }
-        drumOrbits.send = { [weak self] track, bytes in self?.storySlot(track)?.sendMIDI(bytes) }
+        drumOrbits.send = { [weak self] track, bytes in
+            self?.storySlot(track)?.sendMIDI(bytes, fromSequencer: true)
+        }
         drumOrbits.isControlNote = { [weak self] track, note in
             self?.isSamplerControlNote(track: track, note: note) ?? false
         }
@@ -1991,10 +2015,37 @@ final class AppState: ObservableObject {
         for slot in rack.slots + [rack.drumSlot] {
             guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
             let track = slot.index
+            sampler.syncLocalControlFlag(on: !fgdpLocalOffApplied)
             sampler.onTransport = { [weak self] action in
                 Task { @MainActor in self?.drumOrbits.handleTransport(action, track: track) }
             }
+            sampler.onLocalControlChanged = { [weak self] localOn in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.fgdpLocalOffApplied = !localOn
+                    self.syncSamplerLocalControlFlags(on: localOn)
+                }
+            }
         }
+    }
+
+    private func syncSamplerLocalControlFlags(on localOn: Bool) {
+        for slot in rack.slots + [rack.drumSlot] {
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
+            sampler.syncLocalControlFlag(on: localOn)
+        }
+    }
+
+    /// FGDP-50 接続時の自動 `Local Control Off`（退避路 `LADYLAND_FGDP_LOCAL_OFF=0`）
+    func applyFGDPAutoLocalControlOffIfNeeded() {
+        guard FgdpLocalControl.isAutoOffEnabled(), !fgdpLocalOffApplied else { return }
+        let bytes = FgdpLocalControl.allChannels(localOn: false)
+        let sentViaLnx = midiUse.send(profileID: "fgdp", bytes: bytes, completion: {})
+        let sentViaCoreMIDI = sentViaLnx ? false : LadyMultiSampler.sendToFingerDrumPad(bytes)
+        guard sentViaLnx || sentViaCoreMIDI else { return }
+        fgdpLocalOffApplied = true
+        syncSamplerLocalControlFlags(on: false)
+        NSLog("fgdp: Local Control Off を送信（%@）", sentViaLnx ? "lnx" : "CoreMIDI")
     }
 
     /// オービットの打点群を Story の Drum トラックへ書き出す（`[Sync to Story]`）
@@ -2019,7 +2070,7 @@ final class AppState: ObservableObject {
             // Note Off は必ず通す: PLAY で鳴らし始めた Gate / Loop が FLOW へ戻した後も解放されるように
             guard Self.storyNoteShouldSend(
                 velocity: velocity, isControl: isSamplerControlNote(track: track, note: note)) else { return }
-            slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
+            slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity], fromSequencer: true)
         }
         storyController.setParameter = { [weak self] track, knob, value in
             guard let slot = self?.storySlot(track) else { return }

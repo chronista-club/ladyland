@@ -162,9 +162,39 @@ struct DrumOrbitLayoutTests {
         #expect(Set(cells.map(\.note)).count == 26)
         #expect(cells.first { $0.label == "K" }?.shape == .arc)
         #expect(cells.first { $0.label == "S1" }?.shape == .arc)
-        var map = FgdpPadMap.p01
+        var map = FgdpPadMap.p07
         map.learn(.k, note: 35)
         #expect(DrumOrbitLayout.fgdp50.cells(padMap: map).first { $0.label == "K" }?.note == 35)
+    }
+
+    @Test("Fgdp50Silhouette: 26 パッド CAD 輪郭の対称性・アスペクト比・反転規則")
+    func silhouetteSymmetryAndMirror() {
+        #expect(Fgdp50Silhouette.contours.count == 26)
+        #expect(Fgdp50Silhouette.aspectRatio == 1.4492)
+        for centerPad in [FgdpPadID.k, .s1, .s2, .h2] {
+            #expect(Fgdp50Silhouette.contour(for: centerPad).center.x == 0.5)
+        }
+        let pairs: [(FgdpPadID, FgdpPadID)] = [
+            (.c1, .c2), (.h1, .h3), (.r1, .r2), (.t1, .t6), (.t2, .t5), (.t3, .t4), (.m1, .m2),
+        ]
+        for (left, right) in pairs {
+            let l = Fgdp50Silhouette.contour(for: left)
+            let r = Fgdp50Silhouette.contour(for: right)
+            #expect(abs(l.center.x + r.center.x - 1.0) < 1e-9)
+            #expect(l.center.y == r.center.y)
+            #expect(l.inradius == r.inradius)
+        }
+        // 反転は下部 18 パッドのみ、上部 A1–A8 は固定
+        for pad in FgdpPadID.allCases {
+            let n = Fgdp50Silhouette.normalizedCenter(for: pad, mirrored: false)
+            let m = Fgdp50Silhouette.normalizedCenter(for: pad, mirrored: true)
+            if pad.isTopRow {
+                #expect(n == m)
+            } else {
+                #expect(abs(n.x + m.x - 1.0) < 1e-9)
+                #expect(n.y == m.y)
+            }
+        }
     }
 
     @Test("Right / Left 反転は下部 18 だけ（A1–A8 は対象外）")
@@ -267,6 +297,7 @@ struct DrumOrbitControllerTests {
         h.controller.padInput(track: drum, status: 0x99, note: 67, velocity: 100, time: h.clock)
         #expect(h.controller.selectedNote(for: drum) == 36)
         #expect(!h.controller.document(for: drum).hasHits)
+        h.clock += 0.02
         h.controller.padInput(track: drum, status: 0x99, note: 36, velocity: 100, time: h.clock)
         #expect(h.controller.document(for: drum).orbit(for: 36).hits.count == 1)
     }
@@ -379,28 +410,48 @@ struct DrumOrbitSamplerIntegrationTests {
         h.controller.onSamplerSync = { _, sync in
             sampler.syncOrbitState(recording: sync.recording, quantize: sync.quantize, cycle: sync.cycle)
         }
-        let map = FgdpPadMap.p01
+        let map = FgdpPadMap.p07
         press(sampler, [0x99, map.note(for: .a4), 100])
         #expect(h.controller.isRecording && h.controller.isPlaying)
 
-        press(sampler, [0x99, map.note(for: .a5), 100])
+        press(sampler, [0x99, map.note(for: .a5), 101])
         #expect(h.controller.samplerEraseHeld && h.controller.isEraseActive)
         press(sampler, [0x99, map.note(for: .a5), 0])  // FGDP-50 の Note Off
         #expect(!h.controller.samplerEraseHeld)
 
         h.controller.setQuantize(.off, track: drum)  // 画面 → サンプラーへ写す
-        press(sampler, [0x99, map.note(for: .a6), 100])
+        press(sampler, [0x99, map.note(for: .a6), 102])
         #expect(h.controller.document(for: drum).quantize == .sixteenth)
 
         // K を選ぶとサンプラーの CYCLE の起点が K の周期（1 Bar）へ揃い、A7 で次（2 Bars）へ
         h.controller.select(track: drum, note: map.note(for: .k))
         h.controller.setCycle(.beats2, track: drum, note: map.note(for: .k))
-        press(sampler, [0x99, map.note(for: .a7), 100])
+        press(sampler, [0x99, map.note(for: .a7), 103])
         #expect(h.controller.document(for: drum).orbit(for: map.note(for: .k)).cycle == .beats3)
 
         // A4 をもう一度 → 止める（サンプラーと Orbit の Rec が食い違わない）
-        press(sampler, [0x99, map.note(for: .a4), 100])
+        press(sampler, [0x99, map.note(for: .a4), 104])
         #expect(!h.controller.isRecording)
+    }
+
+    @Test("padInput: FLOW 操作子直後 8ms 以内・同一ベロシティの LinkGroup ゴーストを除外")
+    func padInputSuppressesLinkGroupGhost() {
+        let h = Harness()
+        let map = FgdpPadMap.p07
+        h.controller.isControlNote = { _, note in map.pad(forNote: note)?.isTopRow == true }
+        h.controller.setRecording(true)
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 1.000)
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 100, time: 1.002)
+        #expect(h.controller.selectedNote(for: drum) == nil)
+        #expect(!h.controller.document(for: drum).hasHits)
+        // 異なるベロシティは通常受理
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .h1), velocity: 95, time: 1.003)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .h1))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .h1)).hits.count == 1)
+        // 8ms 超の同一ベロシティも通常受理
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .s1), velocity: 100, time: 1.020)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .s1))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .s1)).hits.count == 1)
     }
 }
 
@@ -725,7 +776,7 @@ struct DrumOrbitSantaRegressionTests {
     func unpairedNoteOffsAreInert() {
         var flow = SP303Flow()
         for pad in [FgdpPadID.a4, .a5, .a6, .a7] {
-            #expect(flow.handle(.noteOff(FgdpPadMap.p01.note(for: pad))).isEmpty)
+            #expect(flow.handle(.noteOff(FgdpPadMap.p07.note(for: pad))).isEmpty)
         }
         #expect(!flow.orbitRecording && !flow.isEraseHeld && flow.quantize == .off && flow.cycle == .bar1)
     }

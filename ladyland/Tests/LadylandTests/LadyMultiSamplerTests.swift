@@ -113,7 +113,7 @@ private func midi(_ sampler: LadyMultiSampler, _ bytes: [UInt8]) {
     sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
 }
 
-private func note(_ pad: FgdpPadID) -> UInt8 { FgdpPadMap.p01.note(for: pad) }
+private func note(_ pad: FgdpPadID) -> UInt8 { FgdpPadMap.p07.note(for: pad) }
 private func peak(_ values: [Float]) -> Float { values.reduce(0) { max($0, abs($1)) } }
 
 // MARK: - C++ 核
@@ -265,7 +265,7 @@ struct LLMultiSamplerCoreTests {
         #expect(LLMSActiveVoices(k.pointer) == 1)  // PLAY では鳴る
         LLMSSilence(k.pointer); _ = render(k.pointer, frames: 512)
         LLMSSetGate(k.pointer, 1, 1, 0)
-        send(k.pointer, [0x99, 36, 100])
+        send(k.pointer, [0x99, 36, 101])
         _ = render(k.pointer, frames: 64)
         #expect(LLMSActiveVoices(k.pointer) == 0)  // 割当待機中の下部パッド
         var event = LLMSControlEvent()
@@ -442,21 +442,54 @@ struct SP303FlowTests {
     func learnSwapsDisplacedNote() {
         var flow = SP303Flow()
         flow.startLearn()
-        _ = flow.handle(.noteOn(36, velocity: 1))  // A1 に K の 36
+        _ = flow.handle(.noteOn(37, velocity: 1))  // A1 に K の 37 (P07)
         flow.cancelLearn()
-        #expect(flow.padMap.note(for: .a1) == 36)
+        #expect(flow.padMap.note(for: .a1) == 37)
         #expect(flow.padMap.note(for: .k) == FgdpPadID.a1.defaultNote)  // 入れ替わる
         let notes = FgdpPadID.allCases.map { flow.padMap.note(for: $0) }
         #expect(Set(notes).count == 26)
     }
 
-    @Test("26 パッド: 上部 8 + 下部 18、P01 既定ノートに重複が無い")
+    @Test("Pad Learn: 80ms 未満の同時バースト（LinkGroup）と既割当ノートの再打鍵を無視する")
+    func padLearnDebounceAndDuplicateSuppression() {
+        var flow = SP303Flow()
+        flow.startLearn()
+        #expect(flow.handle(.noteOn(54, velocity: 100), context: .init(now: 1.0)) == [.learned(.a1, note: 54)])
+        #expect(flow.learningPad == .a2)
+        // 2ms 後の LinkGroup ゴースト
+        #expect(flow.handle(.noteOn(50, velocity: 100), context: .init(now: 1.002)).isEmpty)
+        // 79ms 後もデバウンス窓内
+        #expect(flow.handle(.noteOn(55, velocity: 100), context: .init(now: 1.079)).isEmpty)
+        #expect(flow.learningPad == .a2)
+        // 80ms 以上経過していても、同じセッションで既に割り当て済みのノートは無視
+        #expect(flow.handle(.noteOn(54, velocity: 100), context: .init(now: 1.10)).isEmpty)
+        #expect(flow.learningPad == .a2)
+        // 80ms 以上経過 + 未割当ノートなら次へ進む
+        #expect(flow.handle(.noteOn(55, velocity: 100), context: .init(now: 1.10)) == [.learned(.a2, note: 55)])
+        #expect(flow.learningPad == .a3)
+    }
+
+    @Test("26 パッド: 上部 8 + 下部 18、P07 Normal Rx 実測連番 36...61 と P01 Normal Tx 22 音")
     func padTable() {
         #expect(FgdpPadID.allCases.count == 26)
         #expect(FgdpPadID.topRow.count == 8)
         #expect(FgdpPadID.lowerPads.count == 18)
-        #expect(Set(FgdpPadID.allCases.map(\.defaultNote)).count == 26)
-        #expect(FgdpPadID.k.defaultNote == 36 && FgdpPadID.h1.defaultNote == 42 && FgdpPadID.h2.defaultNote == 46)
+        let p07Notes = FgdpPadID.allCases.map(\.defaultNote)
+        #expect(Set(p07Notes) == Set(36...61))
+        #expect(FgdpPadID.m1.defaultNote == 36 && FgdpPadID.k.defaultNote == 37 && FgdpPadID.m2.defaultNote == 38)
+        #expect(FgdpPadID.t1.defaultNote == 39 && FgdpPadID.s2.defaultNote == 42 && FgdpPadID.t6.defaultNote == 45)
+        #expect(FgdpPadID.r1.defaultNote == 46 && FgdpPadID.s1.defaultNote == 47 && FgdpPadID.r2.defaultNote == 48)
+        #expect(FgdpPadID.c1.defaultNote == 49 && FgdpPadID.h1.defaultNote == 50 && FgdpPadID.c2.defaultNote == 53)
+        #expect(FgdpPadID.a1.defaultNote == 54 && FgdpPadID.a8.defaultNote == 61)
+        // P01 Normal Tx（22 音、左右対称 4 組共有）
+        let p01 = FgdpPadMap.p01NormalTx
+        #expect(Set(FgdpPadID.allCases.map { p01.note(for: $0) }).count == 22)
+        #expect(p01.note(for: .h1) == 42 && p01.note(for: .h3) == 42)
+        #expect(p01.note(for: .t1) == 43 && p01.note(for: .t6) == 43)
+        #expect(p01.note(for: .t2) == 47 && p01.note(for: .t5) == 47)
+        #expect(p01.note(for: .t3) == 48 && p01.note(for: .t4) == 48)
+        #expect(p01.note(for: .k) == 36 && p01.note(for: .s1) == 38 && p01.note(for: .m2) == 55)
+        #expect(p01.note(for: .a1) == 60 && p01.note(for: .a8) == 67)
     }
 }
 
@@ -500,10 +533,10 @@ struct LadyMultiSamplerAUTests {
         sampler.processControlEvents()
         let audition = render(sampler.kernel, frames: 4410)
         #expect(peak(audition.left) > 0.1)  // 試聴が出力に混ざる
-        midi(sampler, [0x99, note(.a2), 100])
+        midi(sampler, [0x99, note(.a2), 101])
         sampler.processControlEvents()
         _ = render(sampler.kernel, frames: 4410)
-        midi(sampler, [0x99, note(.a2), 100])
+        midi(sampler, [0x99, note(.a2), 102])
         sampler.processControlEvents()
         #expect(sampler.flowState.waitingPadForChop)
         sampler.stopAudition()
@@ -541,7 +574,7 @@ struct LadyMultiSamplerAUTests {
         #expect(file.fileFormat.channelCount == 2)
         #expect(abs(Double(file.length) - rate * 0.3) < 2048)  // 無音の頭は録っていない
         #expect(sampler.flowState.waitingPadForResample)
-        midi(sampler, [0x99, note(.t2), 100])
+        midi(sampler, [0x99, note(.t2), 110])
         sampler.processControlEvents()
         #expect(sampler.zone(for: .t2)?.sourceKey == MultiSourceKey.file(url))
         #expect(!sampler.flowState.waitingPadForResample)
@@ -722,7 +755,7 @@ struct LadyMultiSamplerAUTests {
         sampler.setSelection(start: 0.1, end: 0.9)
         midi(sampler, [0x99, note(.a2), 100])
         sampler.processControlEvents()
-        midi(sampler, [0x99, note(.k), 100])
+        midi(sampler, [0x99, note(.k), 110])
         sampler.processControlEvents()  // 割当 + 再発音（まだ押している）
         sampler.updateZone(for: .k) { $0.triggerMode = .gate; $0.release = 0.01 }
         LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
@@ -744,19 +777,22 @@ struct LadyMultiSamplerAUTests {
         sampler.setSelection(start: 0.1, end: 0.9)
         midi(sampler, [0x99, note(.a2), 100])
         sampler.processControlEvents()
-        midi(sampler, [0x99, note(.k), 100])
+        midi(sampler, [0x99, note(.k), 110])
         sampler.processControlEvents()  // 割当 + 再発音（押したまま）
         sampler.updateZone(for: .k) { $0.triggerMode = .gate; $0.release = 0.01 }
         LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
         midi(sampler, [0x99, note(.k), 0])
-        midi(sampler, [0x99, note(.k), 100])  // 同じ束で打ち直す
+        midi(sampler, [0x99, note(.k), 105])  // 同じ束で打ち直す
         sampler.processControlEvents()
         _ = render(sampler.kernel, frames: Int(rate * 0.1))
         #expect(LLMSActiveVoices(sampler.kernel) == 1)
     }
 
-    @Test("FGDP Local Control: Bn 7A 00 / 7F をトグル時だけ送る")
+    @Test("FGDP Local Control: 自動 Off 退避路と手動トグルのフラグ")
     func localControl() throws {
+        #expect(FgdpLocalControl.isAutoOffEnabled(environment: [:]))
+        #expect(FgdpLocalControl.isAutoOffEnabled(environment: ["LADYLAND_FGDP_LOCAL_OFF": "1"]))
+        #expect(!FgdpLocalControl.isAutoOffEnabled(environment: ["LADYLAND_FGDP_LOCAL_OFF": "0"]))
         #expect(FgdpLocalControl.frame(localOn: false) == [0xB9, 0x7A, 0x00])
         #expect(FgdpLocalControl.frame(localOn: true, channel: 0) == [0xB0, 0x7A, 0x7F])
         // パッドの受信チャンネルは 1–16 のどれでもあり得る — 全チャンネルへ送る
@@ -768,15 +804,84 @@ struct LadyMultiSamplerAUTests {
         }
         let sampler = try makeSampler()
         var sent: [[UInt8]] = []
+        var observed: [Bool] = []
         sampler.fgdpOutput = { sent.append($0); return true }
-        #expect(sent.isEmpty)  // 起動しただけでは送らない（fail-open）
+        sampler.onLocalControlChanged = { observed.append($0) }
+        #expect(sent.isEmpty)  // AU 生成単体では送らない（接続検出は AppState が担う）
         #expect(sampler.setFGDPLocalControl(on: false))
         #expect(!sampler.isFGDPLocalControlOn)
         sampler.setFGDPLocalControl(on: true)
         #expect(sent == [FgdpLocalControl.allChannels(localOn: false), FgdpLocalControl.allChannels(localOn: true)])
+        #expect(observed == [false, true])
         sampler.fgdpOutput = { _ in false }  // 繋がっていない
         #expect(!sampler.setFGDPLocalControl(on: false))
         #expect(sampler.isFGDPLocalControlOn)
+        #expect(observed == [false, true])
+    }
+
+    @Test("applyPadMap: サンプルや音作りを失わずゾーンのノートだけ張り替える")
+    func applyPadMapUpdatesZonesWithoutLosingSamples() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        let kickSource = sampler.zone(for: .k)?.sourceKey
+        sampler.updateZone(for: .k) { $0.cutoff = 1234 }
+        sampler.startPadLearn()
+        sampler.applyPadMap(.p01NormalTx)
+        #expect(sampler.flowState.learningPad == nil)
+        #expect(sampler.padMap == .p01NormalTx)
+        #expect(sampler.zone(for: .k)?.sourceKey == kickSource)
+        #expect(sampler.zone(for: .k)?.cutoff == 1234)
+        #expect(sampler.zone(for: .k)?.keyLow == 36 && sampler.zone(for: .s1)?.keyLow == 38)
+        sampler.applyPadMap(.p07)
+        #expect(sampler.padMap == .p07)
+        #expect(sampler.zone(for: .k)?.keyLow == 37 && sampler.zone(for: .s1)?.keyLow == 47)
+    }
+
+    @Test("sendDirectMIDI: ゲート・制御リングをバイパスし Pad Learn / FLOW を誤発火させない")
+    func directMIDIBypassesLearnAndFlowGate() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.startPadLearn()
+        sampler.sendDirectMIDI([0x99, note(.k), 110])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)
+        #expect(sampler.flowState.learningPad == .a1)
+        sampler.cancelPadLearn()
+        sampler.sendDirectMIDI([0x99, note(.a4), 110])
+        sampler.processControlEvents()
+        #expect(!sampler.flowState.orbitRecording)
+    }
+
+    @Test("FLOW: LinkGroup（A1→H1, A7→A2）の 8ms 以内・同一ベロシティのゴーストを発音も制御もしない")
+    func flowLinkGroupGhostSuppressed() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        // A1 → H1 同一ベロシティ（同一パケット相当）
+        midi(sampler, [0x99, note(.a1), 100, 0x99, note(.h1), 100])
+        sampler.processControlEvents()
+        let ghostOut = render(sampler.kernel, frames: 512)
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+        #expect(peak(ghostOut.left) == 0)
+        #expect(sampler.focusedPad != .h1)
+        // A7 → A2 同一ベロシティ（A7 の CYCLE は動き、A2 の MARK を誤発火させない）
+        midi(sampler, [0x99, note(.a7), 105, 0x99, note(.a2), 105])
+        sampler.processControlEvents()
+        #expect(sampler.flowState.cycle == .bars2)
+        #expect(sampler.flowState.markStart == nil)
+        // 異なるベロシティなら 8ms 以内でも通常発音する
+        midi(sampler, [0x99, note(.a1), 106, 0x99, note(.h1), 95])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)
+        // 8ms 超の同一ベロシティも通常発音する
+        LLMSSilence(sampler.kernel); _ = render(sampler.kernel, frames: 256)
+        midi(sampler, [0x99, note(.a1), 100])
+        usleep(12_000)
+        midi(sampler, [0x99, note(.h1), 100])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) > 0)
     }
 
     @Test("エンジンレートが変わるとソースを作り直し、スライスは秒のまま保たれる")
@@ -786,7 +891,7 @@ struct LadyMultiSamplerAUTests {
         sampler.setSelection(start: 0.1, end: 0.2)
         midi(sampler, [0x99, note(.a2), 100])
         sampler.processControlEvents()
-        midi(sampler, [0x99, note(.k), 100])
+        midi(sampler, [0x99, note(.k), 110])
         sampler.processControlEvents()
         sampler.applyEngineRate(96000)
         #expect(LLMSRate(sampler.kernel) == 96000)

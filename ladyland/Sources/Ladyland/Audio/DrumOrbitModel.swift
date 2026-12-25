@@ -393,7 +393,7 @@ enum DrumOrbitLayout: String, Codable, CaseIterable, Sendable, Identifiable {
     /// 盤面の縦横比（幅 / 高さ）
     var aspectRatio: CGFloat {
         switch self {
-        case .fgdp50: 100.0 / 74.0
+        case .fgdp50: Fgdp50Silhouette.aspectRatio
         case .grid4x4: 1
         case .grid4x2: 2
         }
@@ -427,39 +427,18 @@ struct OrbitPadCell: Identifiable, Equatable, Sendable {
 }
 
 extension DrumOrbitLayout {
-    /// FGDP-50 の物理配置（ug p.21）。単位 = 盤面 100 × 74 → 正規化して返す
-    private static let fgdpGeometry: [(FgdpPadID, x: Double, y: Double, w: Double, h: Double, OrbitPadCell.Shape)] = {
-        var items: [(FgdpPadID, x: Double, y: Double, w: Double, h: Double, OrbitPadCell.Shape)] = []
-        for (i, pad) in FgdpPadID.topRow.enumerated() {
-            items.append((pad, 9.5 + Double(i) * 11.6, 7, 9.6, 9.6, .square))
-        }
-        // 1 段目: C1 H1 H2 H3 C2（アーチ）
-        items += [(.c1, 13, 27, 15, 10, .square), (.h1, 30.5, 22.5, 14, 10, .square),
-                  (.h2, 50, 21, 14, 10, .square), (.h3, 69.5, 22.5, 14, 10, .square),
-                  (.c2, 87, 27, 15, 10, .square)]
-        // 2 段目: R1 S1(ワイド弓形) R2
-        items += [(.r1, 17, 40, 15, 10, .square), (.s1, 50, 36.5, 36, 11, .arc), (.r2, 83, 40, 15, 10, .square)]
-        // 3 段目: T1 T2 T3 S2 T4 T5 T6
-        let row3: [FgdpPadID] = [.t1, .t2, .t3, .s2, .t4, .t5, .t6]
-        let row3Y: [Double] = [56, 53, 51, 50, 51, 53, 56]
-        for (i, pad) in row3.enumerated() {
-            items.append((pad, 8 + Double(i) * 14, row3Y[i], 12, 10, .square))
-        }
-        // 4 段目: M1 K(親指ワイド弓形) M2
-        items += [(.m1, 24, 67, 15, 10, .square), (.k, 50, 66, 30, 11, .arc), (.m2, 76, 67, 15, 10, .square)]
-        return items
-    }()
-
-    /// 盤面のパッド一覧。`mirrored` は下部 18 パッドだけ左右反転する（`A1–A8` は対象外）
-    func cells(mirrored: Bool = false, padMap: FgdpPadMap = .p01) -> [OrbitPadCell] {
+    /// 盤面のパッド一覧。FGDP-50 は公式 PDF 純正 CAD 輪郭（`Fgdp50Silhouette`）を共有する。
+    /// `mirrored` は下部 18 パッドだけ左右反転する（`A1–A8` は対象外）
+    func cells(mirrored: Bool = false, padMap: FgdpPadMap = .p07) -> [OrbitPadCell] {
         switch self {
         case .fgdp50:
-            return Self.fgdpGeometry.map { pad, x, y, w, h, shape in
-                let flippedX = mirrored && !pad.isTopRow ? 100 - x : x
+            return FgdpPadID.allCases.map { pad in
+                let center = Fgdp50Silhouette.normalizedCenter(for: pad, mirrored: mirrored)
+                let size = Fgdp50Silhouette.normalizedBounds(for: pad, mirrored: mirrored).size
+                let shape: OrbitPadCell.Shape = (pad == .s1 || pad == .k) ? .arc : .square
                 return OrbitPadCell(
                     label: pad.rawValue, note: padMap.note(for: pad),
-                    center: CGPoint(x: flippedX / 100, y: y / 74),
-                    size: CGSize(width: w / 100, height: h / 74), shape: shape, fgdpPad: pad)
+                    center: center, size: size, shape: shape, fgdpPad: pad)
             }
         case .grid4x4:
             // MPC 流: 左下 = 36、右上 = 51

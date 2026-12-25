@@ -24,7 +24,7 @@ struct DrumPadOrbitsFocusView: View {
 
     private var document: DrumOrbitDocument { orbits.document(for: track) }
     private var sampler: LadyMultiSampler? { appState.multiSampler(on: track) }
-    private var padMap: FgdpPadMap { sampler?.padMap ?? .p01 }
+    private var padMap: FgdpPadMap { sampler?.padMap ?? .p07 }
     private var layout: DrumOrbitLayout {
         document.layout ?? DrumOrbitLayout.autoSelect(connectedSources: appState.midiConnectedSources)
     }
@@ -187,8 +187,9 @@ struct DrumPadOrbitsFocusView: View {
                 }
                 ForEach(cells) { cell in
                     let rect = padRect(cell, in: area)
+                    let localPath = localPadPath(cell, rect: rect, area: area)
                     Color.clear
-                        .contentShape(padPath(cell, rect: rect))
+                        .contentShape(localPath)
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                         .onTapGesture { tap(cell) }
@@ -218,6 +219,9 @@ struct DrumPadOrbitsFocusView: View {
     }
 
     private func padRect(_ cell: OrbitPadCell, in area: CGRect) -> CGRect {
+        if let pad = cell.fgdpPad {
+            return Fgdp50Silhouette.bounds(for: pad, in: area, mirrored: document.mirrored)
+        }
         let width = cell.size.width * area.width
         let height = cell.size.height * area.height
         return CGRect(x: area.minX + cell.center.x * area.width - width / 2,
@@ -225,29 +229,27 @@ struct DrumPadOrbitsFocusView: View {
                       width: width, height: height)
     }
 
-    private func padPath(_ cell: OrbitPadCell, rect: CGRect) -> Path {
-        switch cell.shape {
-        case .square:
-            return Path(roundedRect: rect, cornerRadius: min(CreoUITokens.radiusM, rect.height * 0.18))
-        case .arc:
-            // 弓形のワイドパッド（S1 / K）: 上辺が膨らんだ帯
-            var path = Path()
-            let h = rect.height
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY + 0.45 * h))
-            path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + 0.45 * h),
-                              control: CGPoint(x: rect.midX, y: rect.minY - 0.4 * h))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY),
-                              control: CGPoint(x: rect.midX, y: rect.minY + 0.3 * h))
-            path.closeSubpath()
-            return path
+    private func padPath(_ cell: OrbitPadCell, rect: CGRect, area: CGRect) -> Path {
+        if let pad = cell.fgdpPad {
+            return Fgdp50Silhouette.path(for: pad, in: area, mirrored: document.mirrored)
         }
+        return Path(roundedRect: rect, cornerRadius: min(CreoUITokens.radiusM, rect.height * 0.18))
+    }
+
+    private func localPadPath(_ cell: OrbitPadCell, rect: CGRect, area: CGRect) -> Path {
+        if let pad = cell.fgdpPad {
+            let shifted = CGRect(x: area.minX - rect.minX, y: area.minY - rect.minY,
+                                 width: area.width, height: area.height)
+            return Fgdp50Silhouette.path(for: pad, in: shifted, mirrored: document.mirrored)
+        }
+        let localRect = CGRect(origin: .zero, size: rect.size)
+        return Path(roundedRect: localRect, cornerRadius: min(CreoUITokens.radiusM, localRect.height * 0.18))
     }
 
     private func drawPad(_ cell: OrbitPadCell, in canvas: inout GraphicsContext, area: CGRect,
                          beat: Double, uptime: TimeInterval, flowMode: Bool) {
         let rect = padRect(cell, in: area)
-        let path = padPath(cell, rect: rect)
+        let path = padPath(cell, rect: rect, area: area)
         let orbit = document.orbit(for: cell.note)
         let selected = selectedNote == cell.note
         let armed = orbits.isEraseActive && orbits.eraseArmed[track]?.contains(cell.note) == true
@@ -259,18 +261,33 @@ struct DrumPadOrbitsFocusView: View {
             canvas.stroke(path, with: .color(theme.semanticError),
                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }
+        let center: CGPoint
+        let radius: CGFloat
+        if let pad = cell.fgdpPad {
+            center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
+            radius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.62
+        } else {
+            center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
+            radius = min(rect.width, rect.height) * 0.32
+        }
         // ラベル（FLOW の A1–A8 は役割を控えめに添える）
         let fontSize = max(7, min(11, rect.height * 0.16))
-        canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                    at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
-        if flowMode, let role = cell.fgdpPad?.flowTitle {
-            canvas.draw(Text(role).font(.system(size: max(6, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
-                        at: CGPoint(x: rect.midX, y: rect.maxY - 3), anchor: .bottom)
+        if let pad = cell.fgdpPad {
+            if pad.isTopRow {
+                canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
+                            at: CGPoint(x: rect.minX + 5, y: rect.minY + 3), anchor: .topLeading)
+                if flowMode, let role = pad.flowTitle {
+                    canvas.draw(Text(role).font(.system(size: max(5.5, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
+                                at: CGPoint(x: center.x, y: rect.maxY - 2), anchor: .bottom)
+                }
+            } else {
+                canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
+                            at: CGPoint(x: center.x, y: max(rect.minY + 3, center.y - radius - fontSize - 1)), anchor: .top)
+            }
+        } else {
+            canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
+                        at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
         }
-        let center = cell.shape == .arc
-            ? CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.62)
-            : CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
-        let radius = min(rect.width, rect.height) * (cell.shape == .arc ? 0.3 : 0.32)
         drawOrbit(orbit, note: cell.note, in: &canvas, center: center, radius: radius,
                   beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.13), steps: false)
     }

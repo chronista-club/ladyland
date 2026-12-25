@@ -59,7 +59,9 @@ struct LadyMultiSamplerView: View {
                     .padding(CreoUITokens.spacingS)
                     .frame(maxWidth: .infinity)
                     Rectangle().fill(theme.surfaceBorder).frame(width: 1)
-                    padMap(snap).frame(width: 360)
+                    padMap(snap)
+                        .frame(width: 420)
+                        .frame(minHeight: 296)
                 }
                 divider
                 SamplerZoneEditor(
@@ -110,58 +112,67 @@ struct LadyMultiSamplerView: View {
         }
     }
 
-    // MARK: - 中段: 26 パッド
-
-    private static let rows: [[FgdpPadID]] = [
-        FgdpPadID.topRow,
-        [.c1, .h1, .h2, .h3, .c2],
-        [.r1, .s1, .r2],
-        [.t1, .t2, .t3, .s2, .t4, .t5, .t6],
-        [.m1, .k, .m2],
-    ]
+    // MARK: - 中段: 実機忠実 26 パッドシルエット盤面（Fgdp50Silhouette 共通ベクター）
 
     private func padMap(_ snap: LadyMultiSampler.Snapshot) -> some View {
-        VStack(spacing: CreoUITokens.spacingXs) {
-            ForEach(Array(Self.rows.enumerated()), id: \.offset) { index, row in
-                HStack(spacing: CreoUITokens.spacingXs) {
-                    ForEach(row) { pad in
-                        if let info = snap.pads.first(where: { $0.pad == pad }) {
-                            padButton(info, snap: snap)
-                        }
-                    }
+        GeometryReader { proxy in
+            let area = Fgdp50Silhouette.fittedRect(in: proxy.size)
+            ZStack(alignment: .topLeading) {
+                ForEach(snap.pads, id: \.pad) { info in
+                    padButton(info, snap: snap, area: area)
                 }
-                if index == 0 { Rectangle().fill(theme.surfaceBorder).frame(height: 1) }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(CreoUITokens.spacingS)
     }
 
-    private func padButton(_ info: LadyMultiSampler.PadInfo, snap: LadyMultiSampler.Snapshot) -> some View {
+    private func padButton(_ info: LadyMultiSampler.PadInfo, snap: LadyMultiSampler.Snapshot, area: CGRect) -> some View {
         let focused = snap.focusedPad == info.pad
         let learning = snap.learningPad == info.pad
         let control = snap.mode == .flow && info.pad.isTopRow
+        let bounds = Fgdp50Silhouette.bounds(for: info.pad, in: area)
+        let center = Fgdp50Silhouette.center(for: info.pad, in: area)
+        let inradius = Fgdp50Silhouette.inradius(for: info.pad, in: area)
+        let localOrigin = CGPoint(x: area.minX - bounds.minX, y: area.minY - bounds.minY)
+        let localPath = Fgdp50Silhouette.path(for: info.pad, in: CGRect(origin: localOrigin, size: area.size))
+        let localCenter = CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY)
+        let isNarrow = info.pad == .t2 || info.pad == .t3 || info.pad == .t4 || info.pad == .t5
+        let titleFontSize: CGFloat = info.pad.isTopRow ? 8.5 : (isNarrow ? 8 : 9.5)
+        let subFontSize: CGFloat = info.pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
+        let labelWidth = max(24, info.pad == .k || info.pad == .s1 ? bounds.width * 0.72 : (isNarrow ? bounds.width * 0.86 : inradius * 2.1))
         return Button { sampler.focus(info.pad) } label: {
-            VStack(spacing: 1) {
-                HStack(spacing: 3) {
-                    // ⚠️ 動くのはこのドットの輝度だけ（背景・枠・寸法は静止）
-                    Circle().fill(theme.semanticSuccessText)
-                        .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
-                        .frame(width: 5, height: 5)
-                    Text(info.pad.rawValue).font(LadylandFont.chipBold)
+            ZStack(alignment: .topLeading) {
+                localPath.fill(control ? theme.surfaceBgSubtle : theme.surfaceBgBase)
+                localPath.stroke(
+                    learning ? theme.semanticWarningText : (focused ? theme.brandPrimary : theme.surfaceBorder),
+                    lineWidth: focused || learning ? 1.5 : 1
+                )
+                VStack(spacing: 1) {
+                    HStack(spacing: 2) {
+                        // ⚠️ 動くのはこのドットの輝度だけ（背景・枠・寸法は静止）
+                        Circle().fill(theme.semanticSuccessText)
+                            .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
+                            .frame(width: 5, height: 5)
+                        Text(info.pad.rawValue)
+                            .font(.system(size: titleFontSize, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
+                        .font(.system(size: subFontSize))
+                        .foregroundColor(theme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
-                    .font(LadylandFont.chip)
-                    .foregroundColor(theme.textTertiary)
-                    .lineLimit(1)
+                .frame(width: labelWidth)
+                .position(x: localCenter.x, y: localCenter.y)
             }
-            .frame(width: 38, height: 34)
-            .background(RoundedRectangle(cornerRadius: 5).fill(control ? theme.surfaceBgSubtle : theme.surfaceBgBase))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(
-                learning ? theme.semanticWarningText : (focused ? theme.brandPrimary : theme.surfaceBorder),
-                lineWidth: focused || learning ? 1.5 : 1))
+            .frame(width: bounds.width, height: bounds.height)
+            .contentShape(localPath)
         }
         .buttonStyle(.plain)
+        .frame(width: bounds.width, height: bounds.height)
+        .position(x: bounds.midX, y: bounds.midY)
         .help("\(info.pad.rawValue) — note \(info.note)\(info.chokeGroup > 0 ? " / choke \(info.chokeGroup)" : "")")
         .contextPopUpMenu { [sampler, language] in
             [
@@ -179,6 +190,7 @@ struct LadyMultiSamplerView: View {
 private struct SamplerTopBar: View, Equatable {
     struct State: Equatable {
         var mode: SamplerSurfaceMode
+        var padMap: FgdpPadMap
         var statusText: String
         var waitingForPad: Bool
         var resampling: Bool
@@ -188,6 +200,7 @@ private struct SamplerTopBar: View, Equatable {
 
         init(_ snap: LadyMultiSampler.Snapshot, message: String?) {
             mode = snap.mode
+            padMap = snap.padMap
             statusText = snap.statusText
             waitingForPad = snap.waitingForPad
             resampling = snap.resampling
@@ -243,15 +256,44 @@ private struct SamplerTopBar: View, Equatable {
                     }
                 }))
                 .toggleStyle(.button)
-                .help(language.text("Send CC 122 (Local Control) to the FGDP-50. Sent only when you toggle.",
-                                    "FGDP-50 へ CC 122（Local Control）を送ります。トグルしたときだけ送ります。",
-                                    "Sendet CC 122 (Local Control) an das FGDP-50 – nur beim Umschalten."))
-            Button(state.learningPad == nil ? "Pad Learn" : language.text("Stop Learn", "学習をやめる", "Lernen stoppen")) {
-                if state.learningPad == nil { sampler.startPadLearn() } else { sampler.cancelPadLearn() }
+                .help(language.text("Send CC 122 (Local Control) to the FGDP-50. Auto-off on connect unless LADYLAND_FGDP_LOCAL_OFF=0.",
+                                    "FGDP-50 へ CC 122（Local Control）を送ります。接続時に自動 Off（退避路 LADYLAND_FGDP_LOCAL_OFF=0）。",
+                                    "Sendet CC 122 (Local Control) an das FGDP-50. Auto-Off beim Verbinden (LADYLAND_FGDP_LOCAL_OFF=0)."))
+            if state.learningPad != nil {
+                Button(language.text("Stop Learn", "学習をやめる", "Lernen stoppen")) {
+                    sampler.cancelPadLearn()
+                }
+            } else {
+                padMapButton
             }
         }
         .controlSize(.small)
         .padding(CreoUITokens.spacingS)
+    }
+
+    private var padMapButton: some View {
+        Button {} label: {
+            HStack(spacing: 4) {
+                Text("Pad Map")
+                Spacer(minLength: 0)
+                PopUpMenuIndicator()
+            }
+        }
+        .frame(width: 82)
+        .popUpMenu { [sampler, currentMap = state.padMap] in
+            [
+                .action("P07 Normal Rx (26 Pads)", checked: currentMap == .p07) {
+                    sampler.applyPadMap(.p07)
+                },
+                .action("P01 Normal Tx (GM Drum)", checked: currentMap == .p01NormalTx) {
+                    sampler.applyPadMap(.p01NormalTx)
+                },
+                .separator,
+                .action("Pad Learn") {
+                    sampler.startPadLearn()
+                },
+            ]
+        }
     }
 
     /// この Workspace の `Sessions/` + 全 Workspace 横断の `Bounces/` + 取り込み（design/22 §4）。
