@@ -1114,20 +1114,23 @@ struct LadyMultiSamplerAUTests {
     @Test("SamplerTopBar / 盤面テキスト表示トグル: サンプル名の有無に関わらず LED と刻印の座標が不変（0.0pt シフト）")
     func samplerPadGeometryIsInvariantToLabelContent() {
         let area = Fgdp50Silhouette.fittedRect(in: CGSize(width: 404, height: 280))
-        // 最も背が低い A1 と、最も幅が狭い T3 を含め全 26 パッドで境界内・非重複を確認
+        // 最も背が低い A1 と、最も幅が狭い T3 を含め全 26 パッドで境界内・重心整合・四隅配置を確認
         for pad in FgdpPadID.allCases {
             let bounds = Fgdp50Silhouette.bounds(for: pad, in: area)
             let center = Fgdp50Silhouette.center(for: pad, in: area)
+            let topLeft = Fgdp50Silhouette.topLeftAnchor(for: pad, in: area)
+            let bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area)
             let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
             let inradius = Fgdp50Silhouette.inradius(for: pad, in: area)
             let g = Fgdp50Silhouette.samplerPadGeometry(
                 for: pad, bounds: bounds, center: center,
-                topY: span.top, bottomY: span.bottom, inradius: inradius
+                topLeft: topLeft, bottomRight: bottomRight,
+                padHeight: max(1, span.bottom - span.top), inradius: inradius
             )
-            #expect(g.ledCenter.y - g.ledDiameter * 0.5 >= span.top - bounds.minY)
-            #expect(g.groundCenter.y + g.groundFontSize * 0.5 <= span.bottom - bounds.minY)
-            #expect(g.ledCenter.y + g.ledDiameter * 0.5 < g.figureCenter.y - g.figureFontSize * 0.5)
-            #expect(g.figureCenter.y + g.figureFontSize * 0.5 < g.groundCenter.y - g.groundFontSize * 0.5)
+            #expect(g.figureCenter == CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY))
+            #expect(g.ledCenter.x < g.groundBottomRight.x)
+            #expect(g.ledCenter.y < g.groundBottomRight.y)
+            #expect(g.groundBottomRight.x <= bounds.width && g.groundBottomRight.y <= bounds.height)
         }
     }
 
@@ -1224,7 +1227,7 @@ private final class TimeDrivenPulseMIDIFXAU: AUAudioUnit, @unchecked Sendable {
             let output = self.outBlock
             self.lock.unlock()
             if let pending, let output {
-                var bytes: [UInt8] = [0x99, pending.note, pending.velocity]
+                let bytes: [UInt8] = [0x99, pending.note, pending.velocity]
                 _ = bytes.withUnsafeBufferPointer { ptr in
                     output(AUEventSampleTime(timestamp.pointee.mSampleTime), 0, 3, ptr.baseAddress!)
                 }

@@ -135,13 +135,16 @@ struct LadyMultiSamplerView: View {
         let control = snap.mode == .flow && info.pad.isTopRow
         let bounds = Fgdp50Silhouette.bounds(for: info.pad, in: area)
         let center = Fgdp50Silhouette.center(for: info.pad, in: area)
+        let topLeft = Fgdp50Silhouette.topLeftAnchor(for: info.pad, in: area)
+        let bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: info.pad, in: area)
         let span = Fgdp50Silhouette.verticalSpan(for: info.pad, in: area)
         let inradius = Fgdp50Silhouette.inradius(for: info.pad, in: area)
         let localOrigin = CGPoint(x: area.minX - bounds.minX, y: area.minY - bounds.minY)
         let localPath = Fgdp50Silhouette.path(for: info.pad, in: CGRect(origin: localOrigin, size: area.size))
         let geometry = Fgdp50Silhouette.samplerPadGeometry(
             for: info.pad, bounds: bounds, center: center,
-            topY: span.top, bottomY: span.bottom, inradius: inradius
+            topLeft: topLeft, bottomRight: bottomRight,
+            padHeight: max(1, span.bottom - span.top), inradius: inradius
         )
         return Button { sampler.focus(info.pad) } label: {
             ZStack(alignment: .topLeading) {
@@ -150,12 +153,12 @@ struct LadyMultiSamplerView: View {
                     learning ? theme.semanticWarningText : (focused ? theme.brandPrimary : theme.surfaceBorder),
                     lineWidth: focused || learning ? 1.5 : 1
                 )
-                // 発音レベル LED ドット（中心軸上の固定座標。showPadLabels や文字幅に一切依存しない）
+                // 発音レベル LED ドット（内側左上隅の固定座標。showPadLabels や文字幅に一切依存しない）
                 Circle().fill(theme.semanticSuccessText)
                     .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
                     .frame(width: geometry.ledDiameter, height: geometry.ledDiameter)
                     .position(geometry.ledCenter)
-                // 図（Figure）: 役割 / サンプル名（固定座標 + opacity 切替で再配置ゼロ）
+                // 図（Figure）: 役割 / サンプル名（面積重心ど真ん中 + opacity 切替で再配置ゼロ）
                 Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
                     .font(.system(size: geometry.figureFontSize, weight: .medium))
                     .foregroundColor(control ? theme.textSecondary : theme.textTertiary)
@@ -164,13 +167,13 @@ struct LadyMultiSamplerView: View {
                     .frame(width: geometry.labelWidth)
                     .opacity(showPadLabels ? 1 : 0)
                     .position(geometry.figureCenter)
-                // 地（Ground）: ハードウェア盤面のシルク刻印（固定座標 + opacity 切替で再配置ゼロ）
+                // 地（Ground）: ハードウェア盤面のシルク刻印（内側右下隅 + opacity 切替で再配置ゼロ）
                 Text(info.pad.rawValue)
                     .font(.system(size: geometry.groundFontSize, weight: .semibold))
                     .foregroundColor(theme.textTertiary.opacity(0.45))
                     .lineLimit(1)
+                    .frame(width: geometry.groundBottomRight.x, height: geometry.groundBottomRight.y, alignment: .bottomTrailing)
                     .opacity(showPadLabels ? 1 : 0)
-                    .position(geometry.groundCenter)
             }
             .frame(width: bounds.width, height: bounds.height)
             .contentShape(localPath)

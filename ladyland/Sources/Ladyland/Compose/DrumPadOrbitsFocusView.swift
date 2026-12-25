@@ -5,8 +5,8 @@
 //!
 //! ⚠️ **静謐トーン（必須拘束）**:
 //! - パッドの面・外枠は発音で点滅させない。寸法（scale = 1.0）も色も動かさない
-//! - 未登録（空）パッドはリングを描かず、下縁の控えめな刻印（地＝Ground）だけ
-//! - パターン登録済みパッドだけ針なしの静止オービット円を表示し、発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
+//! - 未登録（空）パッドはリングを描かず、テキスト ON 時のみ内側右下隅に控えめな刻印（地＝Ground）を置く
+//! - パターン登録済みパッドだけ面積重心ど真ん中に針なしの静止オービット円（フル半径）を表示し、発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
 //! - 右ペインの拡大リング（`bigRing`）も時計の針は描かず、再生中かつ登録済みのときだけ円周上を滑る小位相ビーズを表示
 //! - 区画（ツールバー帯・左右ペイン境界）は直角 0pt。角丸はクリックできるボタン・パッドだけ
 
@@ -273,39 +273,29 @@ struct DrumPadOrbitsFocusView: View {
         }
         let center: CGPoint
         let baseRadius: CGFloat
-        let topY: CGFloat
-        let bottomY: CGFloat
+        let bottomRight: CGPoint
+        let padHeight: CGFloat
         if let pad = cell.fgdpPad {
             center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
-            baseRadius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.62
+            baseRadius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.58
+            bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area, mirrored: document.mirrored)
             let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
-            topY = span.top
-            bottomY = span.bottom
+            padHeight = max(1, span.bottom - span.top)
         } else {
             center = CGPoint(x: rect.midX, y: rect.midY)
             baseRadius = min(rect.width, rect.height) * 0.34
-            topY = rect.minY
-            bottomY = rect.maxY
+            let inset = max(3, min(6, rect.height * 0.08))
+            bottomRight = CGPoint(x: rect.maxX - inset, y: rect.maxY - inset)
+            padHeight = rect.height
         }
         let geometry = Fgdp50Silhouette.orbitGeometry(
-            centerX: center.x, topY: topY, bottomY: bottomY, baseRadius: baseRadius
+            center: center, bottomRight: bottomRight, padHeight: padHeight, baseRadius: baseRadius
         )
         let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
         let showOrbit = !orbit.isIdle && !isFlowControl
-        // 図と地の分離（全レイアウト共通・showPadLabels に依存しない不変配置）:
-        // - パッド識別名（地＝Ground）はハードウェアのシルク刻印として各パッドの下縁内側中央に控えめに置く
-        // - オービット円・FLOW 役割名（図＝Figure）はその上側の有効領域に静かに配置する
-        if showPadLabels {
-            canvas.draw(
-                Text(cell.label)
-                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
-                    .foregroundColor(theme.textTertiary.opacity(0.45)),
-                at: CGPoint(x: center.x, y: geometry.groundBottomY),
-                anchor: .bottom
-            )
-        }
+        // テキスト OFF 基準の重心ど真ん中レイアウト + テキスト ON 時は内側右下隅へ逃がす（0.0pt シフト不変）
         if showOrbit {
-            drawOrbit(orbit, note: cell.note, in: &canvas, center: geometry.figureCenter,
+            drawOrbit(orbit, note: cell.note, in: &canvas, center: geometry.orbitCenter,
                       radius: geometry.orbitRadius, beat: beat, uptime: uptime,
                       dotRadius: max(1.5, geometry.orbitRadius * 0.14), steps: false,
                       showPhaseBead: false)
@@ -314,8 +304,17 @@ struct DrumPadOrbitsFocusView: View {
                 Text(role)
                     .font(.system(size: geometry.roleFontSize, weight: .medium))
                     .foregroundColor(theme.textSecondary.opacity(0.85)),
-                at: geometry.figureCenter,
+                at: geometry.roleCenter,
                 anchor: .center
+            )
+        }
+        if showPadLabels {
+            canvas.draw(
+                Text(cell.label)
+                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
+                    .foregroundColor(theme.textTertiary.opacity(0.45)),
+                at: geometry.groundBottomRight,
+                anchor: .bottomTrailing
             )
         }
     }
