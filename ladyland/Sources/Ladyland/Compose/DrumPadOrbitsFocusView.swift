@@ -262,48 +262,61 @@ struct DrumPadOrbitsFocusView: View {
                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }
         let center: CGPoint
-        let radius: CGFloat
+        let baseRadius: CGFloat
+        let topY: CGFloat
+        let bottomY: CGFloat
         if let pad = cell.fgdpPad {
             center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
-            radius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.62
+            baseRadius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.62
+            let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
+            topY = span.top
+            bottomY = span.bottom
         } else {
             center = CGPoint(x: rect.midX, y: rect.midY)
-            radius = min(rect.width, rect.height) * 0.32
+            baseRadius = min(rect.width, rect.height) * 0.34
+            topY = rect.minY
+            bottomY = rect.maxY
         }
+        let padHeight = max(1, bottomY - topY)
         let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
         let showOrbit = !orbit.isIdle && !isFlowControl
-        // ラベル: 案A（全レイアウト共通）
-        // - パターン登録済みパッドのみオービット円を表示し、ラベルはリング上側へ添える
-        // - 空パッド（orbit.isIdle）および FLOW 操作子パッドは円を描かず、中央にラベルのみ静かに置く
-        let fontSize = max(7, min(11, rect.height * 0.16))
+        // 図と地の分離（全レイアウト共通）:
+        // - パッド識別名（地＝Ground）はハードウェアのシルク刻印として各パッドの下縁内側中央に控えめに置く
+        // - オービット円・FLOW 役割名（図＝Figure）はその上側の有効領域に静かに配置する
+        let groundFontSize = max(6.5, min(9.5, padHeight * 0.145))
+        let bottomMargin = max(2, min(4.5, padHeight * 0.06))
+        let groundBottomY = bottomY - bottomMargin
+        let groundLabelTopY = groundBottomY - groundFontSize - 1
+        canvas.draw(
+            Text(cell.label)
+                .font(.system(size: groundFontSize, weight: .semibold))
+                .foregroundColor(theme.textTertiary.opacity(0.45)),
+            at: CGPoint(x: center.x, y: groundBottomY),
+            anchor: .bottom
+        )
+        let figureTopY = topY + bottomMargin
+        let figureHeight = max(4, groundLabelTopY - figureTopY)
+        let figureCenter = CGPoint(x: center.x, y: figureTopY + figureHeight * 0.5)
         if showOrbit {
-            if let pad = cell.fgdpPad {
-                let labelY = pad.isTopRow ? rect.minY + 3 : max(rect.minY + 3, center.y - radius - fontSize - 1)
-                let labelX = pad.isTopRow ? rect.minX + 5 : center.x
-                let anchor: UnitPoint = pad.isTopRow ? .topLeading : .top
-                canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                            at: CGPoint(x: labelX, y: labelY), anchor: anchor)
-            } else {
-                canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                            at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
-            }
-            let orbitCenter = cell.fgdpPad == nil ? CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04) : center
-            drawOrbit(orbit, note: cell.note, in: &canvas, center: orbitCenter, radius: radius,
-                      beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.13), steps: false)
+            let radius = max(4, min(baseRadius, figureHeight * 0.46))
+            drawOrbit(orbit, note: cell.note, in: &canvas, center: figureCenter, radius: radius,
+                      beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.14), steps: false,
+                      showPhaseBead: false)
         } else if isFlowControl, let role = cell.fgdpPad?.flowTitle {
-            canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                        at: CGPoint(x: center.x, y: center.y - fontSize * 0.35), anchor: .center)
-            canvas.draw(Text(role).font(.system(size: max(5.5, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
-                        at: CGPoint(x: center.x, y: rect.maxY - 3), anchor: .bottom)
-        } else {
-            canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                        at: center, anchor: .center)
+            canvas.draw(
+                Text(role)
+                    .font(.system(size: max(5.5, min(8.5, figureHeight * 0.38)), weight: .medium))
+                    .foregroundColor(theme.textSecondary.opacity(0.85)),
+                at: figureCenter,
+                anchor: .center
+            )
         }
     }
 
-    /// 円周: 細いリング + 打点ドット + （打点があれば）細針
+    /// 円周: 細い静止リング + 12時小目盛 + 打点ドット（時計の針は描かない。右拡大リングのみ控えめな位相ビーズ）
     private func drawOrbit(_ orbit: PadOrbit, note: UInt8, in canvas: inout GraphicsContext, center: CGPoint,
-                           radius: CGFloat, beat: Double, uptime: TimeInterval, dotRadius: CGFloat, steps: Bool) {
+                           radius: CGFloat, beat: Double, uptime: TimeInterval, dotRadius: CGFloat,
+                           steps: Bool, showPhaseBead: Bool) {
         let ring = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
         canvas.stroke(ring, with: .color(theme.textTertiary.opacity(0.45)), lineWidth: 0.75)
         if steps {
@@ -321,7 +334,7 @@ struct DrumPadOrbitsFocusView: View {
         marker.addLine(to: CGPoint(x: top.x, y: top.y + dotRadius * 0.9))
         canvas.stroke(marker, with: .color(theme.textTertiary.opacity(0.7)), lineWidth: 0.75)
 
-        guard !orbit.isIdle else { return }  // 空パッドは針を出さず静止
+        guard !orbit.isIdle else { return }
         for hit in orbit.hits {
             let point = Self.point(center: center, radius: radius, phase: hit.phase)
             let flash = orbits.flashLevel(track: track, note: note, phase: hit.phase, at: uptime)
@@ -331,11 +344,13 @@ struct DrumPadOrbitsFocusView: View {
                                                width: dotRadius * 2, height: dotRadius * 2)),
                         with: .color(theme.brandPrimary.opacity(opacity)))
         }
-        let tip = Self.point(center: center, radius: radius * 0.92, phase: orbit.phase(atBeat: beat))
-        var needle = Path()
-        needle.move(to: center)
-        needle.addLine(to: tip)
-        canvas.stroke(needle, with: .color(theme.textSecondary.opacity(orbit.muted ? 0.35 : 0.7)), lineWidth: 1)
+        if showPhaseBead, orbits.isPlaying {
+            let bead = Self.point(center: center, radius: radius, phase: orbit.phase(atBeat: beat))
+            let beadRadius: CGFloat = 2.75
+            canvas.fill(Path(ellipseIn: CGRect(x: bead.x - beadRadius, y: bead.y - beadRadius,
+                                               width: beadRadius * 2, height: beadRadius * 2)),
+                        with: .color(theme.textSecondary.opacity(orbit.muted ? 0.3 : 0.7)))
+        }
     }
 
     /// 位相 → 円周上の点（12 時起点・時計回り）
@@ -420,7 +435,8 @@ struct DrumPadOrbitsFocusView: View {
                     let beat = orbits.displayBeat(at: uptime)
                     Canvas { canvas, _ in
                         drawOrbit(orbit, note: note, in: &canvas, center: center, radius: radius,
-                                  beat: beat, uptime: uptime, dotRadius: 5, steps: true)
+                                  beat: beat, uptime: uptime, dotRadius: 5, steps: true,
+                                  showPhaseBead: true)
                     }
                 }
                 // ステップドット: クリックで打点 ON / OFF。右クリックでベロシティ

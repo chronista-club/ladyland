@@ -133,13 +133,22 @@ struct LadyMultiSamplerView: View {
         let control = snap.mode == .flow && info.pad.isTopRow
         let bounds = Fgdp50Silhouette.bounds(for: info.pad, in: area)
         let center = Fgdp50Silhouette.center(for: info.pad, in: area)
+        let span = Fgdp50Silhouette.verticalSpan(for: info.pad, in: area)
         let inradius = Fgdp50Silhouette.inradius(for: info.pad, in: area)
         let localOrigin = CGPoint(x: area.minX - bounds.minX, y: area.minY - bounds.minY)
         let localPath = Fgdp50Silhouette.path(for: info.pad, in: CGRect(origin: localOrigin, size: area.size))
-        let localCenter = CGPoint(x: center.x - bounds.minX, y: center.y - bounds.minY)
+        let localCenterX = center.x - bounds.minX
+        let localTopY = span.top - bounds.minY
+        let localBottomY = span.bottom - bounds.minY
+        let padHeight = max(1, localBottomY - localTopY)
         let isNarrow = info.pad == .t2 || info.pad == .t3 || info.pad == .t4 || info.pad == .t5
-        let titleFontSize: CGFloat = info.pad.isTopRow ? 8.5 : (isNarrow ? 8 : 9.5)
-        let subFontSize: CGFloat = info.pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
+        let groundFontSize: CGFloat = info.pad.isTopRow ? 7.0 : (isNarrow ? 6.5 : 7.5)
+        let bottomMargin: CGFloat = max(2.0, min(4.0, padHeight * 0.06))
+        let groundCenterY = localBottomY - bottomMargin - groundFontSize * 0.5
+        let groundTopY = localBottomY - bottomMargin - groundFontSize - 1
+        let figureTopY = localTopY + bottomMargin
+        let figureCenterY = figureTopY + max(4, groundTopY - figureTopY) * 0.5
+        let figureFontSize: CGFloat = info.pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
         let labelWidth = max(24, info.pad == .k || info.pad == .s1 ? bounds.width * 0.72 : (isNarrow ? bounds.width * 0.86 : inradius * 2.1))
         return Button { sampler.focus(info.pad) } label: {
             ZStack(alignment: .topLeading) {
@@ -148,24 +157,25 @@ struct LadyMultiSamplerView: View {
                     learning ? theme.semanticWarningText : (focused ? theme.brandPrimary : theme.surfaceBorder),
                     lineWidth: focused || learning ? 1.5 : 1
                 )
-                VStack(spacing: 1) {
-                    HStack(spacing: 2) {
-                        // ⚠️ 動くのはこのドットの輝度だけ（背景・枠・寸法は静止）
-                        Circle().fill(theme.semanticSuccessText)
-                            .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
-                            .frame(width: 5, height: 5)
-                        Text(info.pad.rawValue)
-                            .font(.system(size: titleFontSize, weight: .semibold))
-                            .lineLimit(1)
-                    }
+                // 図（Figure）: 発音レベルドット（opacity のみ変化）＋役割/サンプル名
+                HStack(spacing: 2) {
+                    Circle().fill(theme.semanticSuccessText)
+                        .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
+                        .frame(width: 5, height: 5)
                     Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
-                        .font(.system(size: subFontSize))
-                        .foregroundColor(theme.textTertiary)
+                        .font(.system(size: figureFontSize, weight: .medium))
+                        .foregroundColor(control ? theme.textSecondary : theme.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
                 .frame(width: labelWidth)
-                .position(x: localCenter.x, y: localCenter.y)
+                .position(x: localCenterX, y: figureCenterY)
+                // 地（Ground）: ハードウェア盤面のシルク刻印（下縁内側中央に控えめに配置）
+                Text(info.pad.rawValue)
+                    .font(.system(size: groundFontSize, weight: .semibold))
+                    .foregroundColor(theme.textTertiary.opacity(0.45))
+                    .lineLimit(1)
+                    .position(x: localCenterX, y: groundCenterY)
             }
             .frame(width: bounds.width, height: bounds.height)
             .contentShape(localPath)

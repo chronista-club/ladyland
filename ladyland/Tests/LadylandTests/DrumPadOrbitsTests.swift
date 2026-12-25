@@ -194,7 +194,13 @@ struct DrumOrbitLayoutTests {
                 #expect(abs(n.x + m.x - 1.0) < 1e-9)
                 #expect(n.y == m.y)
             }
+            let c = Fgdp50Silhouette.contour(for: pad)
+            #expect(c.topY < c.center.y && c.center.y < c.bottomY)
         }
+        // 異形パッドの下縁（center.x 交点）が斜め下辺・弓形下辺を追従する
+        #expect(abs(Fgdp50Silhouette.contour(for: .c1).bottomY - 0.3352) < 0.005)
+        #expect(abs(Fgdp50Silhouette.contour(for: .s1).bottomY - 0.5909) < 0.005)
+        #expect(abs(Fgdp50Silhouette.contour(for: .k).bottomY - 1.0) < 0.005)
     }
 
     @Test("Right / Left 反転は下部 18 だけ（A1–A8 は対象外）")

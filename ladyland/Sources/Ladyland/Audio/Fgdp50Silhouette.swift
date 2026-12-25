@@ -32,12 +32,67 @@ enum Fgdp50Silhouette {
         let segments: [Segment]
         /// 正規化 `[0, 1]` の外接矩形
         let boundingBox: CGRect
+        /// `center.x` における実際の上縁 Y / 下縁 Y（異形パッドでの地側刻印・上側コンテンツ整列用）
+        let topY: CGFloat
+        let bottomY: CGFloat
 
         init(center: CGPoint, inradius: CGFloat, segments: [Segment]) {
             self.center = center
             self.inradius = inradius
             self.segments = segments
-            self.boundingBox = Self.computeBoundingBox(segments)
+            let box = Self.computeBoundingBox(segments)
+            self.boundingBox = box
+            let span = Self.computeVerticalSpan(segments, atX: center.x)
+            self.topY = span?.top ?? box.minY
+            self.bottomY = span?.bottom ?? box.maxY
+        }
+
+        private static func computeVerticalSpan(_ segments: [Segment], atX x: CGFloat) -> (top: CGFloat, bottom: CGFloat)? {
+            var points: [CGPoint] = []
+            var current = CGPoint.zero
+            var start = CGPoint.zero
+            for segment in segments {
+                switch segment {
+                case let .m(px, py):
+                    current = CGPoint(x: px, y: py)
+                    start = current
+                    points.append(current)
+                case let .l(px, py):
+                    current = CGPoint(x: px, y: py)
+                    points.append(current)
+                case let .c(x1, y1, x2, y2, px, py):
+                    let p0 = current
+                    for step in 1...32 {
+                        let t = CGFloat(step) / 32
+                        let mt = 1 - t
+                        let bx = mt * mt * mt * p0.x
+                            + 3 * mt * mt * t * x1
+                            + 3 * mt * t * t * x2
+                            + t * t * t * px
+                        let by = mt * mt * mt * p0.y
+                            + 3 * mt * mt * t * y1
+                            + 3 * mt * t * t * y2
+                            + t * t * t * py
+                        points.append(CGPoint(x: bx, y: by))
+                    }
+                    current = CGPoint(x: px, y: py)
+                case .z:
+                    points.append(start)
+                }
+            }
+            var hits: [CGFloat] = []
+            for idx in 0..<max(0, points.count - 1) {
+                let a = points[idx]
+                let b = points[idx + 1]
+                let dx = b.x - a.x
+                guard abs(dx) > 1e-9 else { continue }
+                let t = (x - a.x) / dx
+                if t >= 0, t <= 1 {
+                    hits.append(a.y + t * (b.y - a.y))
+                }
+            }
+            guard let top = hits.min(), let bottom = hits.max(), bottom >= top else { return nil }
+            return (top, bottom)
         }
 
         private static func computeBoundingBox(_ segments: [Segment]) -> CGRect {
@@ -177,6 +232,15 @@ enum Fgdp50Silhouette {
     static func center(for pad: FgdpPadID, in rect: CGRect, mirrored: Bool = false) -> CGPoint {
         let center = normalizedCenter(for: pad, mirrored: mirrored)
         return CGPoint(x: rect.minX + center.x * rect.width, y: rect.minY + center.y * rect.height)
+    }
+
+    /// 盤面 `rect` 内の `center.x` における実際の上縁 Y / 下縁 Y
+    static func verticalSpan(for pad: FgdpPadID, in rect: CGRect) -> (top: CGFloat, bottom: CGFloat) {
+        let contour = contour(for: pad)
+        return (
+            top: rect.minY + contour.topY * rect.height,
+            bottom: rect.minY + contour.bottomY * rect.height
+        )
     }
 
     /// 盤面 `rect` 内の内接円半径（高さ基準の等方単位）

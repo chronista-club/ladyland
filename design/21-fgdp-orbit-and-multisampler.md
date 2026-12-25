@@ -25,8 +25,9 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 2. **自動選択**: 接続中の MIDI ソースに `"Finger Drum Pad"` が居れば `FGDP-50`、`LPD8` だけなら `4×2`。手で選んだら文書に保存され、以後はそれを守る（`DrumOrbitDocument.layout == nil` の間だけ自動）。
 3. **静謐トーン（必須）**:
    - パッドの面・外枠は発音で**点滅させない**。寸法（scale = 1.0）も色も静止。選択は外枠の色、ERASE の対象は赤い破線で**静的に**示すだけ。
-   - **案 A（全レイアウト共通 — FGDP-50 / 4×4 / 4×2）**: 左盤面では **パターン（打点）が登録されているパッド（`!orbit.isIdle`、かつ `!(flowMode && cell.fgdpPad?.isTopRow == true)`）にだけ** オービット円（リング・12 時マーカー・打点ドット・細針）を描画する。打点未登録の空パッドと `FLOW` 操作子パッドは円を描かず、面積重心（Green の定理・左右完全対称。4×4 / 4×2 は矩形中心）にパッド名ラベルのみ静かに置く（右ペインの拡大 `bigRing` は空パッドでもステップ打ち込み用に常に表示）。
-   - 打点のあるパッドだけ細針 `θ = ((beat / cycle.beats) mod 1) × 2π`（12 時起点・時計回り）。発音した**打点ドット自身の輝度だけ**が 180ms で減衰点灯（`DrumOrbitController.flashLevel`）。
+   - **案 A（全レイアウト共通 — FGDP-50 / 4×4 / 4×2）**: 左盤面では **パターン（打点）が登録されているパッド（`!orbit.isIdle`、かつ `!(flowMode && cell.fgdpPad?.isTopRow == true)`）にだけ** **針なし静止オービット円**（細い静止リング・12 時小目盛・打点ドット。発音した打点ドットの輝度 `opacity` だけが 180ms で減衰点灯）を描画する。
+   - **時計の針（`needle` 線）の廃止**: 左盤面は常時静止し、右インスペクタの拡大 `bigRing` も中心から伸びる針を描かず、再生中かつ `!orbit.isIdle` のときだけ円周上を滑る控えめな位相ビーズ（半径 `2.75pt`）を置く。
+   - **パッド記号＝下部・地側の刻印（図と地の分離）**: `A1–K`, `P1–P16`, `PAD 1–8` はハードウェア盤面のシルク刻印（地＝`textTertiary.opacity(0.45)`）として各パッド領域の下縁内側中央（異形 Bezier パッドは `center.x` における実測 `topY / bottomY` 基準）に置き、サンプル名・`FLOW` 役割名・オービット円（図＝Figure）はその上側の有効領域に配置する（`Drum Pad Orbits` / `Finger Sampler 50` 共通）。
 4. **角**: ツールバー帯・左右ペイン境界・FocusGroup 外枠は直角 `0pt`。角丸はクリックできるボタン・パッド・周期ピルだけ（design/20 §1 と同じ規律）。
 
 ## 3. 純粋モデル（`DrumOrbitModel.swift`）
@@ -150,6 +151,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 改訂履歴
 
+- **UI 追加裁定（2026-12-26）**: 左盤面の時計の針（`needle` 線）を廃止し、登録済みパッドに針なし静止オービット円（打点ドットの減衰点灯のみ、`bigRing` は再生中のみ小位相ビーズ）を採用。パッド記号（`A1–K` / `P1–P16` / `PAD 1–8`）を地側（Ground）の刻印として各パッド下縁内側中央（`Fgdp50Silhouette` の `center.x` 実測 `topY / bottomY` 基準）へ整理し、音楽コンテンツ（図＝Figure）を上側領域へ分離。
 - **案 A（2026-12-26 ユーザー裁定）**: パターン登録済みパッドのみオービット円表示（全レイアウト共通）+ `Fgdp50Silhouette` 面積重心（Green の定理）整列。
 - 2026-12-26: 標準プロファイルを `P01 Maple` + `P07 Normal Rx`（26 連番 `36...61`）に確定。自動 `Local Control Off`（`LADYLAND_FGDP_LOCAL_OFF=0`、3-byte 単一メッセージ 16 通・`prepareForTermination` 順序）・`LLMSMIDIDirect` シーケンサー分離（PreRender MIDI FX 引き継ぎ含む）・`Pad Learn` 80ms デバウンス（`LLMSControlEvent.timeNs`）・`FLOW` `LinkGroup` 8ms 抑止（Note Off 対称性・`isFlowMode` 限定）・公式 PDF CAD ベクター輪郭 `Fgdp50Silhouette`（`Drum Pad Orbits` / `Finger Sampler 50` 共通）・右クリック `hitPath` 絞り込みを追加。
 
