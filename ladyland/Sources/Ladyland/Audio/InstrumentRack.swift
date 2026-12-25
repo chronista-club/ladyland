@@ -255,6 +255,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         }
         guard !stages.isEmpty else { return }
         let downstreamSchedule = instAU.scheduleMIDIEventBlock
+        let downstreamSampler = instAU as? LadyMultiSampler
         let fxSchedules: [AUScheduleMIDIEventBlock?] = audioFXNodes.compactMap { node in
             guard !node.bypassed, node.description.componentType == kAudioUnitType_MusicEffect else { return nil }
             return node.auAudioUnit.scheduleMIDIEventBlock
@@ -263,9 +264,11 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         let token = instAU.token { actionFlags, timestamp, frameCount, _ in
             guard actionFlags.contains(.unitRenderAction_PreRender) else { return }
             var generated: [[UInt8]] = []
+            var isSequencerDriven = false
             for (idx, pair) in stages.enumerated() {
                 let (stage, au) = pair
                 if au.shouldBypassEffect { continue }
+                if stage.readSequencerDriven() { isSequencerDriven = true }
                 let inputs = idx == 0 ? [] : generated
                 generated = stage.tickRenderQuantum(
                     inputs: inputs, timestamp: timestamp, frameCount: frameCount)
@@ -273,10 +276,19 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             guard !generated.isEmpty else { return }
             probe?.observeInstrumentInput(generated)
             for ev in generated where !ev.isEmpty {
-                ev.withUnsafeBufferPointer { ptr in
-                    downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
-                    for fxSched in fxSchedules {
-                        fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                if isSequencerDriven, let downstreamSampler {
+                    downstreamSampler.sendDirectMIDI(ev)
+                    ev.withUnsafeBufferPointer { ptr in
+                        for fxSched in fxSchedules {
+                            fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        }
+                    }
+                } else {
+                    ev.withUnsafeBufferPointer { ptr in
+                        downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        for fxSched in fxSchedules {
+                            fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        }
                     }
                 }
             }
@@ -484,6 +496,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         var activeStep = 0
         for node in midiFXNodes where !node.bypassed {
             guard let stage = node.midiStage else { continue }
+            stage.markSequencerDriven(fromSequencer)
             events = stage.processImmediate(events)
             if let probe, let ranges, activeStep < ranges.after.count {
                 probe.observe(events, input: false, stages: ranges.after[activeStep])

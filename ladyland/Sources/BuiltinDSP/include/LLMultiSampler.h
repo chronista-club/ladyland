@@ -61,6 +61,7 @@ typedef struct {
     uint8_t value;
     uint8_t sounded;   ///< 1 = ボイスにも渡した
     uint8_t channel;
+    uint64_t timeNs;   ///< 受信時刻（CLOCK_UPTIME_RAW ナノ秒。バッチ処理でも元の打鍵間隔を保つ）
 } LLMSControlEvent;
 
 /// CTRL つまみ 8 本（フォーカス中ゾーンへの上書き）

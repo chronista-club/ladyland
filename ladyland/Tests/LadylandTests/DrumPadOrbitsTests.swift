@@ -452,6 +452,11 @@ struct DrumOrbitSamplerIntegrationTests {
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .s1), velocity: 100, time: 1.020)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .s1))
         #expect(h.controller.document(for: drum).orbit(for: map.note(for: .s1)).hits.count == 1)
+        // PLAY モード（isFlowMode == false）では A8 直後 4ms の同一ベロシティ打鍵も通常受理
+        h.controller.isFlowMode = { _ in false }
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a8), velocity: 100, time: 2.000)
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .k), velocity: 100, time: 2.004)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
     }
 }
 

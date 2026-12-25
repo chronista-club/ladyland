@@ -172,9 +172,8 @@ struct LadyMultiSamplerView: View {
         }
         .buttonStyle(.plain)
         .frame(width: bounds.width, height: bounds.height)
-        .position(x: bounds.midX, y: bounds.midY)
         .help("\(info.pad.rawValue) — note \(info.note)\(info.chokeGroup > 0 ? " / choke \(info.chokeGroup)" : "")")
-        .contextPopUpMenu { [sampler, language] in
+        .contextPopUpMenu(hitPath: localPath) { [sampler, language] in
             [
                 .action(language.text("Assign File…", "ファイルを割り当て…", "Datei zuweisen…")) {
                     purpose = .pad(info.pad); importing = true
@@ -182,6 +181,7 @@ struct LadyMultiSamplerView: View {
                 .action(language.text("Clear", "空にする", "Leeren")) { sampler.clearPad(info.pad) },
             ]
         }
+        .position(x: bounds.midX, y: bounds.midY)
     }
 }
 

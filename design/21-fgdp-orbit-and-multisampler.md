@@ -25,7 +25,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 2. **自動選択**: 接続中の MIDI ソースに `"Finger Drum Pad"` が居れば `FGDP-50`、`LPD8` だけなら `4×2`。手で選んだら文書に保存され、以後はそれを守る（`DrumOrbitDocument.layout == nil` の間だけ自動）。
 3. **静謐トーン（必須）**:
    - パッドの面・外枠は発音で**点滅させない**。寸法（scale = 1.0）も色も静止。選択は外枠の色、ERASE の対象は赤い破線で**静的に**示すだけ。
-   - 打点 0 のパッドは**針を出さず**、細いリングと 12 時マーカーだけ。
+   - **案 A（全レイアウト共通 — FGDP-50 / 4×4 / 4×2）**: 左盤面では **パターン（打点）が登録されているパッド（`!orbit.isIdle`、かつ `!(flowMode && cell.fgdpPad?.isTopRow == true)`）にだけ** オービット円（リング・12 時マーカー・打点ドット・細針）を描画する。打点未登録の空パッドと `FLOW` 操作子パッドは円を描かず、面積重心（Green の定理・左右完全対称。4×4 / 4×2 は矩形中心）にパッド名ラベルのみ静かに置く（右ペインの拡大 `bigRing` は空パッドでもステップ打ち込み用に常に表示）。
    - 打点のあるパッドだけ細針 `θ = ((beat / cycle.beats) mod 1) × 2π`（12 時起点・時計回り）。発音した**打点ドット自身の輝度だけ**が 180ms で減衰点灯（`DrumOrbitController.flashLevel`）。
 4. **角**: ツールバー帯・左右ペイン境界・FocusGroup 外枠は直角 `0pt`。角丸はクリックできるボタン・パッド・周期ピルだけ（design/20 §1 と同じ規律）。
 
@@ -41,7 +41,9 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 | `DrumOrbitLayout` / `OrbitPadCell` | 盤面の物理配置（単位座標） |
 
 - **標準プロファイル**: Kit = 素の `P01 Maple` + Trigger = **`P07 Normal Rx`**（26 パッド完全独立連番 `36...61`）。`FgdpPadMap.p01NormalTx`（22 音 GM、対称 4 組共有）も定数として保持し、`SamplerTopBar` の `Pad Map` ▾ メニューからサンプル・音作りを保ったまま 1 クリックで張り替えられる（`LadyMultiSampler.applyPadMap`）。
-- **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0（全 16ch）を自動送信し、アプリ終了時（`willTerminate`）に CC 122 = 127 で復帰させる。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`。
+  - ⚠️ `P01 Normal Tx` 選択時は左右対称 4 組（`H1=H3=42`, `T1=T6=43`, `T2=T5=47`, `T3=T4=48`）の共有ノートで両パッドの Zone が重なって鳴る仕様。
+  - ⚠️ `Pad Learn` の 26 パッド独立学習は `P07 Normal Rx` 用。実機が `P01 Normal Tx`（22 音）のままだと重複ノートスキップにより完走しない。
+- **自動 Local Control Off**: 接続検出時（`midiUse.onAcquired` で `profileID == "fgdp"`、および起動レース対策として `midiConnected` に `.fgdp` が現れた節目）に CC 122 = 0 を `lnx` の 3-byte 単一メッセージ制約に従い **16 通順次** 自動送信し、全通完走・接続維持時のみ完了扱いとする。終了時は `AppState.prepareForTermination()` で `midiUse.stop()` より**前に** CC 122 = 127 を送り切る（lease 解放直前 `onBeforeRelease` でも復帰）。退避路 `LADYLAND_FGDP_LOCAL_OFF=0`（手動トグルの Off は自動復帰対象に混ぜない）。
 - **シーケンサー発音の `LLMSMIDIDirect` 分離**: `DrumOrbitController` と `PatternStoryController` の発音は `InstrumentSlot.sendMIDI(..., fromSequencer: true)` → `LadyMultiSampler.sendDirectMIDI`（`LLMSMIDIDirect`）でゲート非経由にし、`Pad Learn` / `waitingPadForChop` / `waitingPadForResample` / `FLOW` 操作子を誤発火させない。
 - **`Pad Learn` 防御と `LinkGroup` 同時ゴースト抑止**: `SP303Flow` の学習中は (a) 直前打鍵から 80ms 未満の同時バーストと (b) 同一セッションで既割当のノートを無視する。`FLOW` モードでは `P01 Maple` 工場 ROM の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）に備え、`LLMultiSampler.mm` の `msPush`（発音・制御リングともスキップ）と `DrumOrbitController.padInput`（Overdub / Last-Hit 除外）の両方で「操作子打鍵から 8ms 以内・完全同一ベロシティの別ノート」を抑止する。
 - **パッドの鍵はノート番号**。盤面を切り替えても同じノートの周期はそのまま残る。FGDP-50 のノートは `Finger Sampler 50` の `padMap`（既定 `P07 Normal Rx`、または `Pad Learn` 済み）に従う。
@@ -148,7 +150,8 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 ## 改訂履歴
 
-- 2026-12-26: 標準プロファイルを `P01 Maple` + `P07 Normal Rx`（26 連番 `36...61`）に確定。自動 `Local Control Off`（`LADYLAND_FGDP_LOCAL_OFF=0`）・`LLMSMIDIDirect` シーケンサー分離・`Pad Learn` 80ms デバウンス・`FLOW` `LinkGroup` 8ms 抑止・公式 PDF CAD ベクター輪郭 `Fgdp50Silhouette`（`Drum Pad Orbits` / `Finger Sampler 50` 共通）を追加。
+- **案 A（2026-12-26 ユーザー裁定）**: パターン登録済みパッドのみオービット円表示（全レイアウト共通）+ `Fgdp50Silhouette` 面積重心（Green の定理）整列。
+- 2026-12-26: 標準プロファイルを `P01 Maple` + `P07 Normal Rx`（26 連番 `36...61`）に確定。自動 `Local Control Off`（`LADYLAND_FGDP_LOCAL_OFF=0`、3-byte 単一メッセージ 16 通・`prepareForTermination` 順序）・`LLMSMIDIDirect` シーケンサー分離（PreRender MIDI FX 引き継ぎ含む）・`Pad Learn` 80ms デバウンス（`LLMSControlEvent.timeNs`）・`FLOW` `LinkGroup` 8ms 抑止（Note Off 対称性・`isFlowMode` 限定）・公式 PDF CAD ベクター輪郭 `Fgdp50Silhouette`（`Drum Pad Orbits` / `Finger Sampler 50` 共通）・右クリック `hitPath` 絞り込みを追加。
 
 - 2026-12-24: 長尺セッションの波形スライサー（§5.1）— ズーム窓・ミニマップ・シーク試聴・端の微調整。
 - 2026-12-22: 実機確認の根治 — `activeDrumSlot`（§6.1）で FGDP-50 / LPD8・Overdub・`[◎ P]` を `Drums` で見えている席に束ねた。FGDP-50 の一級機材化（lnx Plug & Identify・トレース名・Jack 行、§6.2）。`Lady MultiSampler` を **`Finger Sampler 50`** に改名（mako 裁定「FGDP-50 専用くらいに考えてる」。AU の `'ldms'` とクラス名は内部識別子として据え置き — 保存済みラックは subtype で復元されるので無変換で読める）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分け、変換導線は作らない。

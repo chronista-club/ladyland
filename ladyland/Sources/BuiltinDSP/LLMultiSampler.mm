@@ -115,6 +115,8 @@ struct LLMultiSampler {
     uint64_t lastFlowControlNs = 0;
     uint8_t lastFlowControlNote = 0;
     uint8_t lastFlowControlVel = 0;
+    uint64_t suppressedGeneration = 0;
+    uint8_t suppressedNoteOns[16][128] = {};
     MSMessage queue[msQueueSize];
     std::atomic<uint64_t> read{0}, write{0}, dropped{0};
     std::atomic_flag producer = ATOMIC_FLAG_INIT;
@@ -441,12 +443,12 @@ void LLMSSetGate(LLMultiSampler *s, int flowMode, int armPads, int learn) {
 }
 
 static void msPushControl(LLMultiSampler *s, uint8_t kind, uint8_t note, uint8_t value,
-                          uint8_t sounded, uint8_t channel) {
+                          uint8_t sounded, uint8_t channel, uint64_t timeNs) {
     // 書き手は producer フラグで 1 つ。読み手はホストの制御スレッド 1 つ
     const auto w = s->controlWrite.load(std::memory_order_relaxed);
     const auto r = s->controlRead.load(std::memory_order_acquire);
     if (w - r >= msControlSize) { s->controlDropped.fetch_add(1, std::memory_order_relaxed); return; }
-    s->control[w % msControlSize] = {kind, note, value, sounded, channel};
+    s->control[w % msControlSize] = {kind, note, value, sounded, channel, timeNs};
     s->controlWrite.store(w + 1, std::memory_order_release);
 }
 
@@ -455,11 +457,16 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
     if (s->producer.test_and_set(std::memory_order_acquire)) {
         s->dropped.fetch_add(1, std::memory_order_relaxed); LLMSSilence(s); return;
     }
+    if (generation != s->suppressedGeneration) {
+        std::memset(s->suppressedNoteOns, 0, sizeof(s->suppressedNoteOns));
+        s->hasLastFlowControl = false;
+        s->suppressedGeneration = generation;
+    }
     uint64_t w = s->write.load(std::memory_order_relaxed), r = s->read.load(std::memory_order_acquire);
     const bool flow = s->flowMode.load(std::memory_order_relaxed) != 0;
     const bool arm = s->armPads.load(std::memory_order_relaxed) != 0;
     const bool learn = s->learn.load(std::memory_order_relaxed) != 0;
-    const uint64_t nowNs = (gated && flow && !learn) ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    const uint64_t nowNs = gated ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
     msParseMIDI(bytes, length, [&](uint8_t status, uint8_t a, uint8_t b) {
         const uint8_t kind = status & 0xf0, channel = status & 15;
         bool toVoice = true;
@@ -474,7 +481,10 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
                         && b == s->lastFlowControlVel
                         && nowNs >= s->lastFlowControlNs
                         && (nowNs - s->lastFlowControlNs) <= msLinkGroupWindowNs;
-                    if (isLinkGhost) return true;
+                    if (isLinkGhost) {
+                        if (s->suppressedNoteOns[channel][a] < 255) ++s->suppressedNoteOns[channel][a];
+                        return true;
+                    }
                     if (role == LLMSRoleFlowPad) {
                         s->hasLastFlowControl = true;
                         s->lastFlowControlNs = nowNs;
@@ -483,11 +493,15 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
                     }
                 }
                 if (learn || (flow && role == LLMSRoleFlowPad) || (arm && role == LLMSRolePad)) toVoice = false;
-                msPushControl(s, 1, a, b, toVoice ? 1 : 0, channel);
+                msPushControl(s, 1, a, b, toVoice ? 1 : 0, channel, nowNs);
             } else if (msIsNoteOff(status, b)) {
-                msPushControl(s, 0, a, 0, 1, channel);
+                if (s->suppressedNoteOns[channel][a] > 0) {
+                    --s->suppressedNoteOns[channel][a];
+                    return true;
+                }
+                msPushControl(s, 0, a, 0, 1, channel, nowNs);
             } else if (kind == 0xa0) {
-                msPushControl(s, 2, a, b, 1, channel);
+                msPushControl(s, 2, a, b, 1, channel, nowNs);
             }
         }
         if (!toVoice) return true;

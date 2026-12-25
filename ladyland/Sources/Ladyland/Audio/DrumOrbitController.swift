@@ -38,6 +38,8 @@ final class DrumOrbitController: ObservableObject {
     var send: (Int, [UInt8]) -> Void = { _, _ in }
     /// FLOW の `A1–A8` のように、打鍵が操作子で発音・刻印の対象でないノート
     var isControlNote: (Int, UInt8) -> Bool = { _, _ in false }
+    /// 対象トラックが現在 `FLOW` モードか（`LinkGroup` 8ms 抑止を `FLOW` 中のみ適用する）
+    var isFlowMode: (Int) -> Bool = { _ in true }
     /// Story がこのトラックの投影を再生中（二重発音を避けて Orbits からは鳴らさない）
     var isTrackSuppressed: (Int) -> Bool = { _ in false }
     /// 永続状態が変わった（常時保存へ）
@@ -261,7 +263,18 @@ final class DrumOrbitController: ObservableObject {
     /// Drum 経路の実演奏（Note On / Off）。`time` = router が受けた時刻（systemUptime）
     func padInput(track: Int, status: UInt8, note: UInt8, velocity: UInt8, time: TimeInterval) {
         guard note < 128, status & 0xf0 == 0x90, velocity > 0 else { return }
-        if isControlNote(track, note) {
+        if isFlowMode(track) {
+            if isControlNote(track, note) {
+                if let last = lastControlHit,
+                   last.track == track,
+                   last.velocity == velocity,
+                   time >= last.time,
+                   time - last.time <= Self.linkGroupWindowSeconds {
+                    return
+                }
+                lastControlHit = (track: track, time: time, velocity: velocity)
+                return
+            }
             if let last = lastControlHit,
                last.track == track,
                last.velocity == velocity,
@@ -269,15 +282,8 @@ final class DrumOrbitController: ObservableObject {
                time - last.time <= Self.linkGroupWindowSeconds {
                 return
             }
-            lastControlHit = (track: track, time: time, velocity: velocity)
-            return
-        }
-        if let last = lastControlHit,
-           last.track == track,
-           last.velocity == velocity,
-           time >= last.time,
-           time - last.time <= Self.linkGroupWindowSeconds {
-            return
+        } else {
+            lastControlHit = nil
         }
         select(track: track, note: note)
         if isEraseActive {

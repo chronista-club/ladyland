@@ -3,9 +3,11 @@
 //! 核は render を手で回して数値で確かめる（エンジンは起こさない）。
 //! FLOW は純粋な `SP303Flow` で遷移を、AU では MIDI → 制御リング → 効果の一巡を見る。
 
+import AppKit
 import AVFoundation
 import BuiltinDSP
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import Ladyland
@@ -795,7 +797,13 @@ struct LadyMultiSamplerAUTests {
         #expect(!FgdpLocalControl.isAutoOffEnabled(environment: ["LADYLAND_FGDP_LOCAL_OFF": "0"]))
         #expect(FgdpLocalControl.frame(localOn: false) == [0xB9, 0x7A, 0x00])
         #expect(FgdpLocalControl.frame(localOn: true, channel: 0) == [0xB0, 0x7A, 0x7F])
-        // パッドの受信チャンネルは 1–16 のどれでもあり得る — 全チャンネルへ送る
+        // パッドの受信チャンネルは 1–16 のどれでもあり得る — 全チャンネルへ 3-byte 単一メッセージで送る
+        let frames = FgdpLocalControl.frames(localOn: false)
+        #expect(frames.count == 16)
+        #expect(frames.allSatisfy { $0.count == 3 })
+        for channel in 0..<16 {
+            #expect(frames[channel] == FgdpLocalControl.frame(localOn: false, channel: UInt8(channel)))
+        }
         let all = FgdpLocalControl.allChannels(localOn: false)
         #expect(all.count == 48)
         for channel in 0..<16 {
@@ -864,11 +872,18 @@ struct LadyMultiSamplerAUTests {
         #expect(LLMSActiveVoices(sampler.kernel) == 0)
         #expect(peak(ghostOut.left) == 0)
         #expect(sampler.focusedPad != .h1)
-        // A7 → A2 同一ベロシティ（A7 の CYCLE は動き、A2 の MARK を誤発火させない）
+        // A7 → A2 同一ベロシティ（事前に選択範囲を置き、非抑制なら本当に markStart が入る条件で検証する）
+        try sampler.loadSessionSource(url: makeSessionFile())
+        sampler.setSelection(start: 0.05, end: 0.25)
         midi(sampler, [0x99, note(.a7), 105, 0x99, note(.a2), 105])
         sampler.processControlEvents()
         #expect(sampler.flowState.cycle == .bars2)
         #expect(sampler.flowState.markStart == nil)
+        // 単独の A2（非ゴースト）なら実際に markStart が入ることを確かめる（非空振り検証）
+        midi(sampler, [0x99, note(.a2), 107])
+        sampler.processControlEvents()
+        #expect(sampler.flowState.markStart != nil)
+        sampler.cancelWaiting()
         // 異なるベロシティなら 8ms 以内でも通常発音する
         midi(sampler, [0x99, note(.a1), 106, 0x99, note(.h1), 95])
         sampler.processControlEvents()
@@ -882,6 +897,123 @@ struct LadyMultiSamplerAUTests {
         sampler.processControlEvents()
         _ = render(sampler.kernel, frames: 256)
         #expect(LLMSActiveVoices(sampler.kernel) > 0)
+    }
+
+    @Test("Pad Learn: 同一バッチで drain しても LLMSControlEvent.timeNs で 100ms 間隔の 2 打を受理する")
+    func padLearnBatchDrainUsesEventTimeNs() throws {
+        let sampler = try makeSampler()
+        sampler.startPadLearn()
+        midi(sampler, [0x99, note(.a1), 100])
+        usleep(100_000)
+        midi(sampler, [0x99, note(.a2), 100])
+        // 1 回の processControlEvents() で両方 drain
+        sampler.processControlEvents()
+        #expect(sampler.flowState.learningPad == .a3)
+        #expect(sampler.padMap.note(for: .a1) == note(.a1))
+        #expect(sampler.padMap.note(for: .a2) == note(.a2))
+    }
+
+    @Test("FLOW: 保持中の Gate ボイスがある状態で A1→H1 ゴースト On + Off が来ても既存ボイスが止まらない")
+    func flowLinkGroupGhostNoteOffPreservesHeldVoice() throws {
+        let sampler = try makeSampler()
+        sampler.loadStarterKit()
+        sampler.updateZone(for: .h1) { $0.triggerMode = .gate; $0.release = 0.005 }
+        midi(sampler, [0x99, note(.h1), 90])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: 256)
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        // 保持中に A1→H1 のゴースト Note On + 対応する Note Off が同一ベロシティ 100 で届く
+        midi(sampler, [0x99, note(.a1), 100, 0x99, note(.h1), 100])
+        midi(sampler, [0x99, note(.a1), 0, 0x99, note(.h1), 0])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: Int(rate * 0.05))
+        #expect(LLMSActiveVoices(sampler.kernel) == 1)
+        // 本物の Note Off では通常どおりリリースして消える
+        midi(sampler, [0x99, note(.h1), 0])
+        sampler.processControlEvents()
+        _ = render(sampler.kernel, frames: Int(rate * 0.1))
+        #expect(LLMSActiveVoices(sampler.kernel) == 0)
+    }
+
+    @Test("A5 ERASE 押下中の applyPadMap / startPadLearn は eraseHeld(false) を通知して張り付きを防ぐ")
+    func eraseReleasedOnPadMapChangeAndLearn() throws {
+        let sampler = try makeSampler()
+        var actions: [FlowTransportAction] = []
+        sampler.onTransport = { actions.append($0) }
+        midi(sampler, [0x99, note(.a5), 100])
+        sampler.processControlEvents()
+        #expect(sampler.isEraseHeld)
+        sampler.applyPadMap(.p01NormalTx)
+        #expect(!sampler.isEraseHeld)
+        #expect(actions == [.eraseHeld(true), .eraseHeld(false)])
+
+        midi(sampler, [0x99, FgdpPadMap.p01NormalTx.note(for: .a5), 101])
+        sampler.processControlEvents()
+        #expect(sampler.isEraseHeld)
+        sampler.startPadLearn()
+        #expect(!sampler.isEraseHeld)
+        #expect(actions == [.eraseHeld(true), .eraseHeld(false), .eraseHeld(true), .eraseHeld(false)])
+    }
+
+    @Test("自動 Local Control Off: 失敗時は未完了のまま、成功後は prepareForTermination で復帰、=0 で完全無効")
+    @MainActor
+    func autoLocalOffLifecycleContract() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fgdp-auto-off-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        var sentBatches: [[[UInt8]]] = []
+        var shouldSucceed = false
+        app.fgdpIsConnectedForTest = { true }
+        app.fgdpControlSender = { messages in
+            sentBatches.append(messages)
+            return shouldSucceed
+        }
+        // 退避路 =0 のときは自動 Off も終了復帰も一切送らない
+        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: ["LADYLAND_FGDP_LOCAL_OFF": "0"])
+        await app.prepareForTermination(environment: ["LADYLAND_FGDP_LOCAL_OFF": "0"])
+        #expect(sentBatches.isEmpty)
+        #expect(!app.fgdpAutoLocalOffApplied)
+
+        // 送信失敗時は fgdpAutoLocalOffApplied = false のまま（次回再試行可能）
+        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(sentBatches.count == 1)
+        #expect(sentBatches[0] == FgdpLocalControl.frames(localOn: false))
+        #expect(!app.fgdpAutoLocalOffApplied)
+        #expect(app.fgdpLocalControlOn)
+
+        // 成功したらフラグが立ち、prepareForTermination で Local On 16 通を送り切る
+        shouldSucceed = true
+        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(app.fgdpAutoLocalOffApplied)
+        #expect(!app.fgdpLocalControlOn)
+        await app.prepareForTermination(environment: [:])
+        #expect(sentBatches.count == 3)
+        #expect(sentBatches[2] == FgdpLocalControl.frames(localOn: true))
+        #expect(!app.fgdpAutoLocalOffApplied)
+        #expect(app.fgdpLocalControlOn)
+    }
+
+    @Test("PopUpMenuAnchorView: hitPath の内部だけヒットし、外接矩形内でも Bezier 外の角は nil")
+    @MainActor
+    func popUpMenuAnchorHitPathFiltersCorners() {
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
+        let anchor = PopUpMenuAnchorView(frame: NSRect(x: 10, y: 10, width: 100, height: 100))
+        anchor.trigger = .primaryClick
+        anchor.isEnabled = true
+        // 中央のひし形（角 (0, 0) は外接矩形内だがパス外、中央 (50, 50) はパス内）
+        var diamond = Path()
+        diamond.move(to: CGPoint(x: 50, y: 0))
+        diamond.addLine(to: CGPoint(x: 100, y: 50))
+        diamond.addLine(to: CGPoint(x: 50, y: 100))
+        diamond.addLine(to: CGPoint(x: 0, y: 50))
+        diamond.closeSubpath()
+        anchor.hitPath = diamond.cgPath
+        host.addSubview(anchor)
+        // superview 座標で (60, 60) → local (50, 50) = ヒット
+        #expect(anchor.hitTest(NSPoint(x: 60, y: 60)) === anchor)
+        // superview 座標で (12, 12) → local (2, 2) = 外接矩形内だが Bezier 外 = nil
+        #expect(anchor.hitTest(NSPoint(x: 12, y: 12)) == nil)
     }
 
     @Test("エンジンレートが変わるとソースを作り直し、スライスは秒のまま保たれる")

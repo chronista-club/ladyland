@@ -277,16 +277,32 @@ struct SP303Flow: Equatable, Sendable {
         if let cycle { self.cycle = cycle }
     }
 
-    mutating func startLearn() {
+    @discardableResult
+    mutating func startLearn() -> [Effect] {
         learnIndex = 0
         lastLearnTime = nil
         learnedNotes.removeAll()
+        a8PressureSince = nil
+        guard isEraseHeld else { return [] }
+        isEraseHeld = false
+        return [.transport(.eraseHeld(false))]
     }
 
     mutating func cancelLearn() {
         learnIndex = nil
         lastLearnTime = nil
         learnedNotes.removeAll()
+    }
+
+    /// パッドマップを差し替える（学習中・`A5` ERASE 押下中なら安全に解放して張り付きを防ぐ）
+    @discardableResult
+    mutating func replacePadMap(_ map: FgdpPadMap) -> [Effect] {
+        cancelLearn()
+        padMap = map
+        a8PressureSince = nil
+        guard isEraseHeld else { return [] }
+        isEraseHeld = false
+        return [.transport(.eraseHeld(false))]
     }
 
     /// Pad Learn で次に叩くパッド

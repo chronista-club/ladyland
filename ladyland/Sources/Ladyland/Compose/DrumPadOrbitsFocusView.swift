@@ -267,29 +267,38 @@ struct DrumPadOrbitsFocusView: View {
             center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
             radius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.62
         } else {
-            center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
+            center = CGPoint(x: rect.midX, y: rect.midY)
             radius = min(rect.width, rect.height) * 0.32
         }
-        // ラベル（FLOW の A1–A8 は役割を控えめに添える）
+        let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
+        let showOrbit = !orbit.isIdle && !isFlowControl
+        // ラベル: 案A（全レイアウト共通）
+        // - パターン登録済みパッドのみオービット円を表示し、ラベルはリング上側へ添える
+        // - 空パッド（orbit.isIdle）および FLOW 操作子パッドは円を描かず、中央にラベルのみ静かに置く
         let fontSize = max(7, min(11, rect.height * 0.16))
-        if let pad = cell.fgdpPad {
-            if pad.isTopRow {
+        if showOrbit {
+            if let pad = cell.fgdpPad {
+                let labelY = pad.isTopRow ? rect.minY + 3 : max(rect.minY + 3, center.y - radius - fontSize - 1)
+                let labelX = pad.isTopRow ? rect.minX + 5 : center.x
+                let anchor: UnitPoint = pad.isTopRow ? .topLeading : .top
                 canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                            at: CGPoint(x: rect.minX + 5, y: rect.minY + 3), anchor: .topLeading)
-                if flowMode, let role = pad.flowTitle {
-                    canvas.draw(Text(role).font(.system(size: max(5.5, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
-                                at: CGPoint(x: center.x, y: rect.maxY - 2), anchor: .bottom)
-                }
+                            at: CGPoint(x: labelX, y: labelY), anchor: anchor)
             } else {
                 canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                            at: CGPoint(x: center.x, y: max(rect.minY + 3, center.y - radius - fontSize - 1)), anchor: .top)
+                            at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
             }
+            let orbitCenter = cell.fgdpPad == nil ? CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04) : center
+            drawOrbit(orbit, note: cell.note, in: &canvas, center: orbitCenter, radius: radius,
+                      beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.13), steps: false)
+        } else if isFlowControl, let role = cell.fgdpPad?.flowTitle {
+            canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
+                        at: CGPoint(x: center.x, y: center.y - fontSize * 0.35), anchor: .center)
+            canvas.draw(Text(role).font(.system(size: max(5.5, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
+                        at: CGPoint(x: center.x, y: rect.maxY - 3), anchor: .bottom)
         } else {
             canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                        at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
+                        at: center, anchor: .center)
         }
-        drawOrbit(orbit, note: cell.note, in: &canvas, center: center, radius: radius,
-                  beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.13), steps: false)
     }
 
     /// 円周: 細いリング + 打点ドット + （打点があれば）細針

@@ -17,6 +17,8 @@ final class MIDIUseSession: ObservableObject {
         guard connected, task?.isCancelled != true, let device = devices.first(where: { $0.gearID == "roto" && owns($0) }) else { return false }
         return Self.rotoSetups.allSatisfy { device.setupOwners?["ladyland"]?.contains($0) == true }
     }
+    /// lease を手放す直前（`owned` / `lease` がまだ有効な間）に呼ぶ（FGDP-50 Local On 復帰等）
+    var onBeforeRelease: ((GearView) async -> Void)?
     var onReleased: ((GearView) async -> Void)?
     var onAcquired: ((GearView) -> Void)?
     var onSnapshot: ((LnxClient.Snapshot) -> Void)?
@@ -187,6 +189,31 @@ final class MIDIUseSession: ObservableObject {
         return true
     }
 
+    /// 1 メッセージ（3 bytes 等の完全 MIDI メッセージ）ずつ順次送信する。
+    /// `lnx` の `sendMIDI` は 1 回の呼び出しで 1 完全メッセージのみ受理する（連結配列は拒否）。
+    /// 全メッセージ送信できたら `true`、途中で失敗・lease 変更したら `false` を返す。
+    func sendMessages(profileID: String, messages: [[UInt8]]) async -> Bool {
+        guard !messages.isEmpty,
+              let client,
+              let device = owned.values.first(where: { $0.profileID == profileID }),
+              let token = device.lease?.token,
+              let port = device.nativeOutputs.first
+        else { return false }
+        let gearID = device.gearID
+        for message in messages {
+            guard self.client === client,
+                  self.owned[gearID]?.lease?.token == token
+            else { return false }
+            do {
+                _ = try await client.sendMIDI(gearID: gearID, leaseToken: token, portName: port, bytes: message)
+            } catch {
+                NSLog("MIDI output (%@): %@", profileID, error.localizedDescription)
+                return false
+            }
+        }
+        return true
+    }
+
     /// 接続取得時のleaseを固定し、遅延した旧接続の送信を新しい機材へ流さない。
     func sendXTouch(_ bytes: [UInt8], lease: String) async throws {
         try Task.checkCancellation()
@@ -245,9 +272,12 @@ final class MIDIUseSession: ObservableObject {
     nonisolated static let rotoSetups = [0, 1, 2, 3]
     private func release(_ id: String) async {
         if let pending = releases[id] { await pending.value; return }
-        guard let previous = owned.removeValue(forKey: id) else { return }
+        guard let previous = owned[id] else { return }
+        let beforeRelease = onBeforeRelease
         let callback = onReleased
         let pending = Task { @MainActor in
+            await beforeRelease?(previous)
+            _ = self.owned.removeValue(forKey: id)
             await callback?(previous)
             self.releases[id] = nil
         }
