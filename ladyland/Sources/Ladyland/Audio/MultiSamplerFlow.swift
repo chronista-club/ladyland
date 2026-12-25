@@ -31,7 +31,7 @@ struct SP303Flow: Equatable, Sendable {
     // MARK: 状態
 
     var mode: SamplerSurfaceMode = .flow
-    var padMap: FgdpPadMap = .p01
+    var padMap: FgdpPadMap = .p07
     /// A1 の試聴が鳴っているか（AU の実状態を `auditionStopped()` で同期する）
     private(set) var auditioning = false
     private(set) var markStart: Int?
@@ -47,12 +47,18 @@ struct SP303Flow: Equatable, Sendable {
     var focusedPad: FgdpPadID?
     /// Pad Learn の進み（nil = 学習していない）。`FgdpPadID.allCases` の添字
     private(set) var learnIndex: Int?
+    /// 直前の学習打鍵を受理した時刻（80ms 未満の同時バースト / LinkGroup を弾く）
+    private(set) var lastLearnTime: TimeInterval?
+    /// 今回の `startLearn()` セッションで割り当て済みのノート番号（NoteRepeat / チャタリング防御）
+    private(set) var learnedNotes: Set<UInt8> = []
     /// A8 の強押しが始まった時刻（PLAY → FLOW の長押し判定）
     private(set) var a8PressureSince: TimeInterval?
 
     /// A8 の強押しと見なす Poly AT の値と、保つ時間
     static let returnPressure: UInt8 = 100
     static let returnHoldSeconds: TimeInterval = 1.0
+    /// Pad Learn の同時バースト（LinkGroup / クロストーク）無視窓（秒）
+    static let learnDebounceSeconds: TimeInterval = 0.08
 
     // MARK: 入出力
 
@@ -71,12 +77,15 @@ struct SP303Flow: Equatable, Sendable {
         var selection: (start: Int, end: Int)?
         /// ゼロクロス / トランジェントの頭出し補正
         var snap: (Int) -> Int = { $0 }
+        /// イベント時刻（秒。`nil` のときは時間デバウンスを省略し、既割当ノートの重複のみ防ぐ）
+        var now: TimeInterval?
 
         init(auditionPosition: Int? = nil, selection: (start: Int, end: Int)? = nil,
-             snap: @escaping (Int) -> Int = { $0 }) {
+             snap: @escaping (Int) -> Int = { $0 }, now: TimeInterval? = nil) {
             self.auditionPosition = auditionPosition
             self.selection = selection
             self.snap = snap
+            self.now = now
         }
     }
 
@@ -107,7 +116,7 @@ struct SP303Flow: Equatable, Sendable {
     mutating func handle(_ input: Input, context: Context = Context()) -> [Effect] {
         switch input {
         case let .noteOn(note, velocity):
-            if let index = learnIndex { return learn(note: note, index: index) }
+            if let index = learnIndex { return learn(note: note, index: index, now: context.now) }
             guard let pad = padMap.pad(forNote: note) else { return [] }
             if isControl(pad) { return control(pad, context: context) }
             return hit(pad, velocity: velocity)
@@ -217,13 +226,25 @@ struct SP303Flow: Equatable, Sendable {
         return setMode(.flow)
     }
 
-    private mutating func learn(note: UInt8, index: Int) -> [Effect] {
+    private mutating func learn(note: UInt8, index: Int, now: TimeInterval?) -> [Effect] {
+        // (a) 直前の学習打鍵から 80ms 未満の同時バースト（LinkGroup / クロストークの 2 音目）を無視
+        if let now, let last = lastLearnTime, now - last < Self.learnDebounceSeconds {
+            return []
+        }
+        // (b) 今回のセッションで既に前パッドへ割り当て済みのノート番号（NoteRepeat 連打等）を無視
+        if learnedNotes.contains(note) {
+            return []
+        }
         let pads = FgdpPadID.allCases
         let pad = pads[index]
         padMap.learn(pad, note: note)
+        learnedNotes.insert(note)
+        if let now { lastLearnTime = now }
         let next = index + 1
         if next >= pads.count {
             learnIndex = nil
+            lastLearnTime = nil
+            learnedNotes.removeAll()
             return [.learned(pad, note: note), .learnFinished]
         }
         learnIndex = next
@@ -256,8 +277,33 @@ struct SP303Flow: Equatable, Sendable {
         if let cycle { self.cycle = cycle }
     }
 
-    mutating func startLearn() { learnIndex = 0 }
-    mutating func cancelLearn() { learnIndex = nil }
+    @discardableResult
+    mutating func startLearn() -> [Effect] {
+        learnIndex = 0
+        lastLearnTime = nil
+        learnedNotes.removeAll()
+        a8PressureSince = nil
+        guard isEraseHeld else { return [] }
+        isEraseHeld = false
+        return [.transport(.eraseHeld(false))]
+    }
+
+    mutating func cancelLearn() {
+        learnIndex = nil
+        lastLearnTime = nil
+        learnedNotes.removeAll()
+    }
+
+    /// パッドマップを差し替える（学習中・`A5` ERASE 押下中なら安全に解放して張り付きを防ぐ）
+    @discardableResult
+    mutating func replacePadMap(_ map: FgdpPadMap) -> [Effect] {
+        cancelLearn()
+        padMap = map
+        a8PressureSince = nil
+        guard isEraseHeld else { return [] }
+        isEraseHeld = false
+        return [.transport(.eraseHeld(false))]
+    }
 
     /// Pad Learn で次に叩くパッド
     var learningPad: FgdpPadID? { learnIndex.map { FgdpPadID.allCases[$0] } }

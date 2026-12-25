@@ -74,13 +74,13 @@ Blueprint: Creo `mem_1CiF7JLK7NsyHCUnp4woMU`（Slice A）。8 パッドの `Lady
 FLOW では下部 18 パッドが発音 + Last-Hit Auto-Focus、上部が操作子:
 `A1` SOURCE 試聴 / `A2` MARK（試聴中は Start → End、停止中は波形の選択。ゼロクロス / トランジェント補正）→ 次に叩いた下部パッドへ割当 / `A3` RESAMPLE（最初の発音でオートスタート、2 回目で `~/Music/Ladyland/Samples` へ WAV → 次の下部パッドへ割当）/ `A4` ORBIT REC・`A5` ERASE（押下中のみ）・`A6` QUANTIZE・`A7` CYCLE は `onTransport` で Slice B へ / `A8` PLAY。PLAY では 26 パッドすべて発音し、`A8` の Poly AT `>= 100` を約 1 秒保つか画面のトグルで FLOW に戻る。
 
-パッドのノートは P01 Normal Tx（GM Drum Map）からの推定値が既定で、`Pad Learn`（A1 → M2 の順に叩く）で実機に合わせて上書きできる（`fullState` に残る）。
+パッドのノートは実測 **P07 Normal Rx**（26 パッド完全独立連番 `36...61`）が既定で、`SamplerTopBar` の `Pad Map` ▾ から `P01 Normal Tx`（22 音 GM、対称 4 組共有）へ切替・`Pad Learn`（A1 → M2 の順に叩く、80ms デバウンス + 既割当重複スキップ付き）で上書きできる（`fullState` に残る）。
 
 ### その他
 
 - CTRL つまみ 8 本（Start Fine / End Fine / Pitch / Cutoff / Resonance / Drive / Decay / Level）は `AUParameterTree` で公開し、フォーカス中の Zone を指す。ホスト自動化は核の atomic に書くだけで、制御スレッドがモデルへ畳み込む。
 - `bounceZoneToWAV` は別の核インスタンスで 1 Zone をオフラインレンダリングし、書き出した WAV へソースを差し替えて音作りを中立へ戻す（二重がけしない）。
-- `[FGDP Local Off]` は `Bn 7A 00 / 7F` を `"Finger Drum Pad"` へ、トグルしたときだけ送る（fail-open、起動時は送らない）。
+- `[FGDP Local Off]` は `Bn 7A 00 / 7F`（全 16ch × 3byte 単一メッセージ）を接続検出時に自動 Off・終了時（`prepareForTermination` の `midiUse.stop()` より前）に自動 On 復帰させる（退避路 `LADYLAND_FGDP_LOCAL_OFF=0`。手動トグルは常に有効）。
 - スターターキットは 26 パッドぶんをエンジンレートで直接合成する（HH 3 枚はチョーク 1、シンバルは Cymbal Damp）。
 - 画面は非チカチカ: 発音で動くのはパッドの小さなドットの輝度だけ。区画は直角、押せるものだけ角丸。
 - 保存（`onStateChanged`）は永続状態が変わる効果のときだけ。叩くたびのフォーカス移動では呼ばない。

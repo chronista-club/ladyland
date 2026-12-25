@@ -5,8 +5,9 @@
 //!
 //! ⚠️ **静謐トーン（必須拘束）**:
 //! - パッドの面・外枠は発音で点滅させない。寸法（scale = 1.0）も色も動かさない
-//! - 打点 0 のパッドは針を出さず、細いリングだけで静止
-//! - 打点のあるパッドだけ 12 時起点・時計回りの細針。発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
+//! - 未登録（空）パッドはリングを描かず、テキスト ON 時のみ内側右下隅に控えめな刻印（またはサンプル名）を置く
+//! - パターン登録済みパッドだけ面積重心ど真ん中に針なしの静止オービット円（フル半径）を表示し、発音した打点ドット**自身の輝度だけ**が約 180ms で減衰点灯
+//! - 右ペインの拡大リング（`bigRing`）も時計の針は描かず、再生中かつ登録済みのときだけ円周上を滑る小位相ビーズを表示
 //! - 区画（ツールバー帯・左右ペイン境界）は直角 0pt。角丸はクリックできるボタン・パッドだけ
 
 import AppKit
@@ -20,11 +21,12 @@ struct DrumPadOrbitsFocusView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject var orbits: DrumOrbitController
     let track: Int
+    @AppStorage(Fgdp50Silhouette.showLabelsStorageKey) private var showPadLabels = true
     @State private var newStepVelocity: Double = 100
 
     private var document: DrumOrbitDocument { orbits.document(for: track) }
     private var sampler: LadyMultiSampler? { appState.multiSampler(on: track) }
-    private var padMap: FgdpPadMap { sampler?.padMap ?? .p01 }
+    private var padMap: FgdpPadMap { sampler?.padMap ?? .p07 }
     private var layout: DrumOrbitLayout {
         document.layout ?? DrumOrbitLayout.autoSelect(connectedSources: appState.midiConnectedSources)
     }
@@ -76,9 +78,9 @@ struct DrumPadOrbitsFocusView: View {
                 Label("Erase", systemImage: "delete.left")
             }
             .toggleStyle(.button)
-            .help(language.text("Erase: hits under the passing needle on the selected / struck pads are removed (A5)",
-                                "Erase: 選択中・叩いたパッドの、針が通過した打点を消す（A5）",
-                                "Erase: Schläge unter der Nadel auf gewählten / gespielten Pads löschen (A5)"))
+            .help(language.text("Erase: hits under the playhead on the selected / struck pads are removed (A5)",
+                                "Erase: 選択中・叩いたパッドの、再生位置が通過した打点を消す（A5）",
+                                "Erase: Schläge an der Abspielposition auf gewählten / gespielten Pads löschen (A5)"))
 
             Picker("", selection: Binding(get: { document.quantize }, set: { orbits.setQuantize($0, track: track) })) {
                 ForEach(FlowQuantize.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -99,6 +101,14 @@ struct DrumPadOrbitsFocusView: View {
             .toggleStyle(.button)
             .help(language.text("Right / left-handed mirror (A1–A8 stay)", "利き手の左右反転（A1–A8 は固定）",
                                 "Rechts- / Linkshänder spiegeln (A1–A8 bleiben)"))
+
+            Toggle(isOn: $showPadLabels) {
+                Label(language.text("Text", "テキスト", "Text"), systemImage: "textformat")
+            }
+            .toggleStyle(.button)
+            .help(language.text("Show / hide pad surface text without shifting layout",
+                                "盤面上のテキストを表示 / 非表示（要素の位置は変わりません）",
+                                "Pad-Text ein- / ausblenden ohne Layout-Verschiebung"))
 
             Spacer(minLength: 0)
 
@@ -174,25 +184,43 @@ struct DrumPadOrbitsFocusView: View {
         GeometryReader { proxy in
             let area = boardRect(in: proxy.size)
             let cells = cells
-            let flowMode = sampler?.flowState.mode == .flow
+            let snapshot = sampler?.snapshot()
+            let flowMode = snapshot?.mode == .flow
+            let padNames: [FgdpPadID: String] = snapshot.map {
+                Dictionary(uniqueKeysWithValues: $0.pads.compactMap { info in
+                    info.sourceName.map { (info.pad, $0) }
+                })
+            } ?? [:]
+            let layoutEntries = cells.map { cell in
+                let rect = padRect(cell, in: area)
+                return (
+                    cell: cell,
+                    rect: rect,
+                    path: padPath(cell, rect: rect, area: area),
+                    localPath: localPadPath(cell, rect: rect, area: area),
+                    geometry: padGeometry(cell, rect: rect, area: area)
+                )
+            }
             ZStack(alignment: .topLeading) {
                 TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !orbits.isPlaying)) { _ in
                     let uptime = ProcessInfo.processInfo.systemUptime
                     let beat = orbits.displayBeat(at: uptime)
                     Canvas { canvas, _ in
-                        for cell in cells {
-                            drawPad(cell, in: &canvas, area: area, beat: beat, uptime: uptime, flowMode: flowMode)
+                        for entry in layoutEntries {
+                            drawPad(entry.cell, path: entry.path, geometry: entry.geometry,
+                                    in: &canvas, beat: beat, uptime: uptime, flowMode: flowMode)
                         }
                     }
                 }
-                ForEach(cells) { cell in
-                    let rect = padRect(cell, in: area)
+                ForEach(layoutEntries, id: \.cell.id) { entry in
                     Color.clear
-                        .contentShape(padPath(cell, rect: rect))
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
-                        .onTapGesture { tap(cell) }
-                        .help(cell.label)
+                        .contentShape(entry.localPath)
+                        .frame(width: entry.rect.width, height: entry.rect.height)
+                        .help(entry.cell.label)
+                        .position(x: entry.rect.midX, y: entry.rect.midY)
+                        .onTapGesture { tap(entry.cell) }
+                    padLabelView(entry.cell, rect: entry.rect, localPath: entry.localPath,
+                                 geometry: entry.geometry, flowMode: flowMode, padNames: padNames)
                 }
             }
         }
@@ -218,6 +246,9 @@ struct DrumPadOrbitsFocusView: View {
     }
 
     private func padRect(_ cell: OrbitPadCell, in area: CGRect) -> CGRect {
+        if let pad = cell.fgdpPad {
+            return Fgdp50Silhouette.bounds(for: pad, in: area, mirrored: document.mirrored)
+        }
         let width = cell.size.width * area.width
         let height = cell.size.height * area.height
         return CGRect(x: area.minX + cell.center.x * area.width - width / 2,
@@ -225,29 +256,53 @@ struct DrumPadOrbitsFocusView: View {
                       width: width, height: height)
     }
 
-    private func padPath(_ cell: OrbitPadCell, rect: CGRect) -> Path {
-        switch cell.shape {
-        case .square:
-            return Path(roundedRect: rect, cornerRadius: min(CreoUITokens.radiusM, rect.height * 0.18))
-        case .arc:
-            // 弓形のワイドパッド（S1 / K）: 上辺が膨らんだ帯
-            var path = Path()
-            let h = rect.height
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY + 0.45 * h))
-            path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + 0.45 * h),
-                              control: CGPoint(x: rect.midX, y: rect.minY - 0.4 * h))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY),
-                              control: CGPoint(x: rect.midX, y: rect.minY + 0.3 * h))
-            path.closeSubpath()
-            return path
+    private func padPath(_ cell: OrbitPadCell, rect: CGRect, area: CGRect) -> Path {
+        if let pad = cell.fgdpPad {
+            return Fgdp50Silhouette.path(for: pad, in: area, mirrored: document.mirrored)
         }
+        return Path(roundedRect: rect, cornerRadius: min(CreoUITokens.radiusM, rect.height * 0.18))
     }
 
-    private func drawPad(_ cell: OrbitPadCell, in canvas: inout GraphicsContext, area: CGRect,
-                         beat: Double, uptime: TimeInterval, flowMode: Bool) {
-        let rect = padRect(cell, in: area)
-        let path = padPath(cell, rect: rect)
+    private func localPadPath(_ cell: OrbitPadCell, rect: CGRect, area: CGRect) -> Path {
+        if let pad = cell.fgdpPad {
+            let shifted = CGRect(x: area.minX - rect.minX, y: area.minY - rect.minY,
+                                 width: area.width, height: area.height)
+            return Fgdp50Silhouette.path(for: pad, in: shifted, mirrored: document.mirrored)
+        }
+        let localRect = CGRect(origin: .zero, size: rect.size)
+        return Path(roundedRect: localRect, cornerRadius: min(CreoUITokens.radiusM, localRect.height * 0.18))
+    }
+
+    private func padGeometry(_ cell: OrbitPadCell, rect: CGRect, area: CGRect) -> Fgdp50Silhouette.PadOrbitGeometry {
+        let center: CGPoint
+        let baseRadius: CGFloat
+        let bottomRight: CGPoint
+        let bottomRightMaxWidth: CGFloat
+        let padHeight: CGFloat
+        if let pad = cell.fgdpPad {
+            center = Fgdp50Silhouette.center(for: pad, in: area, mirrored: document.mirrored)
+            baseRadius = Fgdp50Silhouette.inradius(for: pad, in: area) * 0.58
+            bottomRight = Fgdp50Silhouette.bottomRightAnchor(for: pad, in: area, mirrored: document.mirrored)
+            bottomRightMaxWidth = Fgdp50Silhouette.bottomRightMaxWidth(for: pad, in: area, mirrored: document.mirrored)
+            let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
+            padHeight = max(1, span.bottom - span.top)
+        } else {
+            center = CGPoint(x: rect.midX, y: rect.midY)
+            baseRadius = min(rect.width, rect.height) * 0.34
+            let inset = max(3, min(6, rect.height * 0.08))
+            bottomRight = CGPoint(x: rect.maxX - inset, y: rect.maxY - inset)
+            bottomRightMaxWidth = max(12, rect.width - inset * 2)
+            padHeight = rect.height
+        }
+        return Fgdp50Silhouette.orbitGeometry(
+            center: center, bottomRight: bottomRight,
+            bottomRightMaxWidth: bottomRightMaxWidth,
+            padHeight: padHeight, baseRadius: baseRadius
+        )
+    }
+
+    private func drawPad(_ cell: OrbitPadCell, path: Path, geometry: Fgdp50Silhouette.PadOrbitGeometry,
+                         in canvas: inout GraphicsContext, beat: Double, uptime: TimeInterval, flowMode: Bool) {
         let orbit = document.orbit(for: cell.note)
         let selected = selectedNote == cell.note
         let armed = orbits.isEraseActive && orbits.eraseArmed[track]?.contains(cell.note) == true
@@ -259,25 +314,58 @@ struct DrumPadOrbitsFocusView: View {
             canvas.stroke(path, with: .color(theme.semanticError),
                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }
-        // ラベル（FLOW の A1–A8 は役割を控えめに添える）
-        let fontSize = max(7, min(11, rect.height * 0.16))
-        canvas.draw(Text(cell.label).font(.system(size: fontSize, weight: .semibold)).foregroundColor(theme.textTertiary),
-                    at: CGPoint(x: rect.minX + 4, y: rect.minY + 3), anchor: .topLeading)
-        if flowMode, let role = cell.fgdpPad?.flowTitle {
-            canvas.draw(Text(role).font(.system(size: max(6, fontSize - 2))).foregroundColor(theme.textTertiary.opacity(0.8)),
-                        at: CGPoint(x: rect.midX, y: rect.maxY - 3), anchor: .bottom)
+        let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
+        // テキスト OFF 基準の重心ど真ん中オービット円（0.0pt シフト不変）
+        if !orbit.isIdle && !isFlowControl {
+            drawOrbit(orbit, note: cell.note, in: &canvas, center: geometry.orbitCenter,
+                      radius: geometry.orbitRadius, beat: beat, uptime: uptime,
+                      dotRadius: max(1.5, geometry.orbitRadius * 0.14), steps: false,
+                      showPhaseBead: false)
         }
-        let center = cell.shape == .arc
-            ? CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.62)
-            : CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
-        let radius = min(rect.width, rect.height) * (cell.shape == .arc ? 0.3 : 0.32)
-        drawOrbit(orbit, note: cell.note, in: &canvas, center: center, radius: radius,
-                  beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.13), steps: false)
     }
 
-    /// 円周: 細いリング + 打点ドット + （打点があれば）細針
+    /// 静的単一右下ラベルスロット（60fps `TimelineView` の外でネイティブ省略描画、0.0pt シフト不変）
+    private func padLabelView(_ cell: OrbitPadCell, rect: CGRect, localPath: Path,
+                              geometry: Fgdp50Silhouette.PadOrbitGeometry,
+                              flowMode: Bool, padNames: [FgdpPadID: String]) -> some View {
+        let resolvedPad = cell.fgdpPad ?? padMap.pad(forNote: cell.note)
+        let resolved = Fgdp50Silhouette.resolvePadLabel(
+            pad: cell.fgdpPad, fallbackLabel: cell.label,
+            flowMode: flowMode, sourceName: resolvedPad.flatMap { padNames[$0] }
+        )
+        let color: Color = switch resolved.kind {
+        case .flowRole: theme.textSecondary.opacity(0.85)
+        case .sample: theme.textPrimary.opacity(0.85)
+        case .padID: theme.textTertiary.opacity(0.45)
+        }
+        let localBottomRight = CGPoint(
+            x: geometry.labelBottomRight.x - rect.minX,
+            y: geometry.labelBottomRight.y - rect.minY
+        )
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            Text(resolved.text)
+                .font(.system(size: geometry.labelFontSize, weight: resolved.kind == .padID ? .semibold : .medium))
+                .foregroundColor(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: geometry.labelMaxWidth, alignment: .trailing)
+                .offset(
+                    x: localBottomRight.x - geometry.labelMaxWidth,
+                    y: localBottomRight.y - geometry.labelFontSize - 2
+                )
+        }
+        .frame(width: rect.width, height: rect.height)
+        .clipShape(localPath)
+        .opacity(showPadLabels ? 1 : 0)
+        .allowsHitTesting(false)
+        .position(x: rect.midX, y: rect.midY)
+    }
+
+    /// 円周: 細い静止リング + 12時小目盛 + 打点ドット（時計の針は描かない。右拡大リングのみ控えめな位相ビーズ）
     private func drawOrbit(_ orbit: PadOrbit, note: UInt8, in canvas: inout GraphicsContext, center: CGPoint,
-                           radius: CGFloat, beat: Double, uptime: TimeInterval, dotRadius: CGFloat, steps: Bool) {
+                           radius: CGFloat, beat: Double, uptime: TimeInterval, dotRadius: CGFloat,
+                           steps: Bool, showPhaseBead: Bool) {
         let ring = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
         canvas.stroke(ring, with: .color(theme.textTertiary.opacity(0.45)), lineWidth: 0.75)
         if steps {
@@ -295,7 +383,7 @@ struct DrumPadOrbitsFocusView: View {
         marker.addLine(to: CGPoint(x: top.x, y: top.y + dotRadius * 0.9))
         canvas.stroke(marker, with: .color(theme.textTertiary.opacity(0.7)), lineWidth: 0.75)
 
-        guard !orbit.isIdle else { return }  // 空パッドは針を出さず静止
+        guard !orbit.isIdle else { return }
         for hit in orbit.hits {
             let point = Self.point(center: center, radius: radius, phase: hit.phase)
             let flash = orbits.flashLevel(track: track, note: note, phase: hit.phase, at: uptime)
@@ -305,11 +393,13 @@ struct DrumPadOrbitsFocusView: View {
                                                width: dotRadius * 2, height: dotRadius * 2)),
                         with: .color(theme.brandPrimary.opacity(opacity)))
         }
-        let tip = Self.point(center: center, radius: radius * 0.92, phase: orbit.phase(atBeat: beat))
-        var needle = Path()
-        needle.move(to: center)
-        needle.addLine(to: tip)
-        canvas.stroke(needle, with: .color(theme.textSecondary.opacity(orbit.muted ? 0.35 : 0.7)), lineWidth: 1)
+        if showPhaseBead, orbits.isPlaying {
+            let bead = Self.point(center: center, radius: radius, phase: orbit.phase(atBeat: beat))
+            let beadRadius: CGFloat = 2.75
+            canvas.fill(Path(ellipseIn: CGRect(x: bead.x - beadRadius, y: bead.y - beadRadius,
+                                               width: beadRadius * 2, height: beadRadius * 2)),
+                        with: .color(theme.textSecondary.opacity(orbit.muted ? 0.3 : 0.7)))
+        }
     }
 
     /// 位相 → 円周上の点（12 時起点・時計回り）
@@ -394,7 +484,8 @@ struct DrumPadOrbitsFocusView: View {
                     let beat = orbits.displayBeat(at: uptime)
                     Canvas { canvas, _ in
                         drawOrbit(orbit, note: note, in: &canvas, center: center, radius: radius,
-                                  beat: beat, uptime: uptime, dotRadius: 5, steps: true)
+                                  beat: beat, uptime: uptime, dotRadius: 5, steps: true,
+                                  showPhaseBead: true)
                     }
                 }
                 // ステップドット: クリックで打点 ON / OFF。右クリックでベロシティ

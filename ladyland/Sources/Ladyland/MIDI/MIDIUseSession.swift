@@ -17,6 +17,10 @@ final class MIDIUseSession: ObservableObject {
         guard connected, task?.isCancelled != true, let device = devices.first(where: { $0.gearID == "roto" && owns($0) }) else { return false }
         return Self.rotoSetups.allSatisfy { device.setupOwners?["ladyland"]?.contains($0) == true }
     }
+    /// `setEnabled(false)` を送る直前（lease がまだ `Active` な間）に呼ぶ（FGDP-50 Local On 復帰等）
+    var onWillDisable: ((GearView) async -> Void)?
+    /// `setEnabled(false)` が失敗したときのロールバック通知
+    var onDisableFailed: ((GearView) -> Void)?
     var onReleased: ((GearView) async -> Void)?
     var onAcquired: ((GearView) -> Void)?
     var onSnapshot: ((LnxClient.Snapshot) -> Void)?
@@ -46,8 +50,19 @@ final class MIDIUseSession: ObservableObject {
     }
     func setEnabled(_ device: GearView, enabled: Bool, takeover: Bool = false) async throws {
         guard let client, connected else { throw MIDIUseError.unavailable }
-        _ = try await client.setEnabled(gearID: device.gearID, enabled: enabled,
-                                       expectedRevision: device.assignment.revision, takeover: takeover)
+        let disablingOwned = !enabled && owns(device)
+        if disablingOwned {
+            await onWillDisable?(device)
+        }
+        do {
+            _ = try await client.setEnabled(gearID: device.gearID, enabled: enabled,
+                                            expectedRevision: device.assignment.revision, takeover: takeover)
+        } catch {
+            if disablingOwned {
+                onDisableFailed?(device)
+            }
+            throw error
+        }
     }
     /// Apply は冊の中身だけを変える。currentSetup との一致を完了条件にしない。
     static func configurationFinished(_ current: LnxClient.Snapshot,
@@ -182,6 +197,36 @@ final class MIDIUseSession: ObservableObject {
             } catch {
                 // LedBus の watchdog が再試行する。失敗を実機送信完了にしない。
                 NSLog("MIDI output: %@", error.localizedDescription)
+            }
+        }
+        return true
+    }
+
+    /// 1 メッセージ（3 bytes 等の完全 MIDI メッセージ）ずつ順次送信する。
+    /// `lnx` の `sendMIDI` は 1 回の呼び出しで 1 完全メッセージのみ受理する（連結配列は拒否）。
+    /// 全メッセージ送信できたら `true`、途中で失敗・lease 変更・`shouldContinue() == false` なら `false` を返す。
+    func sendMessages(
+        profileID: String,
+        messages: [[UInt8]],
+        shouldContinue: (@MainActor () -> Bool)? = nil
+    ) async -> Bool {
+        guard !messages.isEmpty,
+              let client,
+              let device = owned.values.first(where: { $0.profileID == profileID }),
+              let token = device.lease?.token,
+              let port = device.nativeOutputs.first
+        else { return false }
+        let gearID = device.gearID
+        for message in messages {
+            if let shouldContinue, !shouldContinue() { return false }
+            guard self.client === client,
+                  self.owned[gearID]?.lease?.token == token
+            else { return false }
+            do {
+                _ = try await client.sendMIDI(gearID: gearID, leaseToken: token, portName: port, bytes: message)
+            } catch {
+                NSLog("MIDI output (%@): %@", profileID, error.localizedDescription)
+                return false
             }
         }
         return true

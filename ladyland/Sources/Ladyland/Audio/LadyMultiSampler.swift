@@ -166,6 +166,9 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     // （呼び出し箇所はすべてロック外。NSLock は再入できない）
     private var onStateChangedStorage: (() -> Void)?
     private var onTransportStorage: ((FlowTransportAction) -> Void)?
+    /// `.transport` 通知の追い越し防止（ロック順は常に `transportDeliveryLock -> lock` の単方向のみ）
+    private let transportDeliveryLock = NSLock()
+    private var onLocalControlChangedStorage: ((Bool) -> Void)?
     private var fgdpOutputStorage: ([UInt8]) -> Bool = LadyMultiSampler.sendToFingerDrumPad
 
     /// 保存の節目をホストへ知らせる（`fullState` を取り直してもらう）
@@ -177,6 +180,11 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     var onTransport: ((FlowTransportAction) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return onTransportStorage }
         set { lock.lock(); onTransportStorage = newValue; lock.unlock() }
+    }
+    /// 手動で Local Control を切り替えた結果をホスト（AppState）へ知らせる
+    var onLocalControlChanged: ((Bool) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return onLocalControlChangedStorage }
+        set { lock.lock(); onLocalControlChangedStorage = newValue; lock.unlock() }
     }
     /// FGDP-50 への送信口（既定は CoreMIDI の `"Finger Drum Pad"` 宛。テストで差し替える）
     var fgdpOutput: ([UInt8]) -> Bool {
@@ -268,6 +276,15 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         return { time, _, count, bytes in
             LLMSMIDI(pointer, time, UInt32(clamping: count), bytes)
             semaphore.signal()  // 制御スレッドを起こす（確保なし）
+        }
+    }
+
+    /// ゲート・制御リングを通さずボイスへ直接送る（シーケンサー再生用。
+    /// `Pad Learn` や `waitingPadForChop` / `waitingPadForResample` / `FLOW` 操作子を誤発火させない）
+    func sendDirectMIDI(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        bytes.withUnsafeBufferPointer { ptr in
+            LLMSMIDIDirect(kernel, AUEventSampleTimeImmediate, UInt32(clamping: ptr.count), ptr.baseAddress)
         }
     }
 
@@ -737,6 +754,14 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         notifyParameters()
     }
 
+    /// パッドに割り当てられたソースの表示名（未割当なら nil）
+    func sourceName(for pad: FgdpPadID) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let zone = zoneIndexLocked(for: pad).map({ zones[$0] }),
+              let slot = slotLocked(for: zone.sourceKey) else { return nil }
+        return sources[slot]?.name
+    }
+
     var focusedPad: FgdpPadID? {
         lock.lock(); defer { lock.unlock() }
         return flow.focusedPad
@@ -758,11 +783,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     // MARK: - FLOW / PLAY
 
     private func applyRolesLocked() {
-        for note in 0..<128 { LLMSSetNoteRole(kernel, Int32(note), Int32(LLMSRoleNone)) }
-        // 並びの逆から書く — 同じノートが重なったら並びの先のパッドが勝つ（`FgdpPadMap.pad(forNote:)` と同じ）
+        var roles = [Int32](repeating: Int32(LLMSRoleNone), count: 128)
+        // 並びの逆から組む — 同じノートが重なったら並びの先のパッドが勝つ（`FgdpPadMap.pad(forNote:)` と同じ）
         for pad in FgdpPadID.allCases.reversed() {
-            LLMSSetNoteRole(kernel, Int32(flow.padMap.note(for: pad)),
-                            Int32(pad.isTopRow ? LLMSRoleFlowPad : LLMSRolePad))
+            roles[Int(flow.padMap.note(for: pad))] = Int32(pad.isTopRow ? LLMSRoleFlowPad : LLMSRolePad)
+        }
+        for note in 0..<128 {
+            LLMSSetNoteRole(kernel, Int32(note), roles[note])
         }
     }
 
@@ -781,7 +808,11 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     }
 
     func startPadLearn() {
-        lock.lock(); flow.startLearn(); applyGateLocked(); lock.unlock()
+        lock.lock()
+        let effects = flow.startLearn()
+        applyGateLocked()
+        lock.unlock()
+        perform(effects)
     }
 
     func cancelPadLearn() {
@@ -790,6 +821,25 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
 
     func cancelWaiting() {
         lock.lock(); flow.cancelWaiting(); applyGateLocked(); lock.unlock()
+    }
+
+    /// パッド ↔ ノート対応を差し替える（サンプルや音作りを失わず `P07 Normal Rx` 等へ張り替える）
+    func applyPadMap(_ map: FgdpPadMap) {
+        lock.lock()
+        let effects = flow.replacePadMap(map)
+        for index in zones.indices {
+            guard let pad = zones[index].pad else { continue }
+            let mapped = Int(map.note(for: pad))
+            zones[index].keyLow = mapped
+            zones[index].keyHigh = mapped
+            zones[index].rootKey = mapped
+        }
+        applyRolesLocked()
+        publishZonesLocked()
+        applyGateLocked()
+        lock.unlock()
+        perform(effects)
+        onStateChanged?()
     }
 
     var padMap: FgdpPadMap {
@@ -843,8 +893,10 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     }
 
     /// 制御リングを読み切り、`SP303Flow` を回して効果を実行する。
-    /// 制御スレッドが呼ぶ。テストは直接呼んで同期的に進める
-    func processControlEvents(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    /// 制御スレッドは引数なしで呼び（`event.timeNs` と同一の `CLOCK_UPTIME_RAW` を使用）、
+    /// テストは仮想時刻 `now` を明示的に渡して同期的に進める
+    func processControlEvents(now: TimeInterval? = nil) {
+        let tickNow = now ?? Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000.0
         var effects: [SP303Flow.Effect] = []
         var event = LLMSControlEvent()
         var lateOffs: [(UInt8, UInt8)] = []
@@ -852,6 +904,14 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         let wasAuditioning = flow.auditioning
         if flow.auditioning, LLMSAuditionPosition(kernel) < 0 { flow.auditionStopped() }
         while LLMSPopControl(kernel, &event) != 0 {
+            let eventTime: TimeInterval
+            if let now {
+                eventTime = now
+            } else if event.timeNs > 0 {
+                eventTime = Double(event.timeNs) / 1_000_000_000.0
+            } else {
+                eventTime = tickNow
+            }
             let input: SP303Flow.Input
             switch event.kind {
             case 1:
@@ -865,11 +925,11 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
                 }
                 input = .noteOff(event.note)
             default:
-                input = .pressure(event.note, value: event.value, at: now)
+                input = .pressure(event.note, value: event.value, at: eventTime)
             }
-            effects += flow.handle(input, context: contextLocked())
+            effects += flow.handle(input, context: contextLocked(now: eventTime))
         }
-        effects += flow.handle(.tick(now))
+        effects += flow.handle(.tick(tickNow))
         // 遅れた Note Off はまとめて最後に送る。同じ束で打ち直されたノート（フラム）には送らない
         for (note, channel) in lateOffs where !heldNotes.contains(note) {
             var off: [UInt8] = [0x80 | (channel & 0x0F), note, 0]
@@ -889,7 +949,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         if changed && !effects.contains(where: \.changesDocument) { onStateChanged?() }
     }
 
-    private func contextLocked() -> SP303Flow.Context {
+    private func contextLocked(now: TimeInterval) -> SP303Flow.Context {
         let position = LLMSAuditionPosition(kernel)
         let rate = engineRate
         let frames = selection.map { (Int(($0.start * rate).rounded()), Int(($0.end * rate).rounded())) }
@@ -898,7 +958,8 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         return SP303Flow.Context(
             auditionPosition: flow.auditioning && position >= 0 ? Int(position) : nil,
             selection: frames.map { (start: $0.0, end: $0.1) },
-            snap: { frame in buffer.map { Self.snap(frame, in: $0, mode: snap) } ?? frame })
+            snap: { frame in buffer.map { Self.snap(frame, in: $0, mode: snap) } ?? frame },
+            now: now)
     }
 
     /// MARK の頭出し補正。ゼロクロス（±3ms）または直前のトランジェント（-50ms..+10ms）
@@ -951,8 +1012,19 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
             case let .retrigger(pad, velocity):
                 retrigger(pad, velocity: velocity)
             case let .transport(action):
-                let handler = onTransport  // ロック下で取り出し、ロック外で呼ぶ
-                handler?(action)
+                // ロック順: transportDeliveryLock -> lock（追い越し・デッドロックを同時に防ぐ）
+                transportDeliveryLock.lock()
+                lock.lock()
+                let handler = onTransportStorage
+                let resolved: FlowTransportAction
+                if case .eraseHeld = action {
+                    resolved = .eraseHeld(flow.isEraseHeld)
+                } else {
+                    resolved = action
+                }
+                lock.unlock()
+                handler?(resolved)
+                transportDeliveryLock.unlock()
             case .modeChanged:
                 break
             case let .focus(pad):
@@ -1246,14 +1318,21 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
 
     // MARK: - FGDP-50 Local Control
 
-    /// `[FGDP Local Off]` トグル。ユーザー操作のときだけ送る（fail-open）。送れたら true
+    /// `[FGDP Local Off]` トグル。送れたら表示フラグを更新してホストへ知らせる
     @discardableResult
     func setFGDPLocalControl(on: Bool) -> Bool {
         let sent = fgdpOutput(FgdpLocalControl.allChannels(localOn: on))
         if sent {
             lock.lock(); localControlOn = on; lock.unlock()
+            let handler = onLocalControlChanged
+            handler?(on)
         }
         return sent
+    }
+
+    /// 自動 Local Control Off や他スロット操作の結果を表示フラグへ反映する（MIDI 送信はしない）
+    func syncLocalControlFlag(on: Bool) {
+        lock.lock(); localControlOn = on; lock.unlock()
     }
 
     var isFGDPLocalControlOn: Bool {
@@ -1265,7 +1344,20 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         guard let destination = try? MIDISysExSender.destination(matching: FgdpLocalControl.destinationName) else {
             return false
         }
-        MIDISysExSender.sendRaw(bytes, to: destination)
+        return MIDISysExSender.sendRaw(bytes, to: destination)
+    }
+
+    /// 1 メッセージ（3 bytes 等）ずつ CoreMIDI `"Finger Drum Pad"` へ直接送る。全通成功時のみ `true`
+    static func sendMessagesToFingerDrumPad(_ messages: [[UInt8]]) -> Bool {
+        guard !messages.isEmpty,
+              let destination = try? MIDISysExSender.destination(matching: FgdpLocalControl.destinationName) else {
+            return false
+        }
+        for message in messages where !message.isEmpty {
+            if !MIDISysExSender.sendRaw(message, to: destination) {
+                return false
+            }
+        }
         return true
     }
 
@@ -1356,6 +1448,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
 
     struct Snapshot {
         var mode: SamplerSurfaceMode
+        var padMap: FgdpPadMap
         var statusText: String
         var focusedPad: FgdpPadID?
         var learningPad: FgdpPadID?
@@ -1398,7 +1491,7 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
         let session = slotLocked(for: sessionSourceKey).flatMap { sources[$0] }
         let position = LLMSAuditionPosition(kernel)
         return Snapshot(
-            mode: flow.mode, statusText: flow.statusText,
+            mode: flow.mode, padMap: flow.padMap, statusText: flow.statusText,
             focusedPad: flow.focusedPad, learningPad: flow.learningPad, pads: pads,
             focusedZone: flow.focusedPad.flatMap { zoneIndexLocked(for: $0) }.map { zones[$0] },
             sessionName: session?.name,

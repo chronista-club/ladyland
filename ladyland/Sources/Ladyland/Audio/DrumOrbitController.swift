@@ -6,7 +6,7 @@
 //! - Overdub: 実演奏の Note On（`MIDIRouter.observeDrumHits`）を受けた**時刻**の拍から位相を出し、
 //!   入力クオンタイズで刻む。⚠️ 刻んだ打点は実機の打鍵でもう鳴っているので、直後の tick で
 //!   シーケンサーが同じ打点を鳴らさないよう、その 1 回（拍で特定）だけ飛ばす（`justRecorded`）
-//! - ERASE: ERASE を押している間に叩いた（画面で選んだ）パッドは、針が通過した区間の打点を消す
+//! - ERASE: ERASE を押している間に叩いた（画面で選んだ）パッドは、再生位置が通過した区間の打点を消す
 //! - `Finger Sampler 50` の `A4–A7` と双方向に同期する（`handleTransport` / `onSamplerSync`）
 
 import Foundation
@@ -38,6 +38,8 @@ final class DrumOrbitController: ObservableObject {
     var send: (Int, [UInt8]) -> Void = { _, _ in }
     /// FLOW の `A1–A8` のように、打鍵が操作子で発音・刻印の対象でないノート
     var isControlNote: (Int, UInt8) -> Bool = { _, _ in false }
+    /// 対象トラックが現在 `FLOW` モードか（`LinkGroup` 8ms 抑止を `FLOW` 中のみ適用する）
+    var isFlowMode: (Int) -> Bool = { _ in true }
     /// Story がこのトラックの投影を再生中（二重発音を避けて Orbits からは鳴らさない）
     var isTrackSuppressed: (Int) -> Bool = { _ in false }
     /// 永続状態が変わった（常時保存へ）
@@ -66,7 +68,12 @@ final class DrumOrbitController: ObservableObject {
     private var justRecorded: [SkipKey] = []
     /// 打点ドットの最終発音時刻（画面の減衰点灯用。publish しない — TimelineView が読む）
     private(set) var flashes: [FlashKey: TimeInterval] = [:]
+    /// FLOW 操作子（`A1–A8`）の直前打鍵（`LinkGroup` 8ms 同時ゴースト抑止用）
+    private var lastControlHit: (track: Int, note: UInt8, time: TimeInterval, velocity: UInt8)?
     private var timer: Timer?
+
+    /// `P01 Maple` の `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）同時送信の抑止窓（秒）
+    static let linkGroupWindowSeconds: TimeInterval = 0.008
 
     private struct PendingOff {
         let track: Int
@@ -256,7 +263,30 @@ final class DrumOrbitController: ObservableObject {
     /// Drum 経路の実演奏（Note On / Off）。`time` = router が受けた時刻（systemUptime）
     func padInput(track: Int, status: UInt8, note: UInt8, velocity: UInt8, time: TimeInterval) {
         guard note < 128, status & 0xf0 == 0x90, velocity > 0 else { return }
-        guard !isControlNote(track, note) else { return }
+        if isFlowMode(track) {
+            if isControlNote(track, note) {
+                if let last = lastControlHit,
+                   last.track == track,
+                   last.note != note,
+                   last.velocity == velocity,
+                   time >= last.time,
+                   time - last.time <= Self.linkGroupWindowSeconds {
+                    return
+                }
+                lastControlHit = (track: track, note: note, time: time, velocity: velocity)
+                return
+            }
+            if let last = lastControlHit,
+               last.track == track,
+               last.velocity == velocity,
+               time >= last.time,
+               time - last.time <= Self.linkGroupWindowSeconds {
+                return
+            }
+        } else {
+            lastControlHit = nil
+            guard !isControlNote(track, note) else { return }
+        }
         select(track: track, note: note)
         if isEraseActive {
             eraseArmed[track, default: []].insert(note)

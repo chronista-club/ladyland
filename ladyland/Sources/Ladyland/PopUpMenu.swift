@@ -221,6 +221,8 @@ final class PopUpMenuAnchorView: NSView {
     var makeItems: (@MainActor () -> [PopUpMenuItem])?
     /// SwiftUI の `.disabled(_:)`（`environment.isEnabled`）。false の間はクリックを受けず、メニューも組まない
     var isEnabled: Bool = true
+    /// 任意のヒット領域（`isFlipped == true` のローカル座標系）。異形パッドの外接矩形の角での誤爆を防ぐ
+    var hitPath: CGPath?
 
     override var isFlipped: Bool { true }
 
@@ -229,6 +231,10 @@ final class PopUpMenuAnchorView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isEnabled else { return nil }
         guard let hit = super.hitTest(point) else { return nil }
+        if let hitPath {
+            let localPoint = convert(point, from: superview)
+            guard hitPath.contains(localPoint) else { return nil }
+        }
         switch trigger {
         case .primaryClick:
             return hit
@@ -282,6 +288,7 @@ final class PopUpMenuAnchorView: NSView {
 struct PopUpMenuAnchor: NSViewRepresentable {
     let trigger: PopUpMenuTrigger
     let help: String?
+    var hitPath: CGPath?
     let items: @MainActor () -> [PopUpMenuItem]
 
     func makeNSView(context: Context) -> PopUpMenuAnchorView {
@@ -299,6 +306,7 @@ struct PopUpMenuAnchor: NSViewRepresentable {
         view.isEnabled = isEnabled
         view.setAccessibilityEnabled(isEnabled)
         view.trigger = trigger
+        view.hitPath = hitPath
         view.makeItems = items
         if view.toolTip != help { view.toolTip = help }
         view.setAccessibilityElement(trigger == .primaryClick)
@@ -333,8 +341,9 @@ extension View {
         overlay(PopUpMenuAnchor(trigger: .primaryClick, help: help, items: items))
     }
 
-    /// `.contextMenu` の置き換え。右クリック / control-クリックだけを受け、左クリックは中のボタンへ素通し
-    func contextPopUpMenu(_ items: @escaping @MainActor () -> [PopUpMenuItem]) -> some View {
-        overlay(PopUpMenuAnchor(trigger: .contextClick, help: nil, items: items))
+    /// `.contextMenu` の置き換え。右クリック / control-クリックだけを受け、左クリックは中のボタンへ素通し。
+    /// `hitPath` を渡すとその Bezier 内部だけに右クリック反応を絞る（異形パッドの外接矩形角の誤爆防止）
+    func contextPopUpMenu(hitPath: Path? = nil, _ items: @escaping @MainActor () -> [PopUpMenuItem]) -> some View {
+        overlay(PopUpMenuAnchor(trigger: .contextClick, help: nil, hitPath: hitPath?.cgPath, items: items))
     }
 }

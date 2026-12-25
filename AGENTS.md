@@ -117,6 +117,9 @@ LADYLAND_FLOOR_BURST=0 swift run -c release Ladyland
 # Field（club-field）連携を切る → field 接続ごと切る（音は field と無関係に鳴る）
 # 接続先・入場先の変更は LADYLAND_FIELD_ADDR=[::1]:7879 LADYLAND_FIELD_TARGET=#studio（または @owner#name）
 LADYLAND_FIELD=0 swift run -c release Ladyland
+
+# FGDP-50 接続時の自動 Local Control Off（CC 122 = 0）を切る（手動トグルは引き続き使える）
+LADYLAND_FGDP_LOCAL_OFF=0 swift run -c release Ladyland
 ```
 
 **まとめて切る**（原因が絞れないときは全部切って素の状態へ。`ESCAPE_HATCHES` と同一の集合）:
@@ -124,7 +127,7 @@ LADYLAND_FIELD=0 swift run -c release Ladyland
 ```bash
 LADYLAND_BUS_FOLLOW=0 LADYLAND_MAIN_LCD=0 LADYLAND_FILL_EMPTY=0 LADYLAND_PARK_EMPTY_KNOBS=0 \
 LADYLAND_RENDER_STATS=0 LADYLAND_KEYSTAGE_CONNECT=0 LADYLAND_KEYSTAGE_ASSIGNABLE=0 \
-LADYLAND_KEYSTAGE_RELEASE=0 LADYLAND_FLOOR_BURST=0 LADYLAND_FIELD=0 \
+LADYLAND_KEYSTAGE_RELEASE=0 LADYLAND_FLOOR_BURST=0 LADYLAND_FIELD=0 LADYLAND_FGDP_LOCAL_OFF=0 \
   swift run -c release Ladyland
 ```
 

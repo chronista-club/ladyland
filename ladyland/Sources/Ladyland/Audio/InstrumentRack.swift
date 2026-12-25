@@ -255,6 +255,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         }
         guard !stages.isEmpty else { return }
         let downstreamSchedule = instAU.scheduleMIDIEventBlock
+        let downstreamSampler = instAU as? LadyMultiSampler
         let fxSchedules: [AUScheduleMIDIEventBlock?] = audioFXNodes.compactMap { node in
             guard !node.bypassed, node.description.componentType == kAudioUnitType_MusicEffect else { return nil }
             return node.auAudioUnit.scheduleMIDIEventBlock
@@ -272,11 +273,22 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             }
             guard !generated.isEmpty else { return }
             probe?.observeInstrumentInput(generated)
+            // 時間駆動 aumi の非同期クロック排出は物理パッド操作ではないため、
+            // LadyMultiSampler では常に発音専用（LLMSMIDIDirect）へ配信する
             for ev in generated where !ev.isEmpty {
-                ev.withUnsafeBufferPointer { ptr in
-                    downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
-                    for fxSched in fxSchedules {
-                        fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                if let downstreamSampler {
+                    downstreamSampler.sendDirectMIDI(ev)
+                    ev.withUnsafeBufferPointer { ptr in
+                        for fxSched in fxSchedules {
+                            fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        }
+                    }
+                } else {
+                    ev.withUnsafeBufferPointer { ptr in
+                        downstreamSchedule?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        for fxSched in fxSchedules {
+                            fxSched?(AUEventSampleTimeImmediate, 0, ev.count, ptr.baseAddress!)
+                        }
                     }
                 }
             }
@@ -465,8 +477,10 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         }
     }
 
-    /// MIDI バイト列を前段 MIDI FX スタックへ直列に通してから音源（および aumf）へ送る
-    func sendMIDI(_ bytes: [UInt8]) {
+    /// MIDI バイト列を前段 MIDI FX スタックへ直列に通してから音源（および aumf）へ送る。
+    /// `fromSequencer == true` のとき、`LadyMultiSampler` へは `LLMSMIDIDirect`（ゲート非経由）で送り、
+    /// `Pad Learn` / 割当待機 / `FLOW` 操作子を誤発火させない。
+    func sendMIDI(_ bytes: [UInt8], fromSequencer: Bool = false) {
         guard bytes.count >= 1 else { return }
         guard instrumentNode != nil || !midiFXNodes.isEmpty else { return }
 
@@ -491,15 +505,17 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         }
         probe?.observeInstrumentInput(events)
         for ev in events where !ev.isEmpty {
-            deliverMIDIDirectlyToAudioNodes(ev)
+            deliverMIDIDirectlyToAudioNodes(ev, fromSequencer: fromSequencer)
         }
     }
 
     /// MIDI FX を経由せず音源・aumf へ直接送る（Bypass 切替時の消音や最終段配信用）
-    fileprivate func deliverMIDIDirectlyToAudioNodes(_ bytes: [UInt8]) {
+    fileprivate func deliverMIDIDirectlyToAudioNodes(_ bytes: [UInt8], fromSequencer: Bool = false) {
         guard !bytes.isEmpty else { return }
         if let unit = instrumentNode?.avAudioUnit {
-            if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
+            if fromSequencer, let sampler = unit.auAudioUnit as? LadyMultiSampler {
+                sampler.sendDirectMIDI(bytes)
+            } else if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
                 bytes.withUnsafeBufferPointer { ptr in
                     schedule(AUEventSampleTimeImmediate, 0, bytes.count, ptr.baseAddress!)
                 }

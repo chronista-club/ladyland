@@ -190,7 +190,7 @@ struct SessionSeekTests {
     func hardwareA1() throws {
         let sampler = try makeSampler()
         sampler.seekSession(to: 1.5)
-        var bytes: [UInt8] = [0x99, FgdpPadMap.p01.note(for: .a1), 100]
+        var bytes: [UInt8] = [0x99, FgdpPadMap.p07.note(for: .a1), 100]
         sampler.scheduleMIDIEventBlock!(AUEventSampleTimeImmediate, 0, 3, &bytes)
         sampler.processControlEvents()
         #expect(abs(render(sampler, frames: 512)[511] - 0.75) < 0.01)

@@ -27,6 +27,8 @@ constexpr double stealSeconds = 0.0025;
 constexpr double auditionFadeSeconds = 0.005;
 /// OneShot の Decay がこれ以上なら「減衰なし」（素材の長さのまま鳴らす）
 constexpr float decayOff = 9.99f;
+/// FLOW モード操作子（A1–A8）直後の LinkGroup 同時ゴースト抑制窓（8ms）
+constexpr uint64_t msLinkGroupWindowNs = 8000000ULL;
 
 struct MSMessage { int64_t time; uint64_t generation; uint8_t status, a, b; bool relative; };
 bool msRelativeTime(int64_t time) { return time >= AUEventSampleTimeImmediate && time < 0; }
@@ -108,6 +110,13 @@ struct LLMultiSampler {
     std::atomic<const LLMSSource *> sources[LLMSMaxSources];
     std::atomic<uint8_t> roles[128];
     std::atomic<int> flowMode{0}, armPads{0}, learn{0};
+    // producer フラグ内で読み書きする（FLOW 操作子直後の LinkGroup 同時ゴースト抑止）
+    bool hasLastFlowControl = false;
+    uint64_t lastFlowControlNs = 0;
+    uint8_t lastFlowControlNote = 0;
+    uint8_t lastFlowControlVel = 0;
+    uint64_t suppressedGeneration = 0;
+    uint16_t suppressedNoteOns[16][128] = {};
     MSMessage queue[msQueueSize];
     std::atomic<uint64_t> read{0}, write{0}, dropped{0};
     std::atomic_flag producer = ATOMIC_FLAG_INIT;
@@ -434,12 +443,12 @@ void LLMSSetGate(LLMultiSampler *s, int flowMode, int armPads, int learn) {
 }
 
 static void msPushControl(LLMultiSampler *s, uint8_t kind, uint8_t note, uint8_t value,
-                          uint8_t sounded, uint8_t channel) {
+                          uint8_t sounded, uint8_t channel, uint64_t timeNs) {
     // 書き手は producer フラグで 1 つ。読み手はホストの制御スレッド 1 つ
     const auto w = s->controlWrite.load(std::memory_order_relaxed);
     const auto r = s->controlRead.load(std::memory_order_acquire);
     if (w - r >= msControlSize) { s->controlDropped.fetch_add(1, std::memory_order_relaxed); return; }
-    s->control[w % msControlSize] = {kind, note, value, sounded, channel};
+    s->control[w % msControlSize] = {kind, note, value, sounded, channel, timeNs};
     s->controlWrite.store(w + 1, std::memory_order_release);
 }
 
@@ -448,23 +457,56 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
     if (s->producer.test_and_set(std::memory_order_acquire)) {
         s->dropped.fetch_add(1, std::memory_order_relaxed); LLMSSilence(s); return;
     }
+    if (generation != s->suppressedGeneration) {
+        std::memset(s->suppressedNoteOns, 0, sizeof(s->suppressedNoteOns));
+        s->hasLastFlowControl = false;
+        s->suppressedGeneration = generation;
+    }
     uint64_t w = s->write.load(std::memory_order_relaxed), r = s->read.load(std::memory_order_acquire);
     const bool flow = s->flowMode.load(std::memory_order_relaxed) != 0;
     const bool arm = s->armPads.load(std::memory_order_relaxed) != 0;
     const bool learn = s->learn.load(std::memory_order_relaxed) != 0;
+    const uint64_t nowNs = gated ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
     msParseMIDI(bytes, length, [&](uint8_t status, uint8_t a, uint8_t b) {
         const uint8_t kind = status & 0xf0, channel = status & 15;
         bool toVoice = true;
         if (gated) {
             if (msIsNoteOn(status, b)) {
                 const uint8_t role = s->roles[a].load(std::memory_order_relaxed);
+                // 素の P01 Maple の LinkGroup（A1→H1, A4→S1, A7→A2）:
+                // FLOW 操作子直後 8ms 以内に同一ベロシティで届いた別ノートは発音も制御もスキップする
+                if (flow && !learn) {
+                    const bool isLinkGhost = s->hasLastFlowControl
+                        && a != s->lastFlowControlNote
+                        && b == s->lastFlowControlVel
+                        && nowNs >= s->lastFlowControlNs
+                        && (nowNs - s->lastFlowControlNs) <= msLinkGroupWindowNs;
+                    if (isLinkGhost && s->suppressedNoteOns[channel][a] < UINT16_MAX) {
+                        ++s->suppressedNoteOns[channel][a];
+                        return true;
+                    }
+                    if (role == LLMSRoleFlowPad) {
+                        s->hasLastFlowControl = true;
+                        s->lastFlowControlNs = nowNs;
+                        s->lastFlowControlNote = a;
+                        s->lastFlowControlVel = b;
+                    }
+                }
                 if (learn || (flow && role == LLMSRoleFlowPad) || (arm && role == LLMSRolePad)) toVoice = false;
-                msPushControl(s, 1, a, b, toVoice ? 1 : 0, channel);
+                msPushControl(s, 1, a, b, toVoice ? 1 : 0, channel, nowNs);
             } else if (msIsNoteOff(status, b)) {
-                msPushControl(s, 0, a, 0, 1, channel);
+                if (s->suppressedNoteOns[channel][a] > 0) {
+                    --s->suppressedNoteOns[channel][a];
+                    return true;
+                }
+                msPushControl(s, 0, a, 0, 1, channel, nowNs);
             } else if (kind == 0xa0) {
-                msPushControl(s, 2, a, b, 1, channel);
+                msPushControl(s, 2, a, b, 1, channel, nowNs);
             }
+        }
+        if (kind == 0xb0 && (a == 120 || a == 123)) {
+            std::memset(s->suppressedNoteOns, 0, sizeof(s->suppressedNoteOns));
+            s->hasLastFlowControl = false;
         }
         if (!toVoice) return true;
         if (kind != 0x80 && kind != 0x90 && kind != 0xa0 && kind != 0xb0) return true;

@@ -96,6 +96,31 @@ final class AppState: ObservableObject {
     let fieldLink = FieldLink()
     let floorBurst = FloorBurstLink()
     let lpd8Editor = Lpd8EditorModel()
+    /// FGDP-50 へ **自動** Local Control Off を送信・完了済みか（手動トグルとは分離する）
+    private(set) var fgdpAutoLocalOffApplied = false
+    /// 自動 Local Control Off の送信を開始済みか（途中中断時の終了復帰漏れを防ぐ）
+    private(set) var fgdpAutoLocalOffAttempted = false
+    /// 終了処理に入ったら `true`（以後の `onSnapshot` / `onAcquired` からの自動 Off 再送を封鎖）
+    private(set) var fgdpTerminating = false
+    /// 進行中の自動 Local Control Off タスク（終了・無効化・手動 On 割り込み時に完了待ちして直列化）
+    private var fgdpAutoLocalOffTask: Task<Void, Never>?
+    /// `onWillDisable` 中〜解放完了までの `onSnapshot` 再送を抑止する gearID 集合
+    private var fgdpDisabling: Set<String> = []
+    /// 送信失敗した接続世代（同一接続での 200ms ポーリング連打を抑止）
+    private var fgdpAutoLocalOffFailedGeneration: UInt64?
+    /// FGDP-50 の現在 UI 表示状態（全 `LadyMultiSampler` で共有）
+    private(set) var fgdpLocalControlOn = true
+    /// ユーザーが手動で Local On に戻した間は `onSnapshot` で自動 Off を再送しない
+    private var fgdpManualLocalOnOverride = false
+    /// 手動 Local Control On/Off 操作の単調増加世代（await 復帰後に古いトグルを打ち切る）
+    private var fgdpManualToggleRevision: UInt64 = 0
+    private var fgdpConnectionGeneration: UInt64 = 0
+    /// 直近の snapshot で FGDP-50 が見えていたか（再接続時の自動送信リセット用）
+    private var wasFgdpConnected = false
+    /// テスト差し替え用の FGDP-50 単一メッセージ列送信口
+    var fgdpControlSender: (([[UInt8]]) async -> Bool)?
+    /// テスト差し替え用の FGDP-50 接続状態プローブ
+    var fgdpIsConnectedForTest: (() -> Bool)?
     let debugLog = DebugLog()
     let debugWindow = DebugWindowController()
     /// 起動時のウィンドウ配置 + 以後の追従保存（mako 裁定 2026-08-01）
@@ -454,7 +479,8 @@ final class AppState: ObservableObject {
             .store(in: &cancellables)
 
         // 終了時: LED を消灯してからラック構成 + 音色 blob を保存（design/06 §2・§8。
-        // fullState 再取得 + 同期書き込み — プロセスが死ぬ前に書き切る）
+        // fullState 再取得 + 同期書き込み — プロセスが死ぬ前に書き切る）。
+        // ⚠️ FGDP-50 の自動 Local On 復帰は `prepareForTermination()` で `midiUse.stop()` より前に完了済み
         NotificationCenter.default
             .publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in
@@ -718,7 +744,7 @@ final class AppState: ObservableObject {
         startSelfTestIfRequested()
     }
 
-    private func bindMIDIUseSession() {
+    func bindMIDIUseSession() {
         let access = midiUse.access
         rotoSetupSync.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -733,6 +759,19 @@ final class AppState: ObservableObject {
         midiUse.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        midiUse.onWillDisable = { [weak self] device in
+            guard let self, device.profileID == "fgdp" else { return }
+            self.fgdpDisabling.insert(device.gearID)
+            if let task = self.fgdpAutoLocalOffTask {
+                await task.value
+            }
+            await self.restoreFGDPAutoLocalControlOnIfNeeded()
+        }
+        midiUse.onDisableFailed = { [weak self] gear in
+            guard let self, gear.profileID == "fgdp" else { return }
+            self.fgdpDisabling.remove(gear.gearID)
+            self.scheduleFGDPAutoLocalOffIfNeeded()
+        }
         midiUse.onReleased = { [weak self] device in
             guard let self else { return }
             self.midi?.refresh()
@@ -746,6 +785,9 @@ final class AppState: ObservableObject {
             case "keystage": await self.keystage.releaseDevice()
             case "xtouch": await self.xtouch.stop()
             case "nanokontrol": self.surfaceGainPickup.reset()
+            case "fgdp":
+                self.fgdpDisabling.remove(device.gearID)
+                self.resetFGDPConnectionState()
             default: break
             }
         }
@@ -763,6 +805,8 @@ final class AppState: ObservableObject {
                     guard let self else { throw MIDIUseError.unavailable }
                     try await self.midiUse.sendXTouch(bytes, lease: lease)
                 }
+            case "fgdp":
+                self.scheduleFGDPAutoLocalOffIfNeeded()
             default: break
             }
         }
@@ -772,6 +816,13 @@ final class AppState: ObservableObject {
             self.midi?.updateDevices(snapshot)
             self.midiConnectedSources = self.midi?.connectedSources ?? []
             self.midiConnected = self.midi?.connected ?? []
+            let fgdpConnected = self.midiConnected.contains { $0.route == .fgdp }
+            self.wasFgdpConnected = fgdpConnected
+            if fgdpConnected {
+                self.scheduleFGDPAutoLocalOffIfNeeded()
+            } else if !self.fgdpLocalControlOn || self.fgdpAutoLocalOffApplied || self.fgdpAutoLocalOffAttempted || self.fgdpManualLocalOnOverride {
+                self.resetFGDPConnectionState()
+            }
         }
     }
 
@@ -782,6 +833,7 @@ final class AppState: ObservableObject {
         // 以降の起動ログも全部乗る）
         debugLog.startCapture()
         debugLog.startFileLog()
+        NSLog("fgdp flags: LOCAL_OFF=%@", FgdpLocalControl.isAutoOffEnabled() ? "on" : "off")
 
         // ⚠️ **rack の init は捕捉より前に走る**ので、そこで出したログは
         // ファイルに残らない。自作シンセが列挙に出たかはここで確かめる
@@ -1945,9 +1997,15 @@ final class AppState: ObservableObject {
             guard let story = self?.storyController, story.isPlaying else { return 0 }
             return story.currentBeat
         }
-        drumOrbits.send = { [weak self] track, bytes in self?.storySlot(track)?.sendMIDI(bytes) }
+        drumOrbits.send = { [weak self] track, bytes in
+            self?.storySlot(track)?.sendMIDI(bytes, fromSequencer: true)
+        }
         drumOrbits.isControlNote = { [weak self] track, note in
             self?.isSamplerControlNote(track: track, note: note) ?? false
+        }
+        drumOrbits.isFlowMode = { [weak self] track in
+            guard let flow = self?.multiSampler(on: track)?.flowState else { return false }
+            return flow.mode == .flow && flow.learningPad == nil
         }
         // Story がこのトラックの投影（Sync to Story）を再生している間は Orbits から同じ打点を鳴らさない
         drumOrbits.isTrackSuppressed = { [weak self] track in
@@ -1991,10 +2049,176 @@ final class AppState: ObservableObject {
         for slot in rack.slots + [rack.drumSlot] {
             guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
             let track = slot.index
-            sampler.onTransport = { [weak self] action in
-                Task { @MainActor in self?.drumOrbits.handleTransport(action, track: track) }
+            sampler.syncLocalControlFlag(on: fgdpLocalControlOn)
+            sampler.onTransport = { [weak self, weak sampler] action in
+                Task { @MainActor in
+                    guard let self, let sampler else { return }
+                    let resolved: FlowTransportAction
+                    if case .eraseHeld = action {
+                        resolved = .eraseHeld(sampler.isEraseHeld)
+                    } else {
+                        resolved = action
+                    }
+                    self.drumOrbits.handleTransport(resolved, track: track)
+                }
+            }
+            sampler.onLocalControlChanged = { [weak self] localOn in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.fgdpManualToggleRevision &+= 1
+                    let rev = self.fgdpManualToggleRevision
+                    self.fgdpLocalControlOn = localOn
+                    if localOn {
+                        self.fgdpManualLocalOnOverride = true
+                        if let task = self.fgdpAutoLocalOffTask {
+                            await task.value
+                            guard self.fgdpManualToggleRevision == rev, self.fgdpManualLocalOnOverride else { return }
+                            if self.fgdpAutoLocalOffApplied || self.fgdpAutoLocalOffAttempted {
+                                await self.restoreFGDPAutoLocalControlOnIfNeeded()
+                            }
+                        } else {
+                            self.fgdpAutoLocalOffApplied = false
+                            self.fgdpAutoLocalOffAttempted = false
+                        }
+                    } else {
+                        self.fgdpManualLocalOnOverride = false
+                    }
+                    self.syncSamplerLocalControlFlags(on: localOn)
+                }
             }
         }
+    }
+
+    private func syncSamplerLocalControlFlags(on localOn: Bool) {
+        for slot in rack.slots + [rack.drumSlot] {
+            guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
+            sampler.syncLocalControlFlag(on: localOn)
+        }
+    }
+
+    private var isFgdpCurrentlyConnected: Bool {
+        if let testProbe = fgdpIsConnectedForTest { return testProbe() }
+        return wasFgdpConnected
+            || midiConnected.contains { $0.route == .fgdp }
+            || midiUse.devices.contains { $0.profileID == "fgdp" && midiUse.owns($0) }
+    }
+
+    private func resetFGDPConnectionState() {
+        fgdpConnectionGeneration &+= 1
+        fgdpAutoLocalOffApplied = false
+        fgdpAutoLocalOffAttempted = false
+        fgdpAutoLocalOffFailedGeneration = nil
+        fgdpManualLocalOnOverride = false
+        fgdpLocalControlOn = true
+        syncSamplerLocalControlFlags(on: true)
+    }
+
+    /// 接続通知（`onAcquired` / `onSnapshot`）から自動 Local Off を 1 本だけ起動する。
+    /// 終了中・失敗済み世代では起動しない（200ms ポーリングでの無限リトライ・終了レースを抑止）。
+    func scheduleFGDPAutoLocalOffIfNeeded(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        guard !fgdpTerminating,
+              fgdpDisabling.isEmpty,
+              !fgdpAutoLocalOffApplied,
+              !fgdpManualLocalOnOverride,
+              fgdpAutoLocalOffTask == nil,
+              fgdpAutoLocalOffFailedGeneration != fgdpConnectionGeneration else { return }
+        fgdpAutoLocalOffTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.applyFGDPAutoLocalControlOffIfNeeded(environment: environment)
+        }
+    }
+
+    /// FGDP-50 接続時の自動 `Local Control Off`（退避路 `LADYLAND_FGDP_LOCAL_OFF=0`）。
+    /// `lnx` の 3-byte 単一メッセージ制約に従い 16 通を順次送り、全通完走・接続維持・非終了時のみ完了扱いとする。
+    func applyFGDPAutoLocalControlOffIfNeeded(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async {
+        defer { fgdpAutoLocalOffTask = nil }
+        guard FgdpLocalControl.isAutoOffEnabled(environment: environment),
+              !fgdpTerminating,
+              fgdpDisabling.isEmpty,
+              !fgdpAutoLocalOffApplied,
+              !fgdpManualLocalOnOverride,
+              fgdpAutoLocalOffFailedGeneration != fgdpConnectionGeneration else { return }
+        let generation = fgdpConnectionGeneration
+        // 1 通でも送られる可能性があるため、送信開始直前に attempted を立てて終了復帰漏れを防ぐ
+        fgdpAutoLocalOffAttempted = true
+        let messages = FgdpLocalControl.frames(localOn: false)
+        let shouldContinue: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !self.fgdpTerminating && self.fgdpDisabling.isEmpty && !self.fgdpManualLocalOnOverride
+        }
+        let sent: Bool
+        if let sender = fgdpControlSender {
+            sent = await sender(messages)
+        } else if await midiUse.sendMessages(profileID: "fgdp", messages: messages, shouldContinue: shouldContinue) {
+            sent = true
+        } else if shouldContinue(), fgdpConnectionGeneration == generation, isFgdpCurrentlyConnected {
+            sent = LadyMultiSampler.sendMessagesToFingerDrumPad(messages)
+        } else {
+            sent = false
+        }
+        guard sent else {
+            if !fgdpTerminating, fgdpDisabling.isEmpty, fgdpConnectionGeneration == generation, !fgdpManualLocalOnOverride {
+                fgdpAutoLocalOffFailedGeneration = generation
+            }
+            return
+        }
+        guard !fgdpTerminating,
+              fgdpDisabling.isEmpty,
+              fgdpConnectionGeneration == generation,
+              isFgdpCurrentlyConnected,
+              !fgdpManualLocalOnOverride else { return }
+        fgdpAutoLocalOffFailedGeneration = nil
+        fgdpAutoLocalOffApplied = true
+        fgdpLocalControlOn = false
+        syncSamplerLocalControlFlags(on: false)
+        NSLog("fgdp: Local Control Off を送信（16ch × 3byte）")
+    }
+
+    /// 自動適用済み（または送信開始済み）の `Local Control Off` を `Local On` へ戻す（`midiUse.stop()` や `setEnabled(false)` より前に呼ぶ）。
+    /// `sent == true` のときだけ成功状態へ更新し、失敗を成功へ偽装しない。
+    @discardableResult
+    func restoreFGDPAutoLocalControlOnIfNeeded(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async -> Bool {
+        guard FgdpLocalControl.isAutoOffEnabled(environment: environment),
+              fgdpAutoLocalOffApplied || fgdpAutoLocalOffAttempted else { return false }
+        let messages = FgdpLocalControl.frames(localOn: true)
+        let sent: Bool
+        if let sender = fgdpControlSender {
+            sent = await sender(messages)
+        } else if await midiUse.sendMessages(profileID: "fgdp", messages: messages) {
+            sent = true
+        } else {
+            sent = LadyMultiSampler.sendMessagesToFingerDrumPad(messages)
+        }
+        if sent {
+            fgdpAutoLocalOffApplied = false
+            fgdpAutoLocalOffAttempted = false
+            fgdpLocalControlOn = true
+            syncSamplerLocalControlFlags(on: true)
+        }
+        NSLog("fgdp: Local Control On 復帰送信（%@）", sent ? "完了" : "失敗/未接続")
+        return sent
+    }
+
+    /// 終了時の非同期後片付け。最初に `fgdpTerminating` を立てて進行中の自動 Off を待ち切り、
+    /// `midiUse.stop()` で `access.clear()` する**前に** FGDP-50 を復帰させる
+    func prepareForTermination(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async {
+        fgdpTerminating = true
+        storyController.stop()
+        if let task = fgdpAutoLocalOffTask {
+            await task.value
+        }
+        await restoreFGDPAutoLocalControlOnIfNeeded(environment: environment)
+        await fieldLink.stop()
+        await floorBurst.stop()
+        await midiUse.stop()
     }
 
     /// オービットの打点群を Story の Drum トラックへ書き出す（`[Sync to Story]`）
@@ -2019,7 +2243,7 @@ final class AppState: ObservableObject {
             // Note Off は必ず通す: PLAY で鳴らし始めた Gate / Loop が FLOW へ戻した後も解放されるように
             guard Self.storyNoteShouldSend(
                 velocity: velocity, isControl: isSamplerControlNote(track: track, note: note)) else { return }
-            slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity])
+            slot.sendMIDI([velocity == 0 ? 0x80 : 0x90, note, velocity], fromSequencer: true)
         }
         storyController.setParameter = { [weak self] track, knob, value in
             guard let slot = self?.storySlot(track) else { return }

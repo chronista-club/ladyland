@@ -32,39 +32,38 @@ enum FgdpPadID: String, CaseIterable, Codable, Sendable, Identifiable {
     static let topRow: [FgdpPadID] = [.a1, .a2, .a3, .a4, .a5, .a6, .a7, .a8]
     static let lowerPads: [FgdpPadID] = allCases.filter { !$0.isTopRow }
 
-    /// トリガー P01 Normal Tx（GM Drum Map 基準）の既定ノート。
+    /// トリガー **P07 Normal Rx**（26 パッド完全独立連番 `36...61`）の実測ノート。
     ///
-    /// ⚠️ **実機の値は未確認**（一次資料にパッド別ノート表が無い）。GM の役割
-    /// （K = Kick 36, S1 = Snare 38, H1 = Closed HH 42 …）から引いた推定値で、
-    /// 実機と違えば `Pad Learn` で上書きする（`fullState` に残る）
+    /// Ladyland の標準プロファイル（Kit = 素の `P01 Maple` + Trigger = `P07 Normal Rx`）。
+    /// 2026-12-25 実機ログ（`debug.log`）で全 26 パッド採取済み。
     var defaultNote: UInt8 {
         switch self {
-        case .a1: 64
-        case .a2: 65
-        case .a3: 66
-        case .a4: 67
-        case .a5: 68
-        case .a6: 69
-        case .a7: 70
-        case .a8: 71
+        case .m1: 36
+        case .k: 37
+        case .m2: 38
+        case .t1: 39
+        case .t2: 40
+        case .t3: 41
+        case .s2: 42
+        case .t4: 43
+        case .t5: 44
+        case .t6: 45
+        case .r1: 46
+        case .s1: 47
+        case .r2: 48
         case .c1: 49
-        case .h1: 42
-        case .h2: 46
-        case .h3: 44
-        case .c2: 57
-        case .r1: 51
-        case .s1: 38
-        case .r2: 53
-        case .t1: 50
-        case .t2: 48
-        case .t3: 47
-        case .s2: 40
-        case .t4: 45
-        case .t5: 43
-        case .t6: 41
-        case .m1: 37
-        case .k: 36
-        case .m2: 39
+        case .h1: 50
+        case .h2: 51
+        case .h3: 52
+        case .c2: 53
+        case .a1: 54
+        case .a2: 55
+        case .a3: 56
+        case .a4: 57
+        case .a5: 58
+        case .a6: 59
+        case .a7: 60
+        case .a8: 61
         }
     }
 
@@ -88,7 +87,18 @@ enum FgdpPadID: String, CaseIterable, Codable, Sendable, Identifiable {
 struct FgdpPadMap: Equatable, Codable, Sendable {
     private(set) var notes: [FgdpPadID: UInt8]
 
-    static let p01 = FgdpPadMap(notes: Dictionary(uniqueKeysWithValues: FgdpPadID.allCases.map { ($0, $0.defaultNote) }))
+    /// Ladyland 標準: **P07 Normal Rx**（26 パッド完全独立連番 `36...61`）
+    static let p07 = FgdpPadMap(notes: Dictionary(uniqueKeysWithValues: FgdpPadID.allCases.map { ($0, $0.defaultNote) }))
+
+    /// 実機 **P01 Normal Tx**（22 音 GM Drum Map、左右対称 4 組が同一ノートを共有）。
+    /// 2026-12-25 実機ログ採取済み: `H1=H3=42`, `T1=T6=43`, `T2=T5=47`, `T3=T4=48`。
+    static let p01NormalTx = FgdpPadMap(notes: [
+        .a1: 60, .a2: 61, .a3: 62, .a4: 63, .a5: 64, .a6: 65, .a7: 66, .a8: 67,
+        .c1: 57, .h1: 42, .h2: 46, .h3: 42, .c2: 49,
+        .r1: 53, .s1: 38, .r2: 51,
+        .t1: 43, .t2: 47, .t3: 48, .s2: 40, .t4: 48, .t5: 47, .t6: 43,
+        .m1: 37, .k: 36, .m2: 55,
+    ])
 
     func note(for pad: FgdpPadID) -> UInt8 { notes[pad] ?? pad.defaultNote }
 
@@ -364,7 +374,7 @@ struct MultiSamplerDocument: Equatable, Codable, Sendable {
     /// 共有ソースのキー（URL / starter:）。Zone はキーで参照する
     var sources: [String] = []
     var zones: [MultiZone] = []
-    var padNotes: [String: Int] = FgdpPadMap.p01.encodedNotes()
+    var padNotes: [String: Int] = FgdpPadMap.p07.encodedNotes()
     var mode: SamplerSurfaceMode = .flow
     /// 波形スライサーで見ているソース
     var sessionSource: String?
@@ -380,21 +390,34 @@ struct MultiSamplerDocument: Equatable, Codable, Sendable {
 
 /// `Bn 7A vv`（CC 122）: `00` = Local Control Off（パッドと内蔵音源を切り離す）、`7F` = On。
 ///
-/// ⚠️ **fail-open**: 起動時に自動では送らない。ユーザーがトグルしたときだけ送る
+/// 接続検出時に自動で Off を送り、アプリ終了時（`prepareForTermination()` の `midiUse.stop()` による lease 解放前）に On へ戻す。
+/// 会場の退避路: `LADYLAND_FGDP_LOCAL_OFF=0` で自動送信を止める（手動トグルは常に有効）。
 enum FgdpLocalControl {
     /// CoreMIDI の Destination 名（docs/fgdp-50 §1。`"FGDP"` は含まれない）
     static let destinationName = "Finger Drum Pad"
     /// 単一チャンネルで送るときの既定（0 始まり、Ch 10）
     static let defaultChannel: UInt8 = 9
 
+    /// 自動 Local Control Off の退避路（既定 on。`LADYLAND_FGDP_LOCAL_OFF=0` で切る）
+    static func isAutoOffEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["LADYLAND_FGDP_LOCAL_OFF"] != "0"
+    }
+
     static func frame(localOn: Bool, channel: UInt8 = defaultChannel) -> [UInt8] {
         [0xB0 | (channel & 0x0F), 0x7A, localOn ? 0x7F : 0x00]
     }
 
-    /// Ch 1–16 すべてへ（3 byte × 16）。Mode Message は各パッドの Basic Ch で受けるので、
+    /// Ch 1–16 それぞれの 3 バイト単一メッセージ列（`lnx` は 1 回の `sendMIDI` で 1 完全メッセージのみ受理）
+    static func frames(localOn: Bool) -> [[UInt8]] {
+        (0..<16).map { frame(localOn: localOn, channel: UInt8($0)) }
+    }
+
+    /// Ch 1–16 すべてへ（3 byte × 16 連結）。Mode Message は各パッドの Basic Ch で受けるので、
     /// 実機のチャンネル設定に依らず確実に効かせる（Ch 10 固定なのは Bank / PC だけ）
     static func allChannels(localOn: Bool) -> [UInt8] {
-        (0..<16).flatMap { frame(localOn: localOn, channel: UInt8($0)) }
+        frames(localOn: localOn).flatMap { $0 }
     }
 }
 

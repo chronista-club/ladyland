@@ -62,12 +62,16 @@ public enum MIDISysExSender {
 
     /// 生の短い MIDI メッセージ（CC など）を送る。SysEx とは経路が別で、
     /// ROTO のモーター位置は**この 14bit CC**で送る（doc 20 §5）
-    public static func sendRaw(_ bytes: [UInt8], to dest: MIDIEndpointRef) {
-        guard isAllowed(endpoint: dest, input: false) else { return }
+    @discardableResult
+    public static func sendRaw(_ bytes: [UInt8], to dest: MIDIEndpointRef) -> Bool {
+        guard !bytes.isEmpty, isAllowed(endpoint: dest, input: false) else { return false }
+        let port = sharedPort()
+        guard port != 0 else { return false }
         var packetList = MIDIPacketList()
         let packet = MIDIPacketListInit(&packetList)
-        _ = MIDIPacketListAdd(&packetList, 1024, packet, 0, bytes.count, bytes)
-        MIDISend(sharedPort(), dest, &packetList)
+        let added: UnsafeMutablePointer<MIDIPacket>? = MIDIPacketListAdd(&packetList, 1024, packet, 0, bytes.count, bytes)
+        guard added != nil else { return false }
+        return MIDISend(port, dest, &packetList) == noErr
     }
 
     /// 生 MIDI 送信用のポート（1 度作って使い回す）
