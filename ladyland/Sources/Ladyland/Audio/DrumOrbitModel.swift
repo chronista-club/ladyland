@@ -269,6 +269,32 @@ struct DrumOrbitDocument: Equatable, Sendable {
         for note in orbits.keys { update(note) { $0.hits.removeAll() } }
     }
 
+    /// パッドマップ移行（`legacyPre113Guessed → p07` 等）に合わせて保存済みオービットのノート番号を張り替える
+    mutating func remapNotes(from oldMap: FgdpPadMap, to newMap: FgdpPadMap) {
+        guard !orbits.isEmpty, oldMap != newMap else { return }
+        var remapped: [UInt8: PadOrbit] = [:]
+        for (note, orbit) in orbits where oldMap.pad(forNote: note) == nil {
+            remapped[note] = orbit
+        }
+        for note in notes {
+            guard let pad = oldMap.pad(forNote: note), let moved = orbits[note] else { continue }
+            let target = newMap.note(for: pad)
+            if let existing = remapped[target] {
+                var merged = moved
+                for hit in existing.hits where !merged.hits.contains(where: {
+                    abs(DrumOrbitMath.signedDistance(from: $0.phase, to: hit.phase)) <= merged.nearTolerance
+                }) {
+                    merged.hits.append(hit)
+                }
+                merged.hits.sort { $0.phase < $1.phase }
+                remapped[target] = merged == PadOrbit() ? nil : merged
+            } else {
+                remapped[target] = moved == PadOrbit() ? nil : moved
+            }
+        }
+        orbits = remapped
+    }
+
     /// Story の Drum パターンへ展開する長さ: 鳴る周期の最小公倍数（拍）を 16 小節で頭打ち、
     /// 小節の整数倍へ切り上げる
     var projectionLengthBeats: Double {

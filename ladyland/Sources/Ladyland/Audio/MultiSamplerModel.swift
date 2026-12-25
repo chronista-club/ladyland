@@ -100,6 +100,16 @@ struct FgdpPadMap: Equatable, Codable, Sendable {
         .m1: 37, .k: 36, .m2: 55,
     ])
 
+    /// PR #113 以前（実機測定前）の旧既定推定ノート表（実機のどの Trigger にも存在しない `A1..A8 = 64..71`）。
+    /// 旧 Workspace / スナップショット復元時に一致した場合は自動で `p07` へマイグレーションする。
+    static let legacyPre113Guessed = FgdpPadMap(notes: [
+        .a1: 64, .a2: 65, .a3: 66, .a4: 67, .a5: 68, .a6: 69, .a7: 70, .a8: 71,
+        .c1: 49, .h1: 42, .h2: 46, .h3: 44, .c2: 57,
+        .r1: 51, .s1: 38, .r2: 53,
+        .t1: 50, .t2: 48, .t3: 47, .s2: 40, .t4: 45, .t5: 43, .t6: 41,
+        .m1: 37, .k: 36, .m2: 39,
+    ])
+
     func note(for pad: FgdpPadID) -> UInt8 { notes[pad] ?? pad.defaultNote }
 
     func pad(forNote note: UInt8) -> FgdpPadID? {
@@ -130,6 +140,66 @@ struct FgdpPadMap: Equatable, Codable, Sendable {
             notes[pad] = UInt8(value)
         }
         self.notes = notes
+    }
+}
+
+/// FGDP-50 素の `P01 Maple` が持つ `LinkGroup`（`A1→H1`, `A4→S1`, `A7→A2`）の同時送信ゴースト抑止フィルタ。
+/// `MIDIRouter.routeFingerDrum`（FGDP-50 専用入口）で `FLOW` / `PLAY` 共通に適用し、
+/// 上段 `A1–A8` 打鍵直後 8ms 以内・同一ベロシティで届いた別ノート（と対の Note Off）だけを除外する。
+/// 下部 18 パッド同士の同時和音（`K + S1` 等）や他機材（Keystage / LPD8）は一切抑止しない。
+struct FgdpLinkGroupFilter: Sendable {
+    static let windowSeconds: TimeInterval = 0.008
+
+    private var lastTopRowHit: (note: UInt8, time: TimeInterval, velocity: UInt8)?
+    private var suppressedNoteOns: [Int: Int] = [:]
+
+    mutating func reset() {
+        lastTopRowHit = nil
+        suppressedNoteOns.removeAll()
+    }
+
+    mutating func shouldSuppress(
+        status: UInt8,
+        note: UInt8,
+        velocity: UInt8,
+        time: TimeInterval,
+        isTopRow: Bool,
+        pairNoteOffs: Bool = true
+    ) -> Bool {
+        guard note < 128 else { return false }
+        let kind = status & 0xF0
+        if kind == 0xB0 && (note == 120 || note == 123) {
+            reset()
+            return false
+        }
+        let isNoteOn = kind == 0x90 && velocity > 0
+        let isNoteOff = kind == 0x80 || (kind == 0x90 && velocity == 0)
+        let key = (Int(status & 0x0F) << 8) | Int(note)
+        if isNoteOn {
+            if let last = lastTopRowHit,
+               last.note != note,
+               last.velocity == velocity,
+               time >= last.time,
+               time - last.time <= Self.windowSeconds {
+                if pairNoteOffs {
+                    suppressedNoteOns[key, default: 0] += 1
+                }
+                return true
+            }
+            if isTopRow {
+                lastTopRowHit = (note: note, time: time, velocity: velocity)
+            }
+            return false
+        }
+        if pairNoteOffs, isNoteOff, let count = suppressedNoteOns[key], count > 0 {
+            if count == 1 {
+                suppressedNoteOns.removeValue(forKey: key)
+            } else {
+                suppressedNoteOns[key] = count - 1
+            }
+            return true
+        }
+        return false
     }
 }
 

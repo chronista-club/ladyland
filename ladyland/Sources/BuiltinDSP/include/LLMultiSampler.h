@@ -94,6 +94,9 @@ int LLMSFencePassed(LLMultiSampler *s, uint64_t fence);
 void LLMSSetNoteRole(LLMultiSampler *s, int32_t note, int32_t role);
 /// flowMode: A1–A8 を制御へ回す / armPads: 下部パッドの発音を止め制御へ回す / learn: 全ノートを制御へ
 void LLMSSetGate(LLMultiSampler *s, int flowMode, int armPads, int learn);
+/// RT 安全な状態照会（`MIDIRouter.routeFingerDrum` がロック無しで `Pad Learn` と上段 `A1–A8` を引く）
+int LLMSIsLearning(const LLMultiSampler *s);
+int LLMSIsActiveTopRowNote(const LLMultiSampler *s, int32_t note);
 
 /// CoreMIDI 直結の入口（RT 安全）。ゲート判定 → ボイスキュー + 制御リング
 void LLMSMIDI(LLMultiSampler *s, int64_t time, uint32_t length, const uint8_t *bytes);

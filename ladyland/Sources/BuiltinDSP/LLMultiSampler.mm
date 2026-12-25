@@ -441,6 +441,14 @@ void LLMSSetGate(LLMultiSampler *s, int flowMode, int armPads, int learn) {
     s->armPads.store(armPads, std::memory_order_relaxed);
     s->learn.store(learn, std::memory_order_relaxed);
 }
+int LLMSIsLearning(const LLMultiSampler *s) {
+    return s && s->learn.load(std::memory_order_relaxed) != 0 ? 1 : 0;
+}
+int LLMSIsActiveTopRowNote(const LLMultiSampler *s, int32_t note) {
+    if (!s || note < 0 || note >= 128) return 0;
+    if (s->learn.load(std::memory_order_relaxed) != 0) return 0;
+    return s->roles[note].load(std::memory_order_relaxed) == LLMSRoleFlowPad ? 1 : 0;
+}
 
 static void msPushControl(LLMultiSampler *s, uint8_t kind, uint8_t note, uint8_t value,
                           uint8_t sounded, uint8_t channel, uint64_t timeNs) {
@@ -475,6 +483,8 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
                 const uint8_t role = s->roles[a].load(std::memory_order_relaxed);
                 // 素の P01 Maple の LinkGroup（A1→H1, A4→S1, A7→A2）:
                 // FLOW 操作子直後 8ms 以内に同一ベロシティで届いた別ノートは発音も制御もスキップする
+                // （PLAY モードの FGDP-50 ゴーストは機材確定済みの入口 `MIDIRouter.routeFingerDrum` で除外し、
+                //   ここを通る Keystage / LPD8 の PLAY モード和音は抑止しない）
                 if (flow && !learn) {
                     const bool isLinkGhost = s->hasLastFlowControl
                         && a != s->lastFlowControlNote
