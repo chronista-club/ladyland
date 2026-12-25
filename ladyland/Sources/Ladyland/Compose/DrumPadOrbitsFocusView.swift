@@ -20,6 +20,7 @@ struct DrumPadOrbitsFocusView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject var orbits: DrumOrbitController
     let track: Int
+    @AppStorage(Fgdp50Silhouette.showLabelsStorageKey) private var showPadLabels = true
     @State private var newStepVelocity: Double = 100
 
     private var document: DrumOrbitDocument { orbits.document(for: track) }
@@ -99,6 +100,14 @@ struct DrumPadOrbitsFocusView: View {
             .toggleStyle(.button)
             .help(language.text("Right / left-handed mirror (A1–A8 stay)", "利き手の左右反転（A1–A8 は固定）",
                                 "Rechts- / Linkshänder spiegeln (A1–A8 bleiben)"))
+
+            Toggle(isOn: $showPadLabels) {
+                Label(language.text("Text", "テキスト", "Text"), systemImage: "textformat")
+            }
+            .toggleStyle(.button)
+            .help(language.text("Show / hide pad surface text without shifting layout",
+                                "盤面上のテキストを表示 / 非表示（要素の位置は変わりません）",
+                                "Pad-Text ein- / ausblenden ohne Layout-Verschiebung"))
 
             Spacer(minLength: 0)
 
@@ -277,37 +286,34 @@ struct DrumPadOrbitsFocusView: View {
             topY = rect.minY
             bottomY = rect.maxY
         }
-        let padHeight = max(1, bottomY - topY)
+        let geometry = Fgdp50Silhouette.orbitGeometry(
+            centerX: center.x, topY: topY, bottomY: bottomY, baseRadius: baseRadius
+        )
         let isFlowControl = flowMode && cell.fgdpPad?.isTopRow == true
         let showOrbit = !orbit.isIdle && !isFlowControl
-        // 図と地の分離（全レイアウト共通）:
+        // 図と地の分離（全レイアウト共通・showPadLabels に依存しない不変配置）:
         // - パッド識別名（地＝Ground）はハードウェアのシルク刻印として各パッドの下縁内側中央に控えめに置く
         // - オービット円・FLOW 役割名（図＝Figure）はその上側の有効領域に静かに配置する
-        let groundFontSize = max(6.5, min(9.5, padHeight * 0.145))
-        let bottomMargin = max(2, min(4.5, padHeight * 0.06))
-        let groundBottomY = bottomY - bottomMargin
-        let groundLabelTopY = groundBottomY - groundFontSize - 1
-        canvas.draw(
-            Text(cell.label)
-                .font(.system(size: groundFontSize, weight: .semibold))
-                .foregroundColor(theme.textTertiary.opacity(0.45)),
-            at: CGPoint(x: center.x, y: groundBottomY),
-            anchor: .bottom
-        )
-        let figureTopY = topY + bottomMargin
-        let figureHeight = max(4, groundLabelTopY - figureTopY)
-        let figureCenter = CGPoint(x: center.x, y: figureTopY + figureHeight * 0.5)
+        if showPadLabels {
+            canvas.draw(
+                Text(cell.label)
+                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
+                    .foregroundColor(theme.textTertiary.opacity(0.45)),
+                at: CGPoint(x: center.x, y: geometry.groundBottomY),
+                anchor: .bottom
+            )
+        }
         if showOrbit {
-            let radius = max(4, min(baseRadius, figureHeight * 0.46))
-            drawOrbit(orbit, note: cell.note, in: &canvas, center: figureCenter, radius: radius,
-                      beat: beat, uptime: uptime, dotRadius: max(1.5, radius * 0.14), steps: false,
+            drawOrbit(orbit, note: cell.note, in: &canvas, center: geometry.figureCenter,
+                      radius: geometry.orbitRadius, beat: beat, uptime: uptime,
+                      dotRadius: max(1.5, geometry.orbitRadius * 0.14), steps: false,
                       showPhaseBead: false)
-        } else if isFlowControl, let role = cell.fgdpPad?.flowTitle {
+        } else if showPadLabels, isFlowControl, let role = cell.fgdpPad?.flowTitle {
             canvas.draw(
                 Text(role)
-                    .font(.system(size: max(5.5, min(8.5, figureHeight * 0.38)), weight: .medium))
+                    .font(.system(size: geometry.roleFontSize, weight: .medium))
                     .foregroundColor(theme.textSecondary.opacity(0.85)),
-                at: figureCenter,
+                at: geometry.figureCenter,
                 anchor: .center
             )
         }

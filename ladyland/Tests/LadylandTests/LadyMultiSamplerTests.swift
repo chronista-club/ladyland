@@ -1016,6 +1016,26 @@ struct LadyMultiSamplerAUTests {
         #expect(anchor.hitTest(NSPoint(x: 12, y: 12)) == nil)
     }
 
+    @Test("SamplerTopBar / 盤面テキスト表示トグル: サンプル名の有無に関わらず LED と刻印の座標が不変（0.0pt シフト）")
+    func samplerPadGeometryIsInvariantToLabelContent() {
+        let area = Fgdp50Silhouette.fittedRect(in: CGSize(width: 404, height: 280))
+        // 最も背が低い A1 と、最も幅が狭い T3 を含め全 26 パッドで境界内・非重複を確認
+        for pad in FgdpPadID.allCases {
+            let bounds = Fgdp50Silhouette.bounds(for: pad, in: area)
+            let center = Fgdp50Silhouette.center(for: pad, in: area)
+            let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
+            let inradius = Fgdp50Silhouette.inradius(for: pad, in: area)
+            let g = Fgdp50Silhouette.samplerPadGeometry(
+                for: pad, bounds: bounds, center: center,
+                topY: span.top, bottomY: span.bottom, inradius: inradius
+            )
+            #expect(g.ledCenter.y - g.ledDiameter * 0.5 >= span.top - bounds.minY)
+            #expect(g.groundCenter.y + g.groundFontSize * 0.5 <= span.bottom - bounds.minY)
+            #expect(g.ledCenter.y + g.ledDiameter * 0.5 < g.figureCenter.y - g.figureFontSize * 0.5)
+            #expect(g.figureCenter.y + g.figureFontSize * 0.5 < g.groundCenter.y - g.groundFontSize * 0.5)
+        }
+    }
+
     @Test("エンジンレートが変わるとソースを作り直し、スライスは秒のまま保たれる")
     func rateChangeRebuildsSources() async throws {
         let sampler = try makeSampler()

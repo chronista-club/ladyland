@@ -203,6 +203,38 @@ struct DrumOrbitLayoutTests {
         #expect(abs(Fgdp50Silhouette.contour(for: .k).bottomY - 1.0) < 0.005)
     }
 
+    @Test("盤面テキスト表示トグル用レイアウト: 全 26 パッドで LED / 図 / 地が重ならず座標が固定（0.0pt シフト）")
+    func zeroReflowPadGeometry() {
+        let area = Fgdp50Silhouette.fittedRect(in: CGSize(width: 404, height: 280))
+        #expect(Fgdp50Silhouette.showLabelsStorageKey == "ladyland.padSurface.showLabels")
+        for pad in FgdpPadID.allCases {
+            let bounds = Fgdp50Silhouette.bounds(for: pad, in: area)
+            let center = Fgdp50Silhouette.center(for: pad, in: area)
+            let span = Fgdp50Silhouette.verticalSpan(for: pad, in: area)
+            let inradius = Fgdp50Silhouette.inradius(for: pad, in: area)
+            // Drum Pad Orbits 側: オービット円が下部地刻印と重ならない
+            let orbit = Fgdp50Silhouette.orbitGeometry(
+                centerX: center.x, topY: span.top, bottomY: span.bottom, baseRadius: inradius * 0.62
+            )
+            #expect(orbit.orbitRadius > 0)
+            #expect(orbit.figureCenter.y + orbit.orbitRadius <= orbit.groundLabelTopY + 0.001)
+            #expect(orbit.groundBottomY <= span.bottom)
+            // Finger Sampler 50 側: LED / 図テキスト / 地刻印が縦方向に重ならず中心 X に揃う
+            let sampler = Fgdp50Silhouette.samplerPadGeometry(
+                for: pad, bounds: bounds, center: center,
+                topY: span.top, bottomY: span.bottom, inradius: inradius
+            )
+            let ledBottom = sampler.ledCenter.y + sampler.ledDiameter * 0.5
+            let figureTop = sampler.figureCenter.y - sampler.figureFontSize * 0.5
+            let figureBottom = sampler.figureCenter.y + sampler.figureFontSize * 0.5
+            let groundTop = sampler.groundCenter.y - sampler.groundFontSize * 0.5
+            #expect(sampler.ledCenter.x == sampler.figureCenter.x)
+            #expect(sampler.figureCenter.x == sampler.groundCenter.x)
+            #expect(ledBottom < figureTop, "\(pad): LED overlaps figure")
+            #expect(figureBottom < groundTop, "\(pad): figure overlaps ground")
+        }
+    }
+
     @Test("Right / Left 反転は下部 18 だけ（A1–A8 は対象外）")
     func mirror() {
         let normal = DrumOrbitLayout.fgdp50.cells()

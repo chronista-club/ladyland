@@ -13,8 +13,91 @@ import CoreGraphics
 import SwiftUI
 
 enum Fgdp50Silhouette {
+    /// 楽器盤面テキスト表示トグルの共有キー（`Finger Sampler 50` / `Drum Pad Orbits` 共通）
+    static let showLabelsStorageKey = "ladyland.padSurface.showLabels"
+
     /// 実機 CAD 外接矩形のアスペクト比（幅 / 高さ = `164.189 / 113.300`）
     static let aspectRatio: CGFloat = 1.4492
+
+    /// `Drum Pad Orbits` のパッド内レイアウト（**テキスト表示 ON/OFF に一切依存しない不変配置**）
+    struct PadOrbitGeometry: Equatable, Sendable {
+        let groundFontSize: CGFloat
+        let groundBottomY: CGFloat
+        let groundLabelTopY: CGFloat
+        let figureCenter: CGPoint
+        let figureHeight: CGFloat
+        let orbitRadius: CGFloat
+        let roleFontSize: CGFloat
+    }
+
+    static func orbitGeometry(centerX: CGFloat, topY: CGFloat, bottomY: CGFloat, baseRadius: CGFloat) -> PadOrbitGeometry {
+        let padHeight = max(1, bottomY - topY)
+        let groundFontSize = max(6.5, min(9.5, padHeight * 0.145))
+        let bottomMargin = max(2, min(4.5, padHeight * 0.06))
+        let groundBottomY = bottomY - bottomMargin
+        let groundLabelTopY = groundBottomY - groundFontSize - 1
+        let figureTopY = topY + bottomMargin
+        let figureHeight = max(4, groundLabelTopY - figureTopY)
+        let figureCenter = CGPoint(x: centerX, y: figureTopY + figureHeight * 0.5)
+        let orbitRadius = max(4, min(baseRadius, figureHeight * 0.46))
+        let roleFontSize = max(5.5, min(8.5, figureHeight * 0.38))
+        return PadOrbitGeometry(
+            groundFontSize: groundFontSize,
+            groundBottomY: groundBottomY,
+            groundLabelTopY: groundLabelTopY,
+            figureCenter: figureCenter,
+            figureHeight: figureHeight,
+            orbitRadius: orbitRadius,
+            roleFontSize: roleFontSize
+        )
+    }
+
+    /// `Finger Sampler 50` のパッド内レイアウト（ローカル座標系、**テキスト表示 ON/OFF に一切依存しない不変配置**）。
+    /// 緑の発音レベル LED ドット・図テキスト・地刻印を縦方向に分離し、文字の非表示や幅変化で 0.0pt も動かさない。
+    struct SamplerPadGeometry: Equatable, Sendable {
+        let ledDiameter: CGFloat
+        let ledCenter: CGPoint
+        let figureFontSize: CGFloat
+        let figureCenter: CGPoint
+        let groundFontSize: CGFloat
+        let groundCenter: CGPoint
+        let labelWidth: CGFloat
+    }
+
+    static func samplerPadGeometry(
+        for pad: FgdpPadID,
+        bounds: CGRect,
+        center: CGPoint,
+        topY: CGFloat,
+        bottomY: CGFloat,
+        inradius: CGFloat
+    ) -> SamplerPadGeometry {
+        let localCenterX = center.x - bounds.minX
+        let localTopY = topY - bounds.minY
+        let localBottomY = bottomY - bounds.minY
+        let padHeight = max(1, localBottomY - localTopY)
+        let isNarrow = pad == .t2 || pad == .t3 || pad == .t4 || pad == .t5
+        let ledDiameter: CGFloat = 5.0
+        let topMargin = max(2.0, min(4.0, padHeight * 0.08))
+        let bottomMargin = max(2.0, min(4.0, padHeight * 0.06))
+        let ledCenterY = localTopY + topMargin + ledDiameter * 0.5
+        let groundFontSize: CGFloat = pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
+        let figureFontSize: CGFloat = pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
+        let groundCenterY = localBottomY - bottomMargin - groundFontSize * 0.5
+        let ledBottomY = ledCenterY + ledDiameter * 0.5
+        let groundTopY = groundCenterY - groundFontSize * 0.5
+        let figureCenterY = (ledBottomY + groundTopY) * 0.5
+        let labelWidth = max(24, pad == .k || pad == .s1 ? bounds.width * 0.72 : (isNarrow ? bounds.width * 0.86 : inradius * 2.1))
+        return SamplerPadGeometry(
+            ledDiameter: ledDiameter,
+            ledCenter: CGPoint(x: localCenterX, y: ledCenterY),
+            figureFontSize: figureFontSize,
+            figureCenter: CGPoint(x: localCenterX, y: figureCenterY),
+            groundFontSize: groundFontSize,
+            groundCenter: CGPoint(x: localCenterX, y: groundCenterY),
+            labelWidth: labelWidth
+        )
+    }
 
     enum Segment: Equatable, Sendable {
         case m(CGFloat, CGFloat)

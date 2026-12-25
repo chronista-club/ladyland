@@ -29,6 +29,7 @@ struct LadyMultiSamplerView: View {
         }
     }
 
+    @AppStorage(Fgdp50Silhouette.showLabelsStorageKey) private var showPadLabels = true
     @State private var importing = false
     @State private var purpose: FilePurpose = .session
     @State private var message: String?
@@ -42,11 +43,12 @@ struct LadyMultiSamplerView: View {
             let snap = sampler.snapshot()
             VStack(alignment: .leading, spacing: 0) {
                 SamplerTopBar(
-                    state: SamplerTopBar.State(snap, message: message),
+                    state: SamplerTopBar.State(snap, message: message, showPadLabels: showPadLabels),
                     sampler: sampler,
                     onLoadSource: { load($0, as: .session) },
                     onOpen: { purpose = .session; importing = true },
                     onImport: { purpose = .importedSession; importing = true },
+                    onSetShowPadLabels: { showPadLabels = $0 },
                     onMessage: { message = $0 }
                 )
                 .equatable()
@@ -137,19 +139,10 @@ struct LadyMultiSamplerView: View {
         let inradius = Fgdp50Silhouette.inradius(for: info.pad, in: area)
         let localOrigin = CGPoint(x: area.minX - bounds.minX, y: area.minY - bounds.minY)
         let localPath = Fgdp50Silhouette.path(for: info.pad, in: CGRect(origin: localOrigin, size: area.size))
-        let localCenterX = center.x - bounds.minX
-        let localTopY = span.top - bounds.minY
-        let localBottomY = span.bottom - bounds.minY
-        let padHeight = max(1, localBottomY - localTopY)
-        let isNarrow = info.pad == .t2 || info.pad == .t3 || info.pad == .t4 || info.pad == .t5
-        let groundFontSize: CGFloat = info.pad.isTopRow ? 7.0 : (isNarrow ? 6.5 : 7.5)
-        let bottomMargin: CGFloat = max(2.0, min(4.0, padHeight * 0.06))
-        let groundCenterY = localBottomY - bottomMargin - groundFontSize * 0.5
-        let groundTopY = localBottomY - bottomMargin - groundFontSize - 1
-        let figureTopY = localTopY + bottomMargin
-        let figureCenterY = figureTopY + max(4, groundTopY - figureTopY) * 0.5
-        let figureFontSize: CGFloat = info.pad.isTopRow ? 6.5 : (isNarrow ? 6.5 : 7.5)
-        let labelWidth = max(24, info.pad == .k || info.pad == .s1 ? bounds.width * 0.72 : (isNarrow ? bounds.width * 0.86 : inradius * 2.1))
+        let geometry = Fgdp50Silhouette.samplerPadGeometry(
+            for: info.pad, bounds: bounds, center: center,
+            topY: span.top, bottomY: span.bottom, inradius: inradius
+        )
         return Button { sampler.focus(info.pad) } label: {
             ZStack(alignment: .topLeading) {
                 localPath.fill(control ? theme.surfaceBgSubtle : theme.surfaceBgBase)
@@ -157,25 +150,27 @@ struct LadyMultiSamplerView: View {
                     learning ? theme.semanticWarningText : (focused ? theme.brandPrimary : theme.surfaceBorder),
                     lineWidth: focused || learning ? 1.5 : 1
                 )
-                // 図（Figure）: 発音レベルドット（opacity のみ変化）＋役割/サンプル名
-                HStack(spacing: 2) {
-                    Circle().fill(theme.semanticSuccessText)
-                        .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
-                        .frame(width: 5, height: 5)
-                    Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
-                        .font(.system(size: figureFontSize, weight: .medium))
-                        .foregroundColor(control ? theme.textSecondary : theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(width: labelWidth)
-                .position(x: localCenterX, y: figureCenterY)
-                // 地（Ground）: ハードウェア盤面のシルク刻印（下縁内側中央に控えめに配置）
+                // 発音レベル LED ドット（中心軸上の固定座標。showPadLabels や文字幅に一切依存しない）
+                Circle().fill(theme.semanticSuccessText)
+                    .opacity(0.15 + 0.85 * Double(min(1, info.level * 1.5)))
+                    .frame(width: geometry.ledDiameter, height: geometry.ledDiameter)
+                    .position(geometry.ledCenter)
+                // 図（Figure）: 役割 / サンプル名（固定座標 + opacity 切替で再配置ゼロ）
+                Text(control ? (info.pad.flowTitle ?? "") : (info.sourceName ?? "—"))
+                    .font(.system(size: geometry.figureFontSize, weight: .medium))
+                    .foregroundColor(control ? theme.textSecondary : theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: geometry.labelWidth)
+                    .opacity(showPadLabels ? 1 : 0)
+                    .position(geometry.figureCenter)
+                // 地（Ground）: ハードウェア盤面のシルク刻印（固定座標 + opacity 切替で再配置ゼロ）
                 Text(info.pad.rawValue)
-                    .font(.system(size: groundFontSize, weight: .semibold))
+                    .font(.system(size: geometry.groundFontSize, weight: .semibold))
                     .foregroundColor(theme.textTertiary.opacity(0.45))
                     .lineLimit(1)
-                    .position(x: localCenterX, y: groundCenterY)
+                    .opacity(showPadLabels ? 1 : 0)
+                    .position(geometry.groundCenter)
             }
             .frame(width: bounds.width, height: bounds.height)
             .contentShape(localPath)
@@ -207,8 +202,9 @@ private struct SamplerTopBar: View, Equatable {
         var localControlOn: Bool
         var learningPad: FgdpPadID?
         var message: String?
+        var showPadLabels: Bool
 
-        init(_ snap: LadyMultiSampler.Snapshot, message: String?) {
+        init(_ snap: LadyMultiSampler.Snapshot, message: String?, showPadLabels: Bool) {
             mode = snap.mode
             padMap = snap.padMap
             statusText = snap.statusText
@@ -217,6 +213,7 @@ private struct SamplerTopBar: View, Equatable {
             localControlOn = snap.localControlOn
             learningPad = snap.learningPad
             self.message = message
+            self.showPadLabels = showPadLabels
         }
     }
 
@@ -227,6 +224,7 @@ private struct SamplerTopBar: View, Equatable {
     let onLoadSource: (URL) -> Void
     let onOpen: () -> Void
     let onImport: () -> Void
+    let onSetShowPadLabels: (Bool) -> Void
     let onMessage: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -257,6 +255,13 @@ private struct SamplerTopBar: View, Equatable {
             sourcesButton
             Button(language.text("Open…", "開く…", "Öffnen…"), action: onOpen)
             Button("Starter Kit") { sampler.loadStarterKit() }
+            Toggle(isOn: Binding(get: { state.showPadLabels }, set: onSetShowPadLabels)) {
+                Label(language.text("Text", "テキスト", "Text"), systemImage: "textformat")
+            }
+            .toggleStyle(.button)
+            .help(language.text("Show / hide pad surface text without shifting layout",
+                                "盤面上のテキストを表示 / 非表示（要素の位置は変わりません）",
+                                "Pad-Text ein- / ausblenden ohne Layout-Verschiebung"))
             Toggle("FGDP Local Off", isOn: Binding(
                 get: { !state.localControlOn },
                 set: { off in
