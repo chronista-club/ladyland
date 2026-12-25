@@ -19,6 +19,8 @@ final class MIDIUseSession: ObservableObject {
     }
     /// `setEnabled(false)` を送る直前（lease がまだ `Active` な間）に呼ぶ（FGDP-50 Local On 復帰等）
     var onWillDisable: ((GearView) async -> Void)?
+    /// `setEnabled(false)` が失敗したときのロールバック通知
+    var onDisableFailed: ((GearView) -> Void)?
     var onReleased: ((GearView) async -> Void)?
     var onAcquired: ((GearView) -> Void)?
     var onSnapshot: ((LnxClient.Snapshot) -> Void)?
@@ -48,11 +50,19 @@ final class MIDIUseSession: ObservableObject {
     }
     func setEnabled(_ device: GearView, enabled: Bool, takeover: Bool = false) async throws {
         guard let client, connected else { throw MIDIUseError.unavailable }
-        if !enabled && owns(device) {
+        let disablingOwned = !enabled && owns(device)
+        if disablingOwned {
             await onWillDisable?(device)
         }
-        _ = try await client.setEnabled(gearID: device.gearID, enabled: enabled,
-                                       expectedRevision: device.assignment.revision, takeover: takeover)
+        do {
+            _ = try await client.setEnabled(gearID: device.gearID, enabled: enabled,
+                                            expectedRevision: device.assignment.revision, takeover: takeover)
+        } catch {
+            if disablingOwned {
+                onDisableFailed?(device)
+            }
+            throw error
+        }
     }
     /// Apply は冊の中身だけを変える。currentSetup との一致を完了条件にしない。
     static func configurationFinished(_ current: LnxClient.Snapshot,

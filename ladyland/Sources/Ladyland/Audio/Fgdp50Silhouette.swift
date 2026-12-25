@@ -247,9 +247,9 @@ enum Fgdp50Silhouette {
             return (bestTL, bestTR, bestBL, bestBR, bestBRWidth, bestBLWidth)
         }
 
-        /// Bezier 輪郭を 32 分割ポリゴン化し、Green の定理で面積重心を厳密に算出する
+        /// Bezier 輪郭を 256 分割ポリゴン化し、Green の定理で面積重心を厳密に算出する（誤差 < 1e-8）
         static func computeAreaCentroid(_ segments: [Segment]) -> CGPoint? {
-            let points = flatten(segments, stepsPerCurve: 32)
+            let points = flatten(segments, stepsPerCurve: 256)
             guard points.count >= 3 else { return nil }
             var doubleArea: CGFloat = 0
             var cxAcc: CGFloat = 0

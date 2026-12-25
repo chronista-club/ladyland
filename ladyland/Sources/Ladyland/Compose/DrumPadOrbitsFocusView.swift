@@ -325,14 +325,33 @@ struct DrumPadOrbitsFocusView: View {
                 width: geometry.labelMaxWidth,
                 height: geometry.labelFontSize + 6
             )
-            let text = Text(resolved.text)
-                .font(.system(size: geometry.labelFontSize, weight: weight))
-                .foregroundColor(color)
+            let font = Font.system(size: geometry.labelFontSize, weight: weight)
+            let displayText = Self.truncatedTail(
+                resolved.text, maxWidth: geometry.labelMaxWidth,
+                in: &canvas, font: font, color: color
+            )
             var clipped = canvas
             clipped.clip(to: path)
             clipped.clip(to: Path(labelBox))
-            clipped.draw(text, at: geometry.labelBottomRight, anchor: .bottomTrailing)
+            clipped.draw(displayText, at: geometry.labelBottomRight, anchor: .bottomTrailing)
         }
+    }
+
+    /// `Canvas` 描画で長いサンプル名が先頭欠けしないよう末尾を `"…"` で省略する
+    private static func truncatedTail(
+        _ raw: String, maxWidth: CGFloat, in canvas: inout GraphicsContext,
+        font: Font, color: Color
+    ) -> GraphicsContext.ResolvedText {
+        let full = canvas.resolve(Text(raw).font(font).foregroundColor(color))
+        let limit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: 100)
+        if full.measure(in: limit).width <= maxWidth { return full }
+        var chars = Array(raw)
+        while !chars.isEmpty {
+            chars.removeLast()
+            let candidate = canvas.resolve(Text(String(chars) + "…").font(font).foregroundColor(color))
+            if candidate.measure(in: limit).width <= maxWidth { return candidate }
+        }
+        return canvas.resolve(Text("…").font(font).foregroundColor(color))
     }
 
     /// 円周: 細い静止リング + 12時小目盛 + 打点ドット（時計の針は描かない。右拡大リングのみ控えめな位相ビーズ）

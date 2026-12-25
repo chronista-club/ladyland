@@ -35,7 +35,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 
 | 型 | 役割 |
 |---|---|
-| `DrumOrbitMath` | 位相 / 角度 / `quantizedPhase(rawPhase:steps:quantize:)` / 針の通過区間 `swept(_:from:to:window:)` |
+| `DrumOrbitMath` | 位相 / 角度 / `quantizedPhase(rawPhase:steps:quantize:)` / 再生位置の通過区間 `swept(_:from:to:window:)` |
 | `OrbitHit` | `phase`（`0 ..< 1`）・`velocity`（1–127）・`durationBeats`（既定 0.2） |
 | `PadOrbit` | `cycle: FlowCycle`・`steps`（4–32。既定 `1b→4 / 2b→8 / 3b→12 / 1Bar 以上→16`）・`hits`・`muted` |
 | `DrumOrbitDocument` | 1 トラックぶん（MIDI ノート → `PadOrbit`、レイアウト・反転・クオンタイズ）。既定のトラック = Drum 席（64） |
@@ -62,7 +62,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
   - ⚠️ **二重発音防止（`justRecorded`）**: 刻んだ打点の「打鍵に最も近い 1 回」を `events` と同じ式で拍に直して記録し、その 1 回だけ飛ばす。実機の打鍵ですでに鳴っているため。次の周回からは鳴る。
   - FLOW モードの `A1–A8`（操作子）は**刻まない・鳴らさない・Story にも録らない・Story からも送らない**（`AppState.isSamplerControlNote` = サンプラーの `SP303Flow.isControl`）。鳴らすとサンプラーが「押された」と解釈し、`A4` で Rec が切り替わる等の誤発火になる。PLAY モードでは 26 パッドすべて通常どおり。
 - **STOP / パニック**: `AppState.panic()` は Orbits も止める（保留中の Note Off を即送る）。
-- **ERASE**: `A5` を押している間（`9n kk 00` / `8n` で解除）または画面の `⌫ Erase` が入っている間に**叩いた / 選んだパッド**へ消しゴムが掛かり、針が通過した区間（± `0.25 / steps`）の打点を消す。区間はラップアラウンド（`0.98 → 0.02`）を 1 本の連続区間として扱う。1 tick で周期を超えたら全消し。
+- **ERASE**: `A5` を押している間（`9n kk 00` / `8n` で解除）または画面の `⌫ Erase` が入っている間に**叩いた / 選んだパッド**へ消しゴムが掛かり、再生位置が通過した区間（± `0.25 / steps`）の打点を消す。区間はラップアラウンド（`0.98 → 0.02`）を 1 本の連続区間として扱う。1 tick で周期を超えたら全消し。
   - 設計判断: 指ドラムの Note Off は叩いた直後に来るので、「パッドを押している間」ではなく **ERASE を離すまでラッチ**する。
 - **Last-Hit**: 叩いた / クリックしたパッドがそのトラックの選択パッドになる（右ペインと `A7` の対象）。
 
@@ -127,7 +127,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - **`[Sync to Story]`**: オービットを `pattern "drum-orbits-<track>"`（`.midi`、Drum トラック）へ展開し、Story の頭から全長を覆う **layer Override**（`drum-orbits-<track>-layer`）で重ねる。Step の後ろに並べない（並べると Story の最後に単独で鳴る）ので、他のトラックと同時に鳴る。
   - 長さ = 鳴る周期の最小公倍数（小節へ切り上げ、**16 小節で頭打ち**）と Story 全長の長い方（上限 1024 拍）。周期は全長へ敷き詰める。空の Story ではこの組が Story の長さになる。
   - 何度押しても 1 組（古いパターンと参照を消してから入れ直す）。打点が無ければパターンと参照を取り除く。
-  - **二重発音防止**: Story が再生中かつこのトラックの投影を参照している間、Orbits はそのトラックを鳴らさない（`isTrackSuppressed`。針・ERASE・刻印は動く）。
+  - **二重発音防止**: Story が再生中かつこのトラックの投影を参照している間、Orbits はそのトラックを鳴らさない（`isTrackSuppressed`。再生位置・ERASE・刻印は動く）。
   - ⚠️ 投影は**押した時点のスナップショット**。Story 再生中に Overdub / ERASE した打点や、後から伸ばした Story の尾は、もう一度 `[Sync to Story]` を押すまで Story 側に反映されない（その間 Orbits 側は抑止されているので聴こえない）。周期の最小公倍数が Story より長いと、Sync で Story がその長さまで伸びる。
   - Edit の `story.kdl` / Produce の Master WAV Bounce はこの Override を通常どおり再生する。Story Pane のトラック表記は Drum 席を `Drum` と出し、Track ピッカーでも選べる。
 - **永続化**: `RackSnapshot.drumOrbits`（`DrumOrbitBank` の正準 JSON。キー順・ノート順固定で常時保存の dedup を壊さない）→ SQLite `rackState.drumOrbits`（migration `v17-drum-orbits`）/ `.lldata` の `rack { drumOrbits json=… }`。
@@ -144,7 +144,7 @@ YAMAHA FGDP-50 を物理コントローラにして、**音を止めずに**「�
 - 接続時の自動 `Local Control Off` と終了時の `Local On` 復帰
 - `Fgdp50Silhouette` 26 パッド盤面の見た目・クリック / 右クリックの操作感（`Drum Pad Orbits` / `Finger Sampler 50`）
 - FGDP-50 の打鍵 → Overdub 刻印（クオンタイズ Off / 1/16 / Swing の聴感）と二重発音が無いこと
-- `A5` 押下中の打鍵 → 針の通過で打点が消える／`A5` を離すと止まる
+- `A5` 押下中の打鍵 → 再生位置の通過で打点が消える／`A5` を離すと止まる
 - `A7` で選択パッドの周期が巡回し、3 拍 × 4 拍のポリリズムが聴こえる
 - 長尺セッションの波形: ピンチ / 横スクロール / `⌥ + スクロール` の手触り、試聴中のシークのつながり（§5.1）
 - 盤面の自動選択（FGDP-50 / LPD8）と Right / Left 反転

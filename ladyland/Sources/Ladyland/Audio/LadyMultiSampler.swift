@@ -783,11 +783,13 @@ final class LadyMultiSampler: AUAudioUnit, EngineRateFollowing, RenderMetered, @
     // MARK: - FLOW / PLAY
 
     private func applyRolesLocked() {
-        for note in 0..<128 { LLMSSetNoteRole(kernel, Int32(note), Int32(LLMSRoleNone)) }
-        // 並びの逆から書く — 同じノートが重なったら並びの先のパッドが勝つ（`FgdpPadMap.pad(forNote:)` と同じ）
+        var roles = [Int32](repeating: Int32(LLMSRoleNone), count: 128)
+        // 並びの逆から組む — 同じノートが重なったら並びの先のパッドが勝つ（`FgdpPadMap.pad(forNote:)` と同じ）
         for pad in FgdpPadID.allCases.reversed() {
-            LLMSSetNoteRole(kernel, Int32(flow.padMap.note(for: pad)),
-                            Int32(pad.isTopRow ? LLMSRoleFlowPad : LLMSRolePad))
+            roles[Int(flow.padMap.note(for: pad))] = Int32(pad.isTopRow ? LLMSRoleFlowPad : LLMSRolePad)
+        }
+        for note in 0..<128 {
+            LLMSSetNoteRole(kernel, Int32(note), roles[note])
         }
     }
 

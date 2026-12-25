@@ -7,6 +7,7 @@ import AppKit
 import AVFoundation
 import BuiltinDSP
 import Foundation
+import LnxClient
 import SwiftUI
 import Testing
 
@@ -981,6 +982,7 @@ struct LadyMultiSamplerAUTests {
             .appendingPathComponent("ladyland-fgdp-auto-off-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let app = AppState(supportDirectory: dir)
+        app.bindMIDIUseSession()
         var sentBatches: [[[UInt8]]] = []
         app.fgdpIsConnectedForTest = { true }
         app.fgdpControlSender = { messages in
@@ -1050,6 +1052,7 @@ struct LadyMultiSamplerAUTests {
             .appendingPathComponent("ladyland-fgdp-race-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let app = AppState(supportDirectory: dir)
+        app.bindMIDIUseSession()
         var sentBatches: [[[UInt8]]] = []
         var releaseOff: CheckedContinuation<Bool, Never>?
         var startedOff: CheckedContinuation<Void, Never>?
@@ -1086,6 +1089,48 @@ struct LadyMultiSamplerAUTests {
         app.scheduleFGDPAutoLocalOffIfNeeded(environment: [:])
         await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
         #expect(sentBatches.count == 2)
+    }
+
+    @Test("onWillDisable / onDisableFailed: 無効化直前に Local On を送り、失敗時は fgdpDisabling を戻して再武装する")
+    @MainActor
+    func disableRollbackReArmsAutoLocalOff() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fgdp-disable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        app.bindMIDIUseSession()
+        var sentBatches: [[[UInt8]]] = []
+        app.fgdpIsConnectedForTest = { true }
+        app.fgdpControlSender = { messages in
+            sentBatches.append(messages)
+            return true
+        }
+        await app.applyFGDPAutoLocalControlOffIfNeeded(environment: [:])
+        #expect(app.fgdpAutoLocalOffApplied)
+        let dummy = try JSONDecoder().decode(
+            GearView.self,
+            from: Data("""
+            {
+              "gear_id": "fgdp",
+              "profile_id": "fgdp",
+              "name": "FGDP-50",
+              "present": true,
+              "assignment": { "client_id": "ladyland", "revision": 1, "expected": false },
+              "phase": "active",
+              "controls": [],
+              "native_ports": { "inputs": [], "outputs": [] }
+            }
+            """.utf8)
+        )
+        await app.midiUse.onWillDisable?(dummy)
+        #expect(!app.fgdpAutoLocalOffApplied)
+        #expect(sentBatches == [FgdpLocalControl.frames(localOn: false), FgdpLocalControl.frames(localOn: true)])
+        // setEnabled(false) が失敗した想定で onDisableFailed → fgdpDisabling 解除 + 再武装
+        app.midiUse.onDisableFailed?(dummy)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(app.fgdpAutoLocalOffApplied)
+        #expect(sentBatches.count == 3)
+        #expect(sentBatches[2] == FgdpLocalControl.frames(localOn: false))
     }
 
     @Test("PreRender 時間駆動 aumi の排出ノートは LadyMultiSampler で常に LLMSMIDIDirect へ流れ Pad Learn / FLOW を誤発火させない")

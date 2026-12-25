@@ -116,7 +116,7 @@ struct LLMultiSampler {
     uint8_t lastFlowControlNote = 0;
     uint8_t lastFlowControlVel = 0;
     uint64_t suppressedGeneration = 0;
-    uint8_t suppressedNoteOns[16][128] = {};
+    uint16_t suppressedNoteOns[16][128] = {};
     MSMessage queue[msQueueSize];
     std::atomic<uint64_t> read{0}, write{0}, dropped{0};
     std::atomic_flag producer = ATOMIC_FLAG_INIT;
@@ -481,8 +481,8 @@ static void msPush(LLMultiSampler *s, int64_t time, uint32_t length, const uint8
                         && b == s->lastFlowControlVel
                         && nowNs >= s->lastFlowControlNs
                         && (nowNs - s->lastFlowControlNs) <= msLinkGroupWindowNs;
-                    if (isLinkGhost) {
-                        if (s->suppressedNoteOns[channel][a] < 255) ++s->suppressedNoteOns[channel][a];
+                    if (isLinkGhost && s->suppressedNoteOns[channel][a] < UINT16_MAX) {
+                        ++s->suppressedNoteOns[channel][a];
                         return true;
                     }
                     if (role == LLMSRoleFlowPad) {

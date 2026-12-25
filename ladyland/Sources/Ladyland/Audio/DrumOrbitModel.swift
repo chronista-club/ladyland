@@ -145,7 +145,7 @@ struct PadOrbit: Codable, Equatable, Sendable {
 
     var cycleBeats: Double { Double(cycle.beats) }
 
-    /// 打点が無い（= 針を出さず静止させる）
+    /// 打点が無い（= オービット円を出さず静止させる）
     var isIdle: Bool { hits.isEmpty }
 
     func phase(atBeat beat: Double) -> Double {

@@ -171,10 +171,42 @@ struct DrumOrbitLayoutTests {
     func silhouetteSymmetryAndMirror() {
         #expect(Fgdp50Silhouette.contours.count == 26)
         #expect(Fgdp50Silhouette.aspectRatio == 1.4492)
-        // ① 全 26 パッドで contour.center が segments から直接算出した Green 重心と 1e-6 以内で一致し外接矩形内にある
+        // ① 全 26 パッドで contour.center が独立数値積分（512 分割ポリゴンの Green 積分）と 1e-6 以内で一致し外接矩形内にある
+        func independentCentroid(_ segments: [Fgdp50Silhouette.Segment]) -> CGPoint {
+            var poly: [CGPoint] = []
+            var cur = CGPoint.zero
+            var start = CGPoint.zero
+            for seg in segments {
+                switch seg {
+                case let .m(x, y): cur = CGPoint(x: x, y: y); start = cur; poly.append(cur)
+                case let .l(x, y): cur = CGPoint(x: x, y: y); poly.append(cur)
+                case let .c(x1, y1, x2, y2, x, y):
+                    let p0 = cur
+                    for i in 1...512 {
+                        let t = CGFloat(i) / 512, mt = 1 - t
+                        let bx = mt*mt*mt*p0.x + 3*mt*mt*t*x1 + 3*mt*t*t*x2 + t*t*t*x
+                        let by = mt*mt*mt*p0.y + 3*mt*mt*t*y1 + 3*mt*t*t*y2 + t*t*t*y
+                        poly.append(CGPoint(x: bx, y: by))
+                    }
+                    cur = CGPoint(x: x, y: y)
+                case .z:
+                    if poly.last != start { poly.append(start) }
+                    cur = start
+                }
+            }
+            var area2: CGFloat = 0, cx: CGFloat = 0, cy: CGFloat = 0
+            for i in 0..<(poly.count - 1) {
+                let a = poly[i], b = poly[i + 1]
+                let cross = a.x * b.y - b.x * a.y
+                area2 += cross
+                cx += (a.x + b.x) * cross
+                cy += (a.y + b.y) * cross
+            }
+            return CGPoint(x: cx / (3 * area2), y: cy / (3 * area2))
+        }
         for pad in FgdpPadID.allCases {
             let c = Fgdp50Silhouette.contour(for: pad)
-            let computed = Fgdp50Silhouette.Contour.computeAreaCentroid(c.segments)!
+            let computed = independentCentroid(c.segments)
             #expect(abs(c.center.x - computed.x) < 1e-6)
             #expect(abs(c.center.y - computed.y) < 1e-6)
             #expect(c.boundingBox.contains(c.center))
@@ -246,9 +278,19 @@ struct DrumOrbitLayoutTests {
                 #expect(c.boundingBox.maxY - c.bottomRight.y >= 0.0159, "\(pad): bottomRight margin too small")
                 #expect(c.boundingBox.maxY - c.bottomLeft.y >= 0.0159, "\(pad): bottomLeft margin too small")
                 #expect(maxWidth > 0)
-                // 内側四隅アンカーが実際の Bezier 輪郭内部に収まる
+                // 内側四隅アンカーと右下ラベル矩形の 4 隅が実際の Bezier 輪郭内部に収まる
                 #expect(path.contains(topLeft), "\(pad) mirrored=\(mirrored): topLeft outside contour")
                 #expect(path.contains(bottomRight), "\(pad) mirrored=\(mirrored): bottomRight outside contour")
+                let labelHeight = 0.021 * area.height
+                let labelCorners = [
+                    CGPoint(x: bottomRight.x - maxWidth, y: bottomRight.y - labelHeight),
+                    CGPoint(x: bottomRight.x, y: bottomRight.y - labelHeight),
+                    CGPoint(x: bottomRight.x - maxWidth, y: bottomRight.y),
+                    bottomRight,
+                ]
+                for corner in labelCorners {
+                    #expect(path.contains(corner), "\(pad) mirrored=\(mirrored): label corner \(corner) outside contour")
+                }
                 // Drum Pad Orbits 側: オービット円は重心ど真ん中・フル半径 0.58 で右下アンカーと十分なクリアランス
                 let orbit = Fgdp50Silhouette.orbitGeometry(
                     center: center, bottomRight: bottomRight,
@@ -526,11 +568,17 @@ struct DrumOrbitSamplerIntegrationTests {
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .s1), velocity: 100, time: 1.020)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .s1))
         #expect(h.controller.document(for: drum).orbit(for: map.note(for: .s1)).hits.count == 1)
-        // PLAY モード（isFlowMode == false）では A8 直後 4ms の同一ベロシティ打鍵も通常受理
+        // PLAY モード（isFlowMode == false）では操作子でない A8/K の 4ms 打鍵も通常受理
+        h.controller.isControlNote = { _, _ in false }
         h.controller.isFlowMode = { _ in false }
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a8), velocity: 100, time: 2.000)
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .k), velocity: 100, time: 2.004)
         #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
+        // Pad Learn 中（isFlowMode == false かつ isControlNote == true）でも A1 は選択・記録されない
+        h.controller.isControlNote = { _, note in map.pad(forNote: note)?.isTopRow == true }
+        h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 2.500)
+        #expect(h.controller.selectedNote(for: drum) == map.note(for: .k))
+        #expect(h.controller.document(for: drum).orbit(for: map.note(for: .a1)).hits.isEmpty)
         // FLOW モード: 同一操作子 A1 を 0ms と 6ms に連打すると窓が更新され、10ms の H1 ゴーストも抑制される
         h.controller.isFlowMode = { _ in true }
         h.controller.padInput(track: drum, status: 0x99, note: map.note(for: .a1), velocity: 100, time: 3.000)

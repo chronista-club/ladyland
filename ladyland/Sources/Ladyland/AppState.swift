@@ -742,7 +742,7 @@ final class AppState: ObservableObject {
         startSelfTestIfRequested()
     }
 
-    private func bindMIDIUseSession() {
+    func bindMIDIUseSession() {
         let access = midiUse.access
         rotoSetupSync.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -764,6 +764,11 @@ final class AppState: ObservableObject {
                 await task.value
             }
             await self.restoreFGDPAutoLocalControlOnIfNeeded()
+        }
+        midiUse.onDisableFailed = { [weak self] gear in
+            guard let self, gear.profileID == "fgdp" else { return }
+            self.fgdpDisabling.remove(gear.gearID)
+            self.scheduleFGDPAutoLocalOffIfNeeded()
         }
         midiUse.onReleased = { [weak self] device in
             guard let self else { return }
@@ -2043,9 +2048,9 @@ final class AppState: ObservableObject {
             guard let sampler = slot.audioUnit?.auAudioUnit as? LadyMultiSampler else { continue }
             let track = slot.index
             sampler.syncLocalControlFlag(on: fgdpLocalControlOn)
-            sampler.onTransport = { [weak self] action in
+            sampler.onTransport = { [weak self, weak sampler] action in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, let sampler else { return }
                     let resolved: FlowTransportAction
                     if case .eraseHeld = action {
                         resolved = .eraseHeld(sampler.isEraseHeld)

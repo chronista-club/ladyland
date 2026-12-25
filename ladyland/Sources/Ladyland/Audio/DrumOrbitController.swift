@@ -6,7 +6,7 @@
 //! - Overdub: 実演奏の Note On（`MIDIRouter.observeDrumHits`）を受けた**時刻**の拍から位相を出し、
 //!   入力クオンタイズで刻む。⚠️ 刻んだ打点は実機の打鍵でもう鳴っているので、直後の tick で
 //!   シーケンサーが同じ打点を鳴らさないよう、その 1 回（拍で特定）だけ飛ばす（`justRecorded`）
-//! - ERASE: ERASE を押している間に叩いた（画面で選んだ）パッドは、針が通過した区間の打点を消す
+//! - ERASE: ERASE を押している間に叩いた（画面で選んだ）パッドは、再生位置が通過した区間の打点を消す
 //! - `Finger Sampler 50` の `A4–A7` と双方向に同期する（`handleTransport` / `onSamplerSync`）
 
 import Foundation
@@ -285,6 +285,7 @@ final class DrumOrbitController: ObservableObject {
             }
         } else {
             lastControlHit = nil
+            guard !isControlNote(track, note) else { return }
         }
         select(track: track, note: note)
         if isEraseActive {
