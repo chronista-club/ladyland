@@ -359,7 +359,7 @@ struct ContentView: View {
     }
 
     private var leftCatalogPeek: some View {
-        LeftCatalogPeekView(isPerformanceLocked: shellState.isDestructiveEditLocked)
+        LeftCatalogPeekView(rack: appState.rack, isPerformanceLocked: shellState.isDestructiveEditLocked)
     }
 
     private var leftDraftsPeek: some View {

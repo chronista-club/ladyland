@@ -4,6 +4,7 @@
 //! 各 Track は [MIDI FX 0..N] → [Instrument 0..1] → [Audio FX 0..N] → [Channel Mixer] を持ち、
 //! Bus 1〜8 と Master も同じ Audio FX 直列スタックを持つ。
 
+import AppKit
 import AVFoundation
 import Combine
 import os.lock
@@ -902,10 +903,17 @@ final class InstrumentRack: ObservableObject {
     var bankStart: Int { (selected / Self.visibleCount) * Self.visibleCount }
     @Published private(set) var outputDeviceUID: String?
 
-    /// カタログ（音源 / MIDI FX / Audio FX）
-    let catalog: [InstrumentComponent]
-    let midiFXCatalog: [InstrumentComponent]
-    let audioFXCatalog: [InstrumentComponent]
+    /// カタログ（音源 / MIDI FX / Audio FX）。AU 追加・削除通知とアプリ前面復帰で自動更新する
+    @Published private(set) var catalog: [InstrumentComponent] = []
+    @Published private(set) var midiFXCatalog: [InstrumentComponent] = []
+    @Published private(set) var audioFXCatalog: [InstrumentComponent] = []
+
+    private static var builtInInstruments: [InstrumentComponent] {
+        [
+            LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
+            LadyMultiSampler.catalogEntry,
+        ]
+    }
 
     /// サンプラー後段のエフェクト 4 段（サンプラー個体ごとに独立保持 — Track と Drum 席で同時稼働可能）
     private var samplerEffects: [ObjectIdentifier: [AVAudioUnitEffect]] = [:]
@@ -998,6 +1006,17 @@ final class InstrumentRack: ObservableObject {
     /// Master 出口 Tap からの Probe 分岐（二重 Tap を張らない）
     let masterProbeBranch: ProbeTapBranch
     private var probeCancellables = Set<AnyCancellable>()
+    private var catalogCancellables = Set<AnyCancellable>()
+
+    /// システムの AU 一覧を再スキャンし、増減があった種別だけ publish する（変化なしなら無発火）。
+    func refreshCatalog() {
+        let nextCatalog = PluginCatalog.instruments(builtIns: Self.builtInInstruments)
+        let nextMIDIFX = PluginCatalog.midiEffects()
+        let nextAudioFX = PluginCatalog.audioEffects()
+        if catalog != nextCatalog { catalog = nextCatalog }
+        if midiFXCatalog != nextMIDIFX { midiFXCatalog = nextMIDIFX }
+        if audioFXCatalog != nextAudioFX { audioFXCatalog = nextAudioFX }
+    }
 
     init() {
         let tempo = HostTempo()
@@ -1012,12 +1031,20 @@ final class InstrumentRack: ObservableObject {
         LadyFM.register()
         LadySampler.register()
         LadyMultiSampler.register()
-        catalog = PluginCatalog.instruments(builtIns: [
-            LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
-            LadyMultiSampler.catalogEntry,
-        ])
-        midiFXCatalog = PluginCatalog.midiEffects()
-        audioFXCatalog = PluginCatalog.audioEffects()
+        refreshCatalog()
+
+        NotificationCenter.default
+            .publisher(for: AVAudioUnitComponentManager.registrationsChangedNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshCatalog() }
+            }
+            .store(in: &catalogCancellables)
+        NotificationCenter.default
+            .publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshCatalog() }
+            }
+            .store(in: &catalogCancellables)
 
         // Master 初期状態: Apple PeakLimiter 1 台入り
         let defaultLimiter = PluginNode.makeDefaultMasterPeakLimiter(hostTempo: hostTempo)

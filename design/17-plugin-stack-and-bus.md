@@ -81,6 +81,8 @@ Bus:     inputMixer → [Bus FX… → faderMixer] ─(fader, pan)→ outputMixe
 
 ### 3. 画面管理と操作面（Step 1 → Step 2）
 
+- **AU カタログの自動ホットリロード & 手動再スキャン（`InstrumentRack.refreshCatalog()`）**:
+  - `InstrumentRack` は `AVAudioUnitComponentManager.registrationsChangedNotification` と `NSApplication.didBecomeActiveNotification` を購読し、起動中に外部インストーラ等で AU（`aumu` / `aumi` / `aufx` / `aumf`）が追加・削除された際に再起動なしで `@Published catalog / midiFXCatalog / audioFXCatalog` を差分更新する（変化がない再スキャンでは `objectWillChange` を発火させない）。左カタログ Peek ヘッダの再スキャン（`↻`）ボタンからも即時更新できる。
 - **View Custody（`PluginEditorWindows` / `FocusPane`）**:
   - AU の `requestViewController` は 1 インスタンスにつき 1 度しか取得できない制約（design/06 §8）を守るため、管理キーを `slotIndex: Int` からプラグイン個体 **`nodeID: UUID`** に一般化する。
   - スロット入替（`swapSlots`）やスタック内の順序入替でも `nodeID` は不変なので、開いている別ウィンドウや保持中の VC を破棄せず維持できる。ノード削除・差し替え時のみ `close(for: nodeID)` で破棄する。

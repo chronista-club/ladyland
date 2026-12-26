@@ -54,7 +54,7 @@ struct DestinationNodeCardView: View {
                             onRemove: isPerformanceLocked ? nil : { appState.removeMasterPlugin(node) })
                     }
                     if !isPerformanceLocked {
-                        ComposeAddFXMenu(catalog: appState.rack.audioFXCatalog) { appState.insertMasterAudioFX($0) }
+                        ComposeAddFXMenu(catalog: { appState.rack.audioFXCatalog }) { appState.insertMasterAudioFX($0) }
                     }
                 }
             }
@@ -114,12 +114,12 @@ struct BusNodeCardView: View {
                     .foregroundColor(theme.textTertiary)
                     .lineLimit(1)
                 if !isPerformanceLocked {
-                    ComposeAddFXMenu(catalog: appState.rack.audioFXCatalog) { appState.insertBusAudioFX($0, into: bus) }
+                    ComposeAddFXMenu(catalog: { appState.rack.audioFXCatalog }) { appState.insertBusAudioFX($0, into: bus) }
                 }
             } else if !isPerformanceLocked {
                 HStack {
                     Spacer(minLength: 0)
-                    ComposeAddFXMenu(catalog: appState.rack.audioFXCatalog) { appState.insertBusAudioFX($0, into: bus) }
+                    ComposeAddFXMenu(catalog: { appState.rack.audioFXCatalog }) { appState.insertBusAudioFX($0, into: bus) }
                 }
             }
             Spacer(minLength: 0)
@@ -211,7 +211,7 @@ struct ComposeFXChip: View {
 struct ComposeAddFXMenu: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
-    let catalog: [InstrumentComponent]
+    let catalog: @MainActor () -> [InstrumentComponent]
     let onPick: (InstrumentComponent) -> Void
 
     var body: some View {
@@ -225,7 +225,7 @@ struct ComposeAddFXMenu: View {
             .fixedSize()
             .popUpMenu { [catalog, onPick, language] in
                 PluginCatalogMenu.items(
-                    catalog, emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"),
+                    catalog(), emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert"),
                     onPick: onPick)
             }
     }
