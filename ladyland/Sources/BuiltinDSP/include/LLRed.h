@@ -57,7 +57,7 @@ LLRedParameterInfo LLRedInfo(uint32_t address);
 /// 物理値 ⇄ 正規化値（log パラメータは対数空間）。Morph はこの正規化空間で足す
 double LLRedNormalize(uint32_t address, double value);
 double LLRedDenormalize(uint32_t address, double normalized);
-/// osc2Pitch の物理値が NL3 Ratio モードで指す倍率
+/// osc2Pitch の物理値が Ratio モードで指す倍率
 double LLRedHarmonicRatio(double osc2Pitch);
 
 LLRed *LLRedCreate(void);

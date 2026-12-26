@@ -89,7 +89,7 @@ FLOW では下部 18 パッドが発音 + Last-Hit Auto-Focus、上部が操作�
 
 ## Lady Red（`'ldrd'`）— 4 Slot の 2-Osc 相互変調 + Morph
 
-Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。Nord Lead 1 / 2X の硬い 2-Osc 相互変調と、Nord Lead 3 の倍音 Ratio・リング Morph を 1 台にした純数式の楽器。`Lady MPE` / `Lady FM` とは核から別（`LLRed`）で、互いの番地と保存に触れない。Wavetable と PCM は持たない。
+Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バーチャルアナログと、倍音 Ratio・リング Morph を 1 台にした純数式の楽器。`Lady MPE` / `Lady FM` とは核から別（`LLRed`）で、互いの番地と保存に触れない。Wavetable と PCM は持たない。
 
 ### 層と所有
 
@@ -155,4 +155,4 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。Nord Lead 1 / 2X の硬い 2-Osc 
 - 2026-12-15: 初回スターターセット自動配置・メニュー再読込・内部 BPM ステッパー & MIDI Clock 自動フォールバックをシン・Main Window (`GlobalStageBarView` / 直列プラグインスタック) へ統合（`mem_1ChmKGw49LvSYi9ZR6XRfw`）。
 - 2026-12-22: Finger Sampler 50（`'ldms'`）を追加 — C++ 核 `LLMultiSampler`、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control、26 パッドのスターターキット（Slice A、`mem_1CiF7RrdgupFudJ2YCqG1g`）。
 - 2026-12-22: `Lady MultiSampler` を **`Finger Sampler 50`** に改名（FGDP-50 専用。`'ldms'` / `LadyMultiSampler` クラスは据え置き）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分ける（design/21 §6.1）。
-- 2026-12-26: Lady Red（`'ldrd'`）を追加 — C++ 核 `LLRed`、4 Slot 重ね発音、NL3 流 Morph、専用パネル（`mem_1CiQFH5dWHDprpc1FD3PB2`）。実機試奏は lead に分離。
+- 2026-12-26: Lady Red（`'ldrd'`）を追加 — C++ 核 `LLRed`、4 Slot 重ね発音、リング Morph、専用パネル（`mem_1CiQFH5dWHDprpc1FD3PB2`）。実機試奏は lead に分離。

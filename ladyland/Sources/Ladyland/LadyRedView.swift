@@ -151,7 +151,7 @@ struct LadyRedView: View {
             Capsule().fill(RedInk.crimson).frame(width: 5, height: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text("LADY RED").font(.system(size: 17, weight: .heavy)).tracking(1.5).foregroundColor(theme.textPrimary)
-                Text("NL1 × NL3 · 4-SLOT VIRTUAL ANALOG").font(LadylandFont.chip).foregroundColor(theme.textTertiary)
+                Text("4-SLOT VIRTUAL ANALOG · FM").font(LadylandFont.chip).foregroundColor(theme.textTertiary)
             }
             .fixedSize()
             Menu {
@@ -294,7 +294,7 @@ struct LadyRedView: View {
                 knob(.osc2Fine, snap.choice(.osc2Wave) == 4 ? "Color" : "Fine")
                 knob(.oscMix, "Mix")
                 knob(.fmAmount, "FM", size: 48)
-                knob(.bite95, "'95 Bite", size: 48)
+                knob(.bite95, "DAC Bite", size: 48)
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
@@ -302,7 +302,7 @@ struct LadyRedView: View {
                 chips(.unison, ["Uni ×1", "×2", "×4"]).frame(width: 118)
             }
             HStack(spacing: 4) {
-                toggle(.ratioMode, "NL3 RATIO")
+                toggle(.ratioMode, "RATIO")
                 toggle(.hardSync, "SYNC 1→2")
                 toggle(.ringMod, "RING")
                 toggle(.osc2KbdTrack, "KBD")

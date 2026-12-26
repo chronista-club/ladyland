@@ -42,7 +42,7 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
         switch self {
         case .osc1Wave: ["Saw", "Pulse", "Triangle", "Sine"]
         case .osc2Wave: ["Saw", "Pulse", "Triangle", "Sine", "Noise"]
-        case .ratioMode: ["Semitone", "NL3 Ratio"]
+        case .ratioMode: ["Semitone", "Ratio"]
         case .osc2KbdTrack, .hardSync, .ringMod, .velToFilter: ["Off", "On"]
         case .unison: ["Off", "×2", "×4"]
         case .modDest: ["Osc 2 Pitch", "FM", "PW"]
@@ -74,12 +74,12 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
         case .fmAmount: language.text("FM Amt", "FM 量", "FM-Anteil")
         case .osc2Pitch: language.text("Osc 2 Pitch", "Osc 2 ピッチ", "Osz. 2 Tonhöhe")
         case .modAmount: language.text("Mod Env", "モジュレーションEG", "Mod-Hüllkurve")
-        case .bite95: language.text("'95 Bite", "'95 バイト", "'95 Biss")
+        case .bite95: language.text("DAC Bite", "DAC バイト", "DAC-Biss")
         case .fDecay: language.text("Filter Decay", "フィルター減衰", "Filter-Abkling")
         case .osc1Wave: language.text("Osc 1 Wave", "Osc 1 波形", "Osz. 1 Welle")
         case .osc1PW: language.text("Osc 1 PW", "Osc 1 パルス幅", "Osz. 1 Pulsbreite")
         case .osc2Wave: language.text("Osc 2 Wave", "Osc 2 波形", "Osz. 2 Welle")
-        case .ratioMode: language.text("NL3 Ratio", "NL3 倍音比", "NL3-Verhältnis")
+        case .ratioMode: language.text("Ratio Mode", "倍音比モード", "Verhältnis-Modus")
         case .osc2Fine: language.text("Osc 2 Fine", "Osc 2 微調整", "Osz. 2 Fein")
         case .osc2KbdTrack: language.text("Osc 2 Key Track", "Osc 2 鍵盤追従", "Osz. 2 Tastatur")
         case .oscMix: language.text("Osc Mix", "Osc ミックス", "Osz.-Mix")
@@ -135,8 +135,8 @@ struct LadyRedPreset {
     func patch(_ slot: Int) -> LadyRedPatch { slots.indices.contains(slot) ? slots[slot] : .empty(slot) }
 
     static let factory: [Self] = [
-        .init(name: "Stockholm '95 Brass Stack", slots: [
-            .init(label: "NL1 Saw Brass", values: [
+        .init(name: "Crimson Brass Stack", slots: [
+            .init(label: "Saw Brass", values: [
                 .cutoff: 900, .resonance: 0.22, .filterEnvAmt: 0.4, .bite95: 0.35, .fDecay: 0.42, .osc2Fine: 9,
                 .unison: 1, .fAttack: 0.018, .fSustain: 0.45, .fRelease: 0.22, .aAttack: 0.004, .aDecay: 0.6,
                 .aSustain: 0.85, .aRelease: 0.2, .distortion: 0.12, .slotLevel: 0.82,
@@ -167,7 +167,7 @@ struct LadyRedPreset {
                 .slotLevel: 0.9,
             ], morph: [.wheel: [.fmAmount: 0.4, .cutoff: 0.3], .aftertouch: [.fmAmount: 0.25]]),
         ]),
-        .init(name: "NL3 Glass Ratio Bell & Pad", slots: [
+        .init(name: "Glass Ratio Bell & Pad", slots: [
             .init(label: "3.5× FM Bell", values: [
                 .cutoff: 9000, .resonance: 0.05, .filterEnvAmt: 0, .fmAmount: 0.12, .osc2Pitch: 0, .modAmount: 0.42,
                 .bite95: 0.05, .osc1Wave: 3, .osc2Wave: 3, .ratioMode: 1, .osc2Fine: 3, .oscMix: 0.1, .unison: 1,
@@ -188,7 +188,7 @@ struct LadyRedPreset {
                 .slotOctave: -1, .slotLevel: 0.88,
             ], morph: [.wheel: [.cutoff: 0.25, .fDecay: 0.2, .distortion: 0.3], .aftertouch: [.cutoff: 0.2]]),
         ]),
-        .init(name: "Nordica 4-Slot Super Stack", slots: [
+        .init(name: "Four-Layer Super Stack", slots: [
             .init(label: "Super Saw", values: [
                 .cutoff: 3600, .resonance: 0.12, .filterEnvAmt: 0.2, .bite95: 0.2, .osc2Fine: 11, .unison: 2, .fDecay: 0.7,
                 .fSustain: 0.6, .aAttack: 0.006, .aSustain: 0.9, .aRelease: 0.45, .slotLevel: 0.76,
@@ -332,7 +332,7 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
 
     // MARK: - 値と Morph
 
-    /// Osc 2 ピッチのノブが NL3 Ratio モードで指す倍率
+    /// Osc 2 ピッチのノブが Ratio モードで指す倍率
     static func harmonicRatio(_ pitch: Float) -> Double { LLRedHarmonicRatio(Double(pitch)) }
 
     func value(_ id: LadyRedParameter, slot: Int? = nil) -> Float {
