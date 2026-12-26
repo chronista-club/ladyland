@@ -379,7 +379,7 @@ struct PluginStackAudioTests {
         defer { rack.engine.stop() }
 
         let slot = rack.slots[0]
-        slot.gain = 1.0
+        slot.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: slot)
 
         // [Gain 4.0] -> [Clamp 0.15]: 0.10 * 4.0 = 0.40 -> clamp 0.15 => 0.15
@@ -418,7 +418,7 @@ struct PluginStackAudioTests {
         defer { rack.engine.stop() }
 
         let slot = rack.slots[0]
-        slot.gain = 1.0
+        slot.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: slot)
 
         // [Transpose +12] -> [Gate >= 65]: Note 60 -> 72 (>=65) -> 振幅 0.12
@@ -452,8 +452,8 @@ struct PluginStackAudioTests {
 
         let t0 = rack.slots[0]
         let t1 = rack.slots[1]
-        t0.gain = 1.0
-        t1.gain = 1.0
+        t0.gain = AudioGainMath.unityFader
+        t1.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: t0)
         try await rack.load(TestSteadyToneAU.component, into: t1)
 
@@ -461,9 +461,9 @@ struct PluginStackAudioTests {
         let b0 = rack.buses[0]
         let b1 = rack.buses[1]
         let b2 = rack.buses[2]
-        b0.gain = 1.0
-        b1.gain = 1.0
-        b2.gain = 1.0
+        b0.gain = AudioGainMath.unityFader
+        b1.gain = AudioGainMath.unityFader
+        b2.gain = AudioGainMath.unityFader
 
         let fxGain = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: b0)
         fxGain.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 3.0
@@ -503,14 +503,14 @@ struct PluginStackAudioTests {
         defer { rack.engine.stop() }
 
         let t0 = rack.slots[0]
-        t0.gain = 0.5 // Post-fader 出力 = 0.10 * 0.5 = 0.05
+        t0.gain = 0.8 * powf(0.5, 1 / 1.5) // 実効 0.5 倍: Post-fader 出力 = 0.10 * 0.5 = 0.05
         try await rack.load(TestSteadyToneAU.component, into: t0)
 
         // 直接出力先を Bus 0（ミュート中）に逃がし、Bus 1 への Aux Send のみを観測する
         rack.buses[0].mute = true
         rack.setTrackOutput(t0, to: .bus(0))
 
-        rack.buses[1].gain = 1.0
+        rack.buses[1].gain = AudioGainMath.unityFader
         let sendBoost = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: rack.buses[1])
         sendBoost.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 2.0
         rack.setTrackSend(t0, busIndex: 1, level: 0.5) // 0.05 * 0.5 * 2.0 = 0.05

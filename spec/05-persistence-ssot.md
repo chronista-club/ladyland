@@ -12,7 +12,7 @@
 音量ノブ 1 回で 21MB を書き直していたのを、行 1 つの upsert にした。
 
 ```
-~/Library/Application Support/ladyland/ladyland.sqlite   （v18 — design/22 マルチ Workspace）
+~/Library/Application Support/ladyland/ladyland.sqlite   （v19 — v18 マルチ Workspace（design/22）+ `slot` / `draft` の `trimDB`（design/17 §2.5））
 ├── workspace       作業場の目録（hq / studio / archived-studio …。id = 不変 slug）
 ├── appSettings     単一行・共有（activeWorkspaceID・LED・ペダル・Keystage・ROTO 配色・テーマ）
 ├── workspaceState  Workspace ごと（総数・選択・出力・Master・BPM・Key・Jack・Drum Orbits）

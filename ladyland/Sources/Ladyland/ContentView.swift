@@ -135,6 +135,7 @@ struct ContentView: View {
             }
         }
         .environment(\.ladylandRhythm, rhythm)
+        .environment(\.meterTempoBPM, AudioMeterMath.meterTempo(appState.playbackBPM))
         .onAppear {
             appState.start()
             installKeyMonitor()
@@ -1027,8 +1028,8 @@ struct SlotView: View {
     /// （48 padding + 11 アクセント + 8W + 56 + 18 + W + 357 ≤ 1470 → W ≤ 108）
     static let width: CGFloat = 104
     static let compactHeight: CGFloat = 104
-    /// 顔（サムネ）— 右にメーターを並べた残り幅（104 - 12 padding - 4 - 16）
-    static let thumbSize = CGSize(width: 72, height: 42)
+    /// 顔（サムネ）— 右にメーターを並べた残り幅（104 - 12 padding - 間隔 8 - フェーダー 8 - L/R メーター 7.5）
+    static let thumbSize = CGSize(width: 68, height: 42)
 
     private var isEmptySelected: Bool { isSelected && slot.audioUnit == nil }
 
@@ -1129,7 +1130,9 @@ struct SlotView: View {
                     GainBar(
                         gain: slot.gain, isSelected: isSelected,
                         height: Self.thumbSize.height)
-                    LevelBar(level: slot.level, height: Self.thumbSize.height)
+                    LevelBar(
+                        levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo,
+                        height: Self.thumbSize.height)
                 }
             }
 
@@ -1309,29 +1312,5 @@ struct GainBar: View {
             }
         }
         .frame(width: 8, height: height)
-    }
-}
-
-/// リアルタイム出力レベルメーター
-///
-/// 色は AV semantic（緑=safe / 黄=hot / 赤=clip）。選択中でないスロットの
-/// 余韻（切替後のリリース）も見える — ミキサーの実像がそのまま画面にある
-struct LevelBar: View {
-    @Environment(\.creoTheme) private var theme
-    let level: Float
-    var height: CGFloat = 44
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(theme.levelTrack)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(theme.levelColor(for: level))
-                    .frame(height: geo.size.height * CGFloat(min(level, 1.0)))
-            }
-        }
-        .frame(width: 4, height: height)
-        .animation(.linear(duration: 0.05), value: level)
     }
 }

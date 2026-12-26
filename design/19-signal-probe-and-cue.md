@@ -44,7 +44,8 @@ flowchart LR
 | Tap 済みミキサー（Master 出口 = `masterStrip.outputMixer`、FX 無し Bus の `inputMixer`） | 既存メーター Tap クロージャからのロックフリー分岐 `ProbeTapBranch`（`renderOffline` でも同じ分岐を通す） |
 | MIDI エッジ | 席ごとの `MIDIProbeTap`。`slot.sendMIDI`・`MIDIDeliveryTarget`（CoreMIDI スレッド）・PreRender の時間駆動 aumi の 3 経路で、監視中の段だけノート On/Off を 64bit 1 語のリングへ記録 |
 
-- Post-Fader はフェーダー値（`ProbeGainCell`、`applyGain` / `applyMix` が更新）を掛けて再現する（Pan は掛けない）。
+- `trackInstrumentOutput` は INST Trim（`InstrumentSlot.probeTrimGain`）を掛ける — render notify は音源の素の出力を拾うので、Trim 後の波形と Cue 音をここで再現する。
+- Post-Fader は実効フェーダー倍率（`probeGain`、`applyGain` / `applyMix` が更新）を掛けて再現する（Pan は掛けない）。FX 無し Track は `trim × fader`、FX 有りは FX の出力に Trim が乗っているので `fader` だけ。
 - 平時（`activePoint == nil`）は render notify を外し、分岐と MIDI 監視を解除する — 追加 Tap も波形コピーもゼロ（配送経路の負荷は原子読み 1 回）。
 - 世代番号（`SignalProbeSink.beginGeneration`）と `producerBusy` CAS で、切替の瞬間に並走した旧 Producer の書き込みを待たずに捨てる。外した render notify の refCon は 1 秒生かしてから解放する。
 - グラフ変更（`withEngineGraphMutation`・レート追従・席の入替・昇格・MIDI FX の挿抜/並べ替え・復元・出力切替）の後に `refresh()` で同じ観測点を付け直す。
@@ -81,10 +82,7 @@ flowchart LR
 - `.separateDevice` の UID がいまの Main 出力デバイスと同じなのに Cue 用 AUHAL を開くこと。CoreAudio は同一デバイスのクライアントを加算するので、Out 1–2（= PA）に Cue が重なる（`resolveDeviceRoute` で拒み `.unavailable` に倒す）。
 - 遅延停止中（フェード待ち）の旧 Cue 出力を残したまま新しい Cue 出力を開くこと（`CueStereoRing` の読み手が 2 つになる）。
 
-## 既知の課題（Step 1 で発見、別対応）
-
-- Audio FX を積んだ Track / Bus では、フェーダー・Mute・Solo・Pan が**実音に効かない**。終端の上流が `AVAudioUnitEffect` になると `AVAudioMixing` に適合しないため、`(upstream as? AVAudioMixing)?.volume` が空振りする（メーターは `effectiveGain` を掛けて表示するので、見た目と実音がずれる）。Probe の Post-Fader はメーターと同じ意味（フェーダー値を掛けた値）を返す。
-
 ## Status log
 
 - 2026-12-20: Step 1 実装（`LadylandRhythm`・`SignalProbeController`・3 モード Cue・`Settings > オーディオ出力 > Cue 出力先`・`window.kdl` 永続化）。
+- 2026-12-26: `trackInstrumentOutput` に `probeTrimGain` を反映。既知の課題だった「FX 付き Track / Bus のフェーダーが実音に効かない」を解消（design/17 §2.5）。

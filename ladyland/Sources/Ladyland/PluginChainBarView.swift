@@ -153,6 +153,9 @@ struct PluginChainBarView: View {
             }
             .buttonStyle(.plain)
 
+            TrimControl(slot: slot)
+                .id(slot.index)  // ドラッグ中に席が替わっても前の席の値を書かない
+
             Button {
                 appState.openEditor(for: node, slotIndex: slot.index)
             } label: {

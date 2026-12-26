@@ -229,6 +229,15 @@ final class RackDatabase: @unchecked Sendable {
             try Self.migrateToWorkspaces(db)
         }
 
+        // INST 出口 Trim（design/17。NULL = 0 dB — 既存の席・棚は従来どおりの音量）
+        migrator.registerMigration("v19-inst-trim") { db in
+            for table in ["slot", "draft"] {
+                try db.alter(table: table) { t in
+                    t.add(column: "trimDB", .double)
+                }
+            }
+        }
+
         return migrator
     }
 
@@ -900,10 +909,10 @@ final class RackDatabase: @unchecked Sendable {
                     INSERT INTO slot
                         (workspaceID, slotIndex, componentType, componentSubType, componentManufacturer, name, gain,
                          stateHash, knobs, defaultSnapshot, mute, rotoColor, customName, pan, solo,
-                         instrumentNodeID, outputTarget, sends, part)
+                         instrumentNodeID, outputTarget, sends, part, trimDB)
                     SELECT ?, slotIndex, componentType, componentSubType, componentManufacturer, name, gain,
                            stateHash, knobs, defaultSnapshot, mute, rotoColor, customName, pan, solo,
-                           instrumentNodeID, outputTarget, sends, part
+                           instrumentNodeID, outputTarget, sends, part, trimDB
                     FROM slot WHERE workspaceID = ?
                     """,
                 arguments: [id, sourceID])
@@ -1154,6 +1163,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
     var outputTarget: String?
     var sends: String?
     var part: String?
+    var trimDB: Double?
 
     init(workspaceID: String, snapshot: SlotSnapshot, stateHash: String?) {
         self.workspaceID = workspaceID
@@ -1175,6 +1185,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
         outputTarget = snapshot.outputTarget?.persistedString
         sends = JSONColumn.encode(snapshot.sends)
         part = snapshot.part?.rawValue
+        trimDB = snapshot.trimDB.map(Double.init)
     }
 
     func snapshot(state: Data?, drafts: [Draft]?) -> SlotSnapshot {
@@ -1198,6 +1209,7 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
         snap.outputTarget = AudioOutputTarget(persistedString: outputTarget)
         snap.sends = JSONColumn.decode(sends, as: [Int: Float].self)
         snap.part = part.flatMap(BandPart.init(rawValue:))  // 未知値は nil（推論へ fail-open）
+        snap.trimDB = trimDB.map(Float.init)
         return snap
     }
 
@@ -1211,8 +1223,8 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
                 INSERT INTO slot
                     (workspaceID, slotIndex, componentType, componentSubType, componentManufacturer,
                      name, gain, mute, pan, solo, rotoColor, customName, stateHash, knobs,
-                     defaultSnapshot, instrumentNodeID, outputTarget, sends, part)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+                     defaultSnapshot, instrumentNodeID, outputTarget, sends, part, trimDB)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(workspaceID, slotIndex) DO UPDATE SET
                     componentType = excluded.componentType,
                     componentSubType = excluded.componentSubType,
@@ -1229,12 +1241,13 @@ private struct SlotRow: Codable, FetchableRecord, PersistableRecord {
                     instrumentNodeID = excluded.instrumentNodeID,
                     outputTarget = excluded.outputTarget,
                     sends = excluded.sends,
-                    part = excluded.part
+                    part = excluded.part,
+                    trimDB = excluded.trimDB
                 """,
             arguments: [
                 workspaceID, slotIndex, componentType, componentSubType, componentManufacturer,
                 name, gain, mute, pan, solo, rotoColor, customName, knobs,
-                defaultSnapshot, instrumentNodeID, outputTarget, sends, part,
+                defaultSnapshot, instrumentNodeID, outputTarget, sends, part, trimDB,
             ])
     }
 }
@@ -1253,6 +1266,7 @@ private struct DraftRow: Codable, FetchableRecord, PersistableRecord {
     var knobs: String?
     var savedAt: Date
     var instrumentNodeID: String?
+    var trimDB: Double?
 
     init(draft: Draft, slotIndex: Int, stateHash: String?) {
         id = draft.id.uuidString
@@ -1266,6 +1280,7 @@ private struct DraftRow: Codable, FetchableRecord, PersistableRecord {
         knobs = JSONColumn.encode(draft.knobs)
         savedAt = draft.savedAt
         instrumentNodeID = draft.instrumentNodeID?.uuidString
+        trimDB = draft.trimDB.map(Double.init)
     }
 
     func draft(state: Data?) -> Draft {
@@ -1279,7 +1294,8 @@ private struct DraftRow: Codable, FetchableRecord, PersistableRecord {
             state: state,
             knobs: JSONColumn.decode(knobs, as: [FaceKnobMapping].self),
             savedAt: savedAt,
-            instrumentNodeID: instrumentNodeID.flatMap(UUID.init(uuidString:)))
+            instrumentNodeID: instrumentNodeID.flatMap(UUID.init(uuidString:)),
+            trimDB: trimDB.map(Float.init))
     }
 
     func upsertPreservingState(_ db: Database, hasNewState: Bool) throws {
@@ -1291,19 +1307,20 @@ private struct DraftRow: Codable, FetchableRecord, PersistableRecord {
             sql: """
                 INSERT INTO draft
                     (id, slotIndex, componentType, componentSubType, componentManufacturer,
-                     name, gain, stateHash, knobs, savedAt, instrumentNodeID)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                     name, gain, stateHash, knobs, savedAt, instrumentNodeID, trimDB)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     slotIndex = excluded.slotIndex,
                     name = excluded.name,
                     gain = excluded.gain,
                     knobs = excluded.knobs,
                     savedAt = excluded.savedAt,
-                    instrumentNodeID = excluded.instrumentNodeID
+                    instrumentNodeID = excluded.instrumentNodeID,
+                    trimDB = excluded.trimDB
                 """,
             arguments: [
                 id, slotIndex, componentType, componentSubType, componentManufacturer,
-                name, gain, knobs, savedAt, instrumentNodeID,
+                name, gain, knobs, savedAt, instrumentNodeID, trimDB,
             ])
     }
 }

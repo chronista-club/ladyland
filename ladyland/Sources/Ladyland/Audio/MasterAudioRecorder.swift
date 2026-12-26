@@ -43,6 +43,39 @@ enum AudioMeterMath {
         alreadyClipped || newPeak >= clipThreshold
     }
 
+    // MARK: 表示（dB カーブ・テンポ連動の残光）
+
+    /// リニア振幅 → メーター表示位置 0...1（`floorDB`...0 dBFS を dB 線形に。-12 dBFS = 0.75 / -3 dBFS = 0.9375）
+    static func meterNormalized(linearPeak: Float, floorDB: Float = -48) -> Float {
+        guard linearPeak > 0 else { return 0 }
+        return min(1, max(0, 1 - 20 * log10f(linearPeak) / floorDB))
+    }
+
+    /// 残光が溶け切るまでの秒数 = 2 拍（BPM は 40...240 に丸める）
+    static func afterglowSeconds(bpm: Double) -> Double {
+        120 / min(max(bpm.isFinite ? bpm : 120, 40), 240)
+    }
+
+    /// メーターへ配るテンポ（1 BPM 単位。MIDI Clock の微振動で View を起こさない）
+    static func meterTempo(_ bpm: Double) -> Double { bpm.isFinite ? bpm.rounded() : 120 }
+
+    /// 左右別のピーク振幅（モノラルは左右同値、3ch 以上は先頭 2ch）
+    static func stereoPeakAmplitude(of buffer: AVAudioPCMBuffer) -> (left: Float, right: Float) {
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        guard frames > 0, channels > 0, let data = buffer.floatChannelData else { return (0, 0) }
+        // インターリーブでも floatChannelData[ch] は先頭 ch サンプルを指し、stride 刻みで読める
+        let stride = buffer.stride
+        func peak(_ channel: Int) -> Float {
+            let samples = data[channel]
+            var peak: Float = 0
+            for i in 0..<frames { peak = max(peak, abs(samples[i * stride])) }
+            return peak
+        }
+        let left = peak(0)
+        return (left, channels > 1 ? peak(1) : left)
+    }
+
     /// `AVAudioPCMBuffer` (Float32 非インターリーブ / インターリーブ両対応) の最大絶対振幅を返す。
     static func peakAmplitude(of buffer: AVAudioPCMBuffer) -> Float {
         let frames = Int(buffer.frameLength)

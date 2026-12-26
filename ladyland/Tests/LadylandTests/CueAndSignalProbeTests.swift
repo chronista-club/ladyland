@@ -301,14 +301,13 @@ struct SignalProbeEngineTests {
     }
 
     /// Track0: SteadyTone(0.10) → [Gain ×4] → [Gain ×0.5] → Bus0 [Gain ×3] → Master [Gain ×2]
-    /// （⚠️ Audio FX 付き Track のフェーダーは現状実音に効かない既存不具合があるので 1.0 に置く —
-    /// Post-Fader の再現は FX 無し Track で別に確かめる）
+    /// （フェーダーはすべて 0 dB。FX 付き Track / Bus のフェーダーと Trim は `GainStagingTests` で確かめる）
     private func makeChain() async throws -> (InstrumentRack, PluginNode, PluginNode, PluginNode, PluginNode) {
         let rack = InstrumentRack()
         rack.clearMasterAudioFX()
         try rack.startOffline(sampleRate: 48_000, maximumFrames: 512)
         let slot = rack.slots[0]
-        slot.gain = 1.0
+        slot.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: slot)
         let fx1 = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: slot)
         fx1.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 4.0
@@ -317,7 +316,7 @@ struct SignalProbeEngineTests {
         rack.setTrackOutput(slot, to: .bus(0))
         let busFX = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: rack.buses[0])
         busFX.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 3.0
-        rack.buses[0].gain = 1.0
+        rack.buses[0].gain = AudioGainMath.unityFader
         let masterFX = try await rack.insertMasterAudioFX(TestAudioFXAU.gainComponent)
         masterFX.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 2.0
         slot.sendMIDI([0x90, 60, 100])
@@ -359,7 +358,7 @@ struct SignalProbeEngineTests {
         // Post-Fader はフェーダー値を反映し、実音（Master 出口）と一致する（FX 無し Track 1）
         let solo = rack.slots[1]
         try await rack.load(TestSteadyToneAU.component, into: solo)
-        solo.gain = 0.5
+        solo.gain = 0.8 * powf(0.5, 1 / 1.5)  // 実効 0.5 倍
         rack.slots[0].sendMIDI([0x80, 60, 0])
         solo.sendMIDI([0x90, 60, 100])
         probe.select(.trackPostFader(track: 1))

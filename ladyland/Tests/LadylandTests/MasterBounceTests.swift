@@ -84,15 +84,15 @@ struct MasterBounceTests {
         try rack.startOffline(sampleRate: 48_000, maximumFrames: 512)
         defer { rack.engine.stop() }
 
-        // Track 0 (SteadyTone: note 60 -> +0.10, gain 1.0) -> Bus 0 (Gain 2.0x) -> Master (Gain 2.0x) => 期待振幅 ~0.40
+        // Track 0 (SteadyTone: note 60 -> +0.10, フェーダー 0 dB) -> Bus 0 (Gain 2.0x) -> Master (Gain 2.0x) => 期待振幅 ~0.40
         let slot = rack.slots[0]
-        slot.gain = 1.0
+        slot.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: slot)
         rack.setTrackOutput(slot, to: .bus(0))
 
         let busGain = try await rack.insertAudioFX(TestAudioFXAU.gainComponent, into: rack.buses[0])
         busGain.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 2.0
-        rack.buses[0].gain = 1.0
+        rack.buses[0].gain = AudioGainMath.unityFader
 
         let masterGain = try await rack.insertMasterAudioFX(TestAudioFXAU.gainComponent)
         masterGain.auAudioUnit.parameterTree?.parameter(withAddress: 0)?.value = 2.0

@@ -357,9 +357,15 @@ final class BusStrip: ObservableObject, Identifiable {
     var soloSuppressed: Bool = false {
         didSet { applyMix() }
     }
+    /// 正規化フェーダー値（表示・機材投影・判定用）。音へ掛けるのは `effectiveLinearGain`
     var effectiveGain: Float { mute || soloSuppressed ? 0 : gain }
+    /// 実効フェーダー倍率（0.8 = 0 dB / 1.0 = +6 dB）
+    var effectiveLinearGain: Float { AudioGainMath.faderLinearGain(from: effectiveGain) }
 
-    @Published private(set) var level: Float = 0
+    @Published private(set) var levelLeft: Float = 0
+    @Published private(set) var levelRight: Float = 0
+    var level: Float { max(levelLeft, levelRight) }
+    let isStereo = true
     @Published private(set) var peakHold: Float = 0
     @Published private(set) var clipped: Bool = false
     @Published private(set) var audioFXNodes: [PluginNode] = []
@@ -370,6 +376,8 @@ final class BusStrip: ObservableObject, Identifiable {
 
     let inputMixer = AVAudioMixerNode()
     let outputMixer = AVAudioMixerNode()
+    /// Bus FX があるときだけグラフに居る（FX は `AVAudioMixing` ではないので、ここの接続で音量・Pan を掛ける）
+    let faderMixer = AVAudioMixerNode()
     var sendMixers: [Int: AVAudioMixerNode] = [:]
     private weak var tappedNode: AVAudioNode?
     /// Roving Probe 用: Post-Fader 再現のフェーダー値と、メーター Tap からの分岐（design/19）
@@ -412,26 +420,31 @@ final class BusStrip: ObservableObject, Identifiable {
     }
 
     func applyMix() {
-        probeGain.value = effectiveGain
+        let fader = effectiveLinearGain
+        probeGain.value = fader
         outputMixer.outputVolume = 1.0
-        let upstream: AVAudioNode = audioFXNodes.last?.avAudioUnit ?? inputMixer
-        if upstream !== inputMixer {
-            inputMixer.volume = 1.0
-            inputMixer.pan = 0
-        }
+        let hasFX = audioFXNodes.contains { $0.avAudioUnit != nil }
+        inputMixer.volume = hasFX ? 1.0 : fader
+        inputMixer.pan = hasFX ? 0 : pan
         for fx in audioFXNodes {
-            guard let unit = fx.avAudioUnit, unit !== upstream else { continue }
-            (unit as? AVAudioMixing)?.volume = 1.0
-            (unit as? AVAudioMixing)?.pan = 0
+            (fx.avAudioUnit as? AVAudioMixing)?.volume = 1.0
+            (fx.avAudioUnit as? AVAudioMixing)?.pan = 0
         }
-        (upstream as? AVAudioMixing)?.volume = effectiveGain
-        (upstream as? AVAudioMixing)?.pan = pan
+        faderMixer.volume = fader
+        faderMixer.pan = pan
     }
 
     func ingestSampledPeak(_ postFaderPeak: Float) {
+        ingestSampledPeak(left: postFaderPeak, right: postFaderPeak)
+    }
+
+    func ingestSampledPeak(left: Float, right: Float) {
         // 値が変わったときだけ書く（無音アイドルで objectWillChange を空撃ちしない — fix-menu-stability）
-        let nextLevel = AudioMeterMath.nextLevel(current: level, newPeak: postFaderPeak)
-        if nextLevel != level { level = nextLevel }
+        let nextLeft = AudioMeterMath.nextLevel(current: levelLeft, newPeak: left)
+        if nextLeft != levelLeft { levelLeft = nextLeft }
+        let nextRight = AudioMeterMath.nextLevel(current: levelRight, newPeak: right)
+        if nextRight != levelRight { levelRight = nextRight }
+        let postFaderPeak = max(left, right)
         let nextHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
         if nextHold != peakHold { peakHold = nextHold }
         let nextClipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
@@ -444,7 +457,8 @@ final class BusStrip: ObservableObject, Identifiable {
     }
 
     func resetMeterState() {
-        level = 0
+        levelLeft = 0
+        levelRight = 0
         resetPeakHold()
     }
 
@@ -460,10 +474,12 @@ final class BusStrip: ObservableObject, Identifiable {
         target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             // Probe は二重 Tap を張らず、このメーター Tap から分岐する（FX 無し Bus の Post-Fader）
             branch?.forward(buffer)
-            let peak = AudioMeterMath.peakAmplitude(of: buffer)
+            let peak = AudioMeterMath.stereoPeakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.ingestSampledPeak(peak * self.effectiveGain)
+                let balance = AudioGainMath.panBalance(self.pan)
+                let fader = self.effectiveLinearGain
+                self.ingestSampledPeak(left: peak.left * fader * balance.left, right: peak.right * fader * balance.right)
             }
         }
         tappedNode = target
@@ -506,7 +522,8 @@ final class BusStrip: ObservableObject, Identifiable {
         sends = [:]
         knobMappings = []
         focusedNodeID = nil
-        level = 0
+        levelLeft = 0
+        levelRight = 0
         resetPeakHold()
     }
 }
@@ -530,7 +547,10 @@ extension BusStrip: KnobControllableStrip {
 /// Master ストリップ（mainMixer 後段の Audio FX スタック + 最終出口ミキサー）。
 @MainActor
 final class MasterStrip: ObservableObject {
-    @Published private(set) var level: Float = 0
+    @Published private(set) var levelLeft: Float = 0
+    @Published private(set) var levelRight: Float = 0
+    var level: Float { max(levelLeft, levelRight) }
+    let isStereo = true
     @Published private(set) var peakHold: Float = 0
     @Published private(set) var clipped: Bool = false
     @Published private(set) var audioFXNodes: [PluginNode] = []
@@ -538,9 +558,16 @@ final class MasterStrip: ObservableObject {
     let outputMixer = AVAudioMixerNode()
 
     func ingestSampledPeak(_ peak: Float) {
+        ingestSampledPeak(left: peak, right: peak)
+    }
+
+    func ingestSampledPeak(left: Float, right: Float) {
         // 値が変わったときだけ書く（無音アイドルで objectWillChange を空撃ちしない — fix-menu-stability）
-        let nextLevel = AudioMeterMath.nextLevel(current: level, newPeak: peak)
-        if nextLevel != level { level = nextLevel }
+        let nextLeft = AudioMeterMath.nextLevel(current: levelLeft, newPeak: left)
+        if nextLeft != levelLeft { levelLeft = nextLeft }
+        let nextRight = AudioMeterMath.nextLevel(current: levelRight, newPeak: right)
+        if nextRight != levelRight { levelRight = nextRight }
+        let peak = max(left, right)
         let nextHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: peak)
         if nextHold != peakHold { peakHold = nextHold }
         let nextClipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: peak)
@@ -553,7 +580,8 @@ final class MasterStrip: ObservableObject {
     }
 
     func resetMeterState() {
-        level = 0
+        levelLeft = 0
+        levelRight = 0
         resetPeakHold()
     }
 

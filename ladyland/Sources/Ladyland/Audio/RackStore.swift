@@ -79,6 +79,9 @@ struct Draft: Codable, Equatable, Identifiable {
     /// 後段 Audio FX スタック（旧データは nil）
     var audioFX: [PluginNodeSnapshot]?
 
+    /// INST 出口 Trim（dB。nil = 0 dB）
+    var trimDB: Float?
+
     var description: AudioComponentDescription {
         var desc = AudioComponentDescription()
         desc.componentType = componentType
@@ -149,6 +152,9 @@ struct SlotSnapshot: Codable {
 
     /// Post-Fader Aux Send（Bus index 0..<8 -> level 0...1。全 0 は nil）
     var sends: [Int: Float]?
+
+    /// INST 出口 Trim（dB。nil = 0 dB）
+    var trimDB: Float?
 
     var description: AudioComponentDescription {
         var desc = AudioComponentDescription()

@@ -100,6 +100,18 @@ struct TrackEditPanel: View {
                     .foregroundColor(theme.textTertiary)
                     .frame(width: 26, alignment: .trailing)
                     .monospacedDigit()
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { onGainChanged(AudioGainMath.unityFader) }
+                    .help(language.text(
+                        "\(AudioGainMath.faderDBText(slot.gain)) — double-click for 0.0 dB",
+                        "\(AudioGainMath.faderDBText(slot.gain)) — ダブルクリックで 0.0 dB",
+                        "\(AudioGainMath.faderDBText(slot.gain)) — Doppelklick für 0,0 dB"))
+            }
+
+            // ── 音源出口の Trim（フェーダーの手前で音源ごとの素の音量差を揃える）──
+            if slot.instrumentNode != nil {
+                TrimControl(slot: slot, width: 110)
+                    .id(slot.index)
             }
 
             // ── INST 冊の配置図（mako 要望 2026-08-12「マトリクスがあって、
