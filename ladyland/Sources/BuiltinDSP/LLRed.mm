@@ -346,9 +346,8 @@ struct LLRed {
         for (auto &c: channels) c.pedal = false;
         for (auto &slot: slots) for (auto &v: slot.voices) { release(v); if (kill) v.killed = true; }
     }
-    Voice &allocate(Slot &slot, int channel) {
-        // MPE メンバーは 1 チャンネル 1 ボイス。ch1 はプール全体を使う
-        if (channel) for (auto &v: slot.voices) if (v.live() && v.channel == channel) return v;
+    Voice &allocate(Slot &slot) {
+        // 全チャンネル（ch1〜16）とも Slot の 16 ボイスプール全体を使うポリシンセ（MPE は Lady MPE の領分）
         for (auto &v: slot.voices) if (!v.live()) return v;
         Voice *found = nullptr;
         for (auto &v: slot.voices)
@@ -363,7 +362,7 @@ struct LLRed {
         for (int s = 0; s < slotCount; ++s) {
             auto &slot = slots[s];
             if (!slot.enabled) continue;
-            auto &v = allocate(slot, channel);
+            auto &v = allocate(slot);
             if (v.live()) v.bridge = bridgeSamples;  // 位相とフィルターはそのまま、段差は残差で橋渡し
             else {
                 v.fresh = true; v.bridge = 0; v.wiring = -1;
@@ -431,7 +430,7 @@ struct LLRed {
 
     /// 現在の EG / LFO / Morph から区間の端の値を作る
     void controls(Voice &v, const double *P, double sr, double *out) const {
-        const double bend = channels[0].bend * 2 + (v.channel ? channels[v.channel].bend * 48 : 0);
+        const double bend = (channels[v.channel].bend + (v.channel ? channels[0].bend : 0)) * 2;
         const double move = lfo(choice(P, LLRedLfoWave), v.lfoPhase, v.lfoCycle) * P[LLRedLfoAmount];
         const double kick = v.mod.value * P[LLRedModAmount];
         const int lfoDest = choice(P, LLRedLfoDest), modDest = choice(P, LLRedModDest);
@@ -538,7 +537,7 @@ struct LLRed {
     }
 
     void renderVoice(Slot &slot, Voice &v, int n, double sr, double pressureFollow, double *mixL, double *mixR) {
-        const double pressure = std::max(channels[v.channel].pressure, v.polyPressure);
+        const double pressure = std::max({channels[0].pressure, channels[v.channel].pressure, v.polyPressure});
         if (v.fresh) v.aftertouch = pressure; else approach(v.aftertouch, pressure, pressureFollow);
 
         double P[paramCount];

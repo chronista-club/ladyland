@@ -177,54 +177,57 @@ struct LadyRedKernelTests {
         }
     }
 
-    @Test("16 音ポリ・押している間の MPE メンバーは 1 声・ペダル・スチール順")
+    @Test("全チャンネル（ch1〜16、Keystage ch10 含む）で 16 音ポリフォニック・ペダル・スチール順")
     func allocation() throws {
-        let rig = try Rig.bare([.aRelease: 5])
-        rig.chord(Array(40..<56))
-        rig.render(0.05)
-        #expect(rig.on.count == 16)
-        rig.midi(0x80, 47, 0)
-        rig.render(0.01)
-        rig.midi(0x90, 80, 100)  // リリース中の 47 を使う
-        rig.render(0.01)
-        #expect(Set(rig.on.map(\.note)) == Set((40..<56).filter { $0 != 47 } + [80]))
-        rig.midi(0x90, 81, 100)  // 空きなし → 最古の 40
-        rig.render(0.01)
-        #expect(!rig.on.contains { $0.note == 40 } && rig.on.contains { $0.note == 81 })
+        for ch: UInt8 in [0, 9] {  // ch1 (0x90) でも Keystage 実機の ch10 (0x99) でも 16 音ポリ
+            let rig = try Rig.bare([.aRelease: 5])
+            for n in UInt8(40)..<56 { rig.midi(0x90 | ch, n, 100) }
+            rig.render(0.05)
+            #expect(rig.on.count == 16, "ch\(ch + 1) で 16 音同時に鳴る")
+            rig.midi(0x80 | ch, 47, 0)
+            rig.render(0.01)
+            rig.midi(0x90 | ch, 80, 100)  // リリース中の 47 を使う
+            rig.render(0.01)
+            #expect(Set(rig.on.map(\.note)) == Set((40..<56).filter { $0 != 47 } + [80]))
+            rig.midi(0x90 | ch, 81, 100)  // 空きなし → 最古の 40
+            rig.render(0.01)
+            #expect(!rig.on.contains { $0.note == 40 } && rig.on.contains { $0.note == 81 })
 
-        let mpe = try Rig.bare()
-        mpe.midi(0x91, 60, 100); mpe.render(0.01)
-        mpe.midi(0x91, 64, 100); mpe.midi(0x92, 67, 100); mpe.render(0.01)
-        #expect(Set(mpe.on.map(\.note)) == [64, 67])
-        mpe.midi(0xB0, 64, 127)  // master ペダルは member にも効く
-        mpe.midi(0x81, 64, 0); mpe.midi(0x82, 67, 0); mpe.render(0.01)
-        #expect(mpe.on.count == 2 && mpe.on.allSatisfy(\.sustained))
-        mpe.midi(0xB0, 64, 0); mpe.render(0.01)
-        #expect(mpe.on.isEmpty)
+            // 同チャンネルのペダルでも ch1 ペダルでもホールドされる
+            rig.midi(0xB0 | ch, 64, 127)
+            for n in rig.on.map(\.note) { rig.midi(0x80 | ch, n, 0) }
+            rig.render(0.01)
+            #expect(rig.on.count == 16 && rig.on.allSatisfy(\.sustained))
+            rig.midi(0xB0 | ch, 64, 0)
+            rig.render(0.01)
+            #expect(rig.on.allSatisfy { !$0.isOn && !$0.sustained })
+        }
     }
 
-    @Test("スチールは段差を作らない")
+    @Test("16 ボイス満席からのスチールは段差を作らない")
     func stealingBridges() throws {
         var values = Rig.sine
         values[.aAttack] = 0.05
         let rig = try Rig.bare(values)
-        rig.midi(0x91, 48, 127)
+        rig.midi(0x99, 48, 127)  // 最古（次に奪われるボイス）
+        rig.render(0.01)
+        for n in UInt8(60)..<75 { rig.midi(0x99, n, 1) }  // 残り 15 ボイスを極小音量で埋める
         let steady = rig.render(0.3)
         let limit = zip(steady.left.dropFirst(), steady.left).map { abs($0 - $1) }.max()!
-        rig.midi(0x91, 48, 20)  // 同じ音程・小さい音 → 段差があればここに出る
+        rig.midi(0x99, 48, 20)  // 17 音目で最古の 48 を奪う → 段差があればここに出る
         let after = rig.render(0.05)
         let joined = [steady.left.last!] + after.left
         #expect(zip(joined.dropFirst(), joined).map { abs($0 - $1) }.max()! < limit * 2)
     }
 
-    @Test("Pitch Bend は ch1 ±2 / member ±48 半音")
+    @Test("Pitch Bend はどのチャンネル（ch1 / ch10）でも標準 ±2 半音")
     func bend() throws {
-        for (channel, semitones) in [(UInt8(0), 2.0), (1, 48.0)] {
+        for channel: UInt8 in [0, 9] {
             let rig = try Rig.bare(Rig.sine)
             rig.midi(0xE0 | channel, 0, 0)
             rig.midi(0x90 | channel, 100, 100)
             rig.render(0.1)
-            let expected = 440 * exp2((100 - semitones - 69) / 12)
+            let expected = 440 * exp2((100 - 2.0 - 69) / 12)
             #expect(abs(rig.render(0.5).frequency(rate: rig.rate) / expected - 1) < 0.003)
         }
     }
