@@ -1,0 +1,663 @@
+// mem_1CiQFH5dWHDprpc1FD3PB2
+//! Lady Red（`'ldrd'`、design/16 §Lady Red）— 核・4 Slot・Morph・保存・画面。
+
+import AVFoundation
+import AppKit
+import SwiftUI
+import Testing
+
+@testable import Ladyland
+
+/// L/R の 1 本。測るのはここだけ
+private struct Take {
+    var left: [Float] = [], right: [Float] = []
+    var peak: Float { (left + right).reduce(0) { max($0, abs($1)) } }
+    var peakDB: Float { 20 * log10(max(peak, 1e-9)) }
+    var isFinite: Bool { (left + right).allSatisfy(\.isFinite) }
+    static func rms(_ x: some Collection<Float>) -> Float {
+        x.isEmpty ? 0 : sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(x.count))
+    }
+    var rms: Float { Self.rms(left) }
+    /// 相手との差を自分の大きさで割ったもの（0 = 同じ波形）
+    func difference(_ other: Take) -> Float {
+        Self.rms(zip(left, other.left).map { $0 - $1 }) / max(rms, 1e-9)
+    }
+    /// 1 サンプル差分 / 全体 — 高域の量のものさし
+    var brightness: Float { Self.rms(zip(left.dropFirst(), left).map { $0 - $1 }) / max(rms, 1e-9) }
+    /// 周波数 1 本ぶんの振幅（Hann 窓。後半だけを見る）
+    func amplitude(at hz: Double, rate: Double) -> Double {
+        let x = left.suffix(left.count / 2)
+        var re = 0.0, im = 0.0
+        for (i, v) in x.enumerated() {
+            let window = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(x.count))
+            re += Double(v) * window * cos(2 * .pi * hz * Double(i) / rate)
+            im += Double(v) * window * sin(2 * .pi * hz * Double(i) / rate)
+        }
+        return hypot(re, im) * 4 / Double(x.count)
+    }
+    /// 上向きゼロ交差から基本周波数（正弦波用）
+    func frequency(rate: Double) -> Double {
+        let ups = (1..<left.count).filter { left[$0 - 1] < 0 && left[$0] >= 0 }
+        guard let first = ups.first, let last = ups.last, last > first else { return 0 }
+        return Double(ups.count - 1) * rate / Double(last - first)
+    }
+}
+
+private final class Rig {
+    let red: LadyRed
+    private var time = 0.0
+    var rate: Double { red.outputBusses[0].format.sampleRate }
+
+    init(rate: Double = 48000) throws {
+        red = try LadyRed(componentDescription: LadyRed.registeredDescription)
+        try setRate(rate)
+    }
+    /// Slot A だけ・Morph なし・全部初期値に、指定だけ足した素の音
+    static func bare(rate: Double = 48000, _ values: [LadyRedParameter: Float] = [:]) throws -> Rig {
+        let rig = try Rig(rate: rate)
+        for slot in 1..<LadyRed.slotCount { rig.red.setSlotEnabled(slot, false) }
+        rig.red.clearMorph()
+        let clean: [LadyRedParameter: Float] = [.bite95: 0, .osc2Fine: 0]
+        for id in LadyRedParameter.allCases { rig.red.setValue(id, values[id] ?? clean[id] ?? id.initial) }
+        return rig
+    }
+    /// 正弦波 1 本（フィルターは開けきる）
+    static let sine: [LadyRedParameter: Float] = [
+        .osc1Wave: 3, .oscMix: 0, .cutoff: 18500, .filterEnvAmt: 0, .resonance: 0, .filterMode: 0,
+        .aSustain: 1, .aAttack: 0.0005,
+    ]
+    func setRate(_ rate: Double) throws {
+        try red.outputBusses[0].setFormat(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!)
+        red.refreshEngineRate()
+    }
+    func midi(_ bytes: UInt8..., at when: AUEventSampleTime = AUEventSampleTimeImmediate) {
+        bytes.withUnsafeBufferPointer { red.scheduleMIDIEventBlock?(when, 0, bytes.count, $0.baseAddress!) }
+    }
+    func chord(_ notes: [UInt8] = [60, 64, 67], velocity: UInt8 = 100) { for n in notes { midi(0x90, n, velocity) } }
+    @discardableResult
+    func render(_ seconds: Double = 0.25, block: Int = 512, event: UnsafePointer<AURenderEvent>? = nil) -> Take {
+        var take = Take(), left = Int(seconds * rate), event = event
+        let buffer = AVAudioPCMBuffer(pcmFormat: red.outputBusses[0].format, frameCapacity: UInt32(block))!
+        while left > 0 {
+            let n = min(block, left)
+            buffer.frameLength = UInt32(n)
+            var flags = AudioUnitRenderActionFlags(), stamp = AudioTimeStamp()
+            stamp.mSampleTime = time
+            let status = red.internalRenderBlock(&flags, &stamp, UInt32(n), 0, buffer.mutableAudioBufferList, event, nil)
+            #expect(status == noErr)
+            take.left += UnsafeBufferPointer(start: buffer.floatChannelData![0], count: n)
+            take.right += UnsafeBufferPointer(start: buffer.floatChannelData![1], count: n)
+            time += Double(n); left -= n; event = nil
+        }
+        return take
+    }
+    var on: [LadyRed.VoiceState] { red.voiceStates().filter(\.isOn) }
+}
+
+/// 同じ音を設定だけ変えて録る
+private func take(_ values: [LadyRedParameter: Float], note: UInt8 = 48, seconds: Double = 0.4) throws -> Take {
+    let rig = try Rig.bare(values)
+    rig.midi(0x90, note, 100)
+    return rig.render(seconds)
+}
+
+@Suite("Lady Red — 核")
+struct LadyRedKernelTests {
+    @Test("P1 の顔つまみは番地 0–7 で固定")
+    func faceAddresses() throws {
+        #expect(LadyRedParameter.allCases.prefix(8).map(\.id) == [
+            "cutoff", "resonance", "filterEnvAmt", "fmAmount", "osc2Pitch", "modAmount", "bite95", "fDecay",
+        ])
+        let red = try Rig().red
+        #expect(red.parameterTree?.allParameters.map(\.address) == LadyRedParameter.allCases.map(\.address))
+        let filled = FaceKnobAssignment.fillingDefaults(
+            [], parameters: red.parameterTree!.allParameters.map { ($0.address, $0.displayName) })
+        #expect(filled.prefix(8).map(\.address) == Array(0..<8))
+        #expect(filled.prefix(8).map(\.knob) == Array(0..<8))
+    }
+
+    @Test("正規化は往復し、対数パラメータは対数で割れる")
+    func normalization() {
+        for id in LadyRedParameter.allCases {
+            #expect(id.range.contains(id.initial))
+            for n in [0, 0.25, 0.5, 1] { #expect(abs(id.normalized(id.physical(n)) - n) < 1e-4, "\(id)") }
+        }
+        #expect(abs(LadyRedParameter.cutoff.physical(0.5) - sqrt(35 * 18500)) < 1)
+    }
+
+    @Test("初期音色の 3 和音は 0 dB 基準で -8…-2 dBFS、Note Off と CC123 で無音に落ちる")
+    func levelAndSilence() throws {
+        for stop in [0, 1, 2] {
+            let rig = try Rig()
+            #expect(rig.render(0.1).peak == 0)
+            rig.chord()
+            let sound = rig.render(1)
+            #expect(sound.isFinite)
+            #expect((-8 ... -2).contains(sound.peakDB), "\(sound.peakDB) dBFS")
+            switch stop {
+            case 0: for n: UInt8 in [60, 64, 67] { rig.midi(0x80, n, 0) }
+            case 1: for n: UInt8 in [60, 64, 67] { rig.midi(0x90, n, 0) }
+            default: rig.midi(0xB0, 123, 0)
+            }
+            rig.render(4)
+            #expect(rig.render(0.1).peak == 0)
+            #expect(rig.red.live.activeVoices == 0)
+        }
+    }
+
+    @Test("CC120 は長いリリースも切る")
+    func allSoundOff() throws {
+        let rig = try Rig.bare([.aRelease: 5])
+        rig.chord()
+        rig.render(0.2)
+        rig.midi(0xB0, 120, 0)
+        rig.render(0.1)
+        #expect(rig.render(0.05).peak < 1e-4)
+    }
+
+    @Test("全プリセットの 3 和音が実用音量で、最悪の演奏でも ±1 を超えない")
+    func presets() throws {
+        let rig = try Rig()
+        let presets = try #require(rig.red.factoryPresets)
+        #expect(presets.count >= 6)
+        for preset in presets {
+            rig.red.currentPreset = preset
+            rig.chord()
+            let sound = rig.render(1.5)
+            print(String(format: "Lady Red %@: %.1f dBFS", preset.name, sound.peakDB))
+            #expect(sound.isFinite)
+            #expect((-10 ... -1).contains(sound.peakDB), "\(preset.name): \(sound.peakDB) dBFS")
+            rig.midi(0xB0, 1, 127); rig.midi(0xD0, 127)
+            rig.chord(Array(36..<60), velocity: 127)
+            let worst = rig.render(0.5)
+            #expect(worst.isFinite && worst.peak <= 1)
+            rig.midi(0xB0, 1, 0); rig.midi(0xD0, 0); rig.midi(0xB0, 120, 0)
+            rig.render(1)
+        }
+    }
+
+    @Test("16 音ポリ・押している間の MPE メンバーは 1 声・ペダル・スチール順")
+    func allocation() throws {
+        let rig = try Rig.bare([.aRelease: 5])
+        rig.chord(Array(40..<56))
+        rig.render(0.05)
+        #expect(rig.on.count == 16)
+        rig.midi(0x80, 47, 0)
+        rig.render(0.01)
+        rig.midi(0x90, 80, 100)  // リリース中の 47 を使う
+        rig.render(0.01)
+        #expect(Set(rig.on.map(\.note)) == Set((40..<56).filter { $0 != 47 } + [80]))
+        rig.midi(0x90, 81, 100)  // 空きなし → 最古の 40
+        rig.render(0.01)
+        #expect(!rig.on.contains { $0.note == 40 } && rig.on.contains { $0.note == 81 })
+
+        let mpe = try Rig.bare()
+        mpe.midi(0x91, 60, 100); mpe.render(0.01)
+        mpe.midi(0x91, 64, 100); mpe.midi(0x92, 67, 100); mpe.render(0.01)
+        #expect(Set(mpe.on.map(\.note)) == [64, 67])
+        mpe.midi(0xB0, 64, 127)  // master ペダルは member にも効く
+        mpe.midi(0x81, 64, 0); mpe.midi(0x82, 67, 0); mpe.render(0.01)
+        #expect(mpe.on.count == 2 && mpe.on.allSatisfy(\.sustained))
+        mpe.midi(0xB0, 64, 0); mpe.render(0.01)
+        #expect(mpe.on.isEmpty)
+    }
+
+    @Test("スチールは段差を作らない")
+    func stealingBridges() throws {
+        var values = Rig.sine
+        values[.aAttack] = 0.05
+        let rig = try Rig.bare(values)
+        rig.midi(0x91, 48, 127)
+        let steady = rig.render(0.3)
+        let limit = zip(steady.left.dropFirst(), steady.left).map { abs($0 - $1) }.max()!
+        rig.midi(0x91, 48, 20)  // 同じ音程・小さい音 → 段差があればここに出る
+        let after = rig.render(0.05)
+        let joined = [steady.left.last!] + after.left
+        #expect(zip(joined.dropFirst(), joined).map { abs($0 - $1) }.max()! < limit * 2)
+    }
+
+    @Test("Pitch Bend は ch1 ±2 / member ±48 半音")
+    func bend() throws {
+        for (channel, semitones) in [(UInt8(0), 2.0), (1, 48.0)] {
+            let rig = try Rig.bare(Rig.sine)
+            rig.midi(0xE0 | channel, 0, 0)
+            rig.midi(0x90 | channel, 100, 100)
+            rig.render(0.1)
+            let expected = 440 * exp2((100 - semitones - 69) / 12)
+            #expect(abs(rig.render(0.5).frequency(rate: rig.rate) / expected - 1) < 0.003)
+        }
+    }
+
+    @Test("MIDI は 1 チャンクに複数・サンプル位置どおり・溢れても音が残らない")
+    func midiTiming() throws {
+        let rig = try Rig()
+        rig.render(1024 / rig.rate)
+        rig.midi(0x90, 60, 100, 0x90, 64, 100, 0x90, 67, 100, at: AUEventSampleTimeImmediate + 200)
+        let sound = rig.render(512 / rig.rate)
+        #expect(sound.left.prefix(200).allSatisfy { $0 == 0 })
+        #expect(sound.left[200..<264].contains { $0 != 0 })
+        #expect(Set(rig.on.map(\.note)) == [60, 64, 67])
+        rig.midi(0x90, 72, 100, at: 1536 + 100)  // 絶対時刻
+        rig.render(100 / rig.rate)
+        #expect(!rig.on.contains { $0.note == 72 })
+        rig.render(16 / rig.rate)
+        #expect(rig.on.contains { $0.note == 72 })
+        for _ in 0..<1200 { rig.midi(0xD0, 80) }
+        rig.render(0.01)
+        #expect(rig.on.isEmpty)
+        // 取り消しの後のノートは生きる
+        rig.midi(0x90, 50, 100); rig.red.silenceForRateChange(); rig.midi(0x90, 52, 100)
+        rig.render(0.01)
+        #expect(rig.on.allSatisfy { $0.note == 52 } && !rig.on.isEmpty)
+    }
+
+    @Test("render イベントのパラメータはサンプル位置で効き、フォーカス中の Slot だけを動かす")
+    func parameterEvents() throws {
+        let rig = try Rig.bare()
+        rig.midi(0x90, 60, 100)
+        rig.render(0.1)
+        var event = AURenderEvent()
+        event.parameter = AUParameterEvent(
+            next: nil, eventSampleTime: AUEventSampleTimeImmediate + 100, eventType: .parameterRamp,
+            reserved: (0, 0, 0), rampDurationSampleFrames: 300,
+            parameterAddress: LadyRedParameter.cutoff.address, value: 9000)
+        withUnsafePointer(to: &event) { _ = rig.render(512 / rig.rate, event: $0) }
+        #expect(rig.red.value(.cutoff) == 9000)
+        #expect(rig.red.value(.cutoff, slot: 1) != 9000)
+    }
+
+    @Test("44.1k → 96k → 192k でもピッチは同じ、極端な値でも有限")
+    func rates() throws {
+        let rig = try Rig.bare(rate: 44100, Rig.sine)
+        for rate: Double in [44100, 96000, 192000] {
+            rig.red.silenceForRateChange()
+            try rig.setRate(rate)
+            #expect(rig.red.engineRate == rate)
+            rig.render(1)
+            rig.midi(0x90, 69, 100)
+            rig.render(0.05)
+            #expect(abs(rig.render(0.5).frequency(rate: rate) - 440) < 1)
+            rig.midi(0x80, 69, 0)
+        }
+        for edge in [\ClosedRange<Float>.lowerBound, \.upperBound] {
+            for rate: Double in [44100, 192000] {
+                let extreme = try Rig(rate: rate)
+                for id in LadyRedParameter.allCases { extreme.red.setValue(id, id.range[keyPath: edge]) }
+                for source in LadyRedMorphSource.allCases {
+                    for id in LadyRedParameter.allCases { extreme.red.setMorph(source, id, 1) }
+                }
+                extreme.midi(0xE0, 127, 127); extreme.midi(0xD0, 127); extreme.midi(0xB0, 1, 127)
+                extreme.chord([0, 24, 60, 100, 127], velocity: 127)
+                let sound = extreme.render(0.3)
+                #expect(sound.isFinite && sound.peak <= 1)
+                extreme.red.setValue(.cutoff, .nan)
+                #expect(extreme.red.value(.cutoff).isFinite)
+            }
+        }
+    }
+}
+
+@Suite("Lady Red — 音作り")
+struct LadyRedSoundTests {
+    @Test("相互変調・Bite・Unison がそれぞれ波形を変える", arguments: [
+        ("Hard Sync", [.oscMix: 1, .osc2Pitch: 7], [.hardSync: 1]),
+        ("FM", [.osc1Wave: 3, .osc2Wave: 3, .oscMix: 0], [.fmAmount: 0.5]),
+        ("Noise FM", [.osc1Wave: 3, .osc2Wave: 4, .oscMix: 0], [.fmAmount: 0.5]),
+        ("Noise 色", [.osc2Wave: 4, .oscMix: 1], [.osc2Fine: 40]),
+        ("Ring", [.osc2Pitch: 7], [.ringMod: 1]),
+        ("'95 Bite", [.cutoff: 18500], [.bite95: 1]),
+        ("Distortion", [:], [.distortion: 1]),
+        ("NL3 Ratio", [.oscMix: 1], [.ratioMode: 1]),
+        ("鍵盤追従", [.oscMix: 1], [.osc2KbdTrack: 0]),
+        ("Mod Env → Pitch", [.oscMix: 1], [.modAmount: 0.5]),
+        ("Mod Env → FM", [.modDest: 1], [.modAmount: 0.5]),
+        ("Mod Env → PW", [.modDest: 2, .osc1Wave: 1], [.modAmount: 0.5]),
+        ("LFO → Pitch", [:], [.lfoAmount: 0.5]),
+        ("LFO → Filter", [.lfoDest: 1], [.lfoAmount: 0.5]),
+        ("LFO → PW", [.lfoDest: 2, .osc1Wave: 1], [.lfoAmount: 0.5]),
+        ("LFO → FM", [.lfoDest: 3], [.lfoAmount: 0.5]),
+    ] as [(String, [LadyRedParameter: Float], [LadyRedParameter: Float])])
+    func circuits(name: String, base: [LadyRedParameter: Float], change: [LadyRedParameter: Float]) throws {
+        let before = try take(base), after = try take(base.merging(change) { $1 })
+        #expect(before.rms > 0.003 && after.rms > 0.003, "\(name) は鳴っている")
+        #expect(before.difference(after) > 0.05, "\(name): \(before.difference(after))")
+        #expect(try take(base).difference(before) == 0, "同じ設定は同じ音（決定的）")
+    }
+
+    @Test("全波形・全 LFO・全フィルターが有限で鳴る")
+    func everyChoice() throws {
+        for id: LadyRedParameter in [.osc1Wave, .osc2Wave, .lfoWave, .filterMode, .unison, .slotOctave] {
+            for step in Int(id.range.lowerBound)...Int(id.range.upperBound) {
+                let sound = try take([id: Float(step), .lfoAmount: 0.4, .cutoff: 900], seconds: 0.2)
+                #expect(sound.isFinite && sound.rms > 0.002, "\(id) \(step)")
+            }
+        }
+    }
+
+    @Test("24dB LP は 12dB より暗く、HP は低域を切る")
+    func filterSlopes() throws {
+        let base: [LadyRedParameter: Float] = [.cutoff: 500, .filterEnvAmt: 0, .resonance: 0.2, .keyTrack: 0]
+        let modes = try (0...4).map { mode in try take(base.merging([.filterMode: Float(mode)]) { $1 }) }
+// カットオフの 2 オクターブ上（C3 の 16 倍音）で、24dB は 12dB より 10dB 以上低い
+        let high = modes.map { $0.amplitude(at: 130.8128 * 16, rate: 48000) }
+        #expect(high[1] < high[0] * 0.32, "\(20 * log10(high[1] / high[0])) dB")
+        #expect(modes[3].brightness > modes[0].brightness * 2)
+    }
+
+    @Test("Filter EG と Amp EG は独立")
+    func independentEnvelopes() throws {
+        // Filter は速く閉じ、Amp は保つ → 音量は残って暗くなる
+        let pluck = try take([.cutoff: 200, .filterEnvAmt: 0.8, .fDecay: 0.05, .fSustain: 0, .aSustain: 1, .keyTrack: 0],
+                             seconds: 0.6)
+        let head = Take(left: Array(pluck.left.prefix(1500))), tail = Take(left: Array(pluck.left.suffix(6000)))
+        #expect(tail.rms > 0.005 && tail.brightness < head.brightness * 0.5)
+        // Amp だけ短く
+        let short = try take([.aDecay: 0.03, .aSustain: 0, .fSustain: 1], seconds: 0.6)
+        #expect(Take.rms(short.left.suffix(4000)) < short.rms * 0.01)
+    }
+
+    @Test("最短アタックは 0.5ms で立ち上がる")
+    func snapAttack() throws {
+        let rig = try Rig.bare([.aAttack: 0.0005, .aSustain: 1])
+        rig.midi(0x90, 60, 127)
+        rig.render(0.0008)
+        #expect(rig.on.first!.envelope > 0.99)
+    }
+
+    @Test("Unison は左右に広がり、ポリ数も音量も食わない")
+    func unison() throws {
+        let one = try take([:]), four = try take([.unison: 2])
+        #expect(one.left == one.right)
+        #expect(Take.rms(zip(four.left, four.right).map { $0 - $1 }) > four.rms * 0.2)
+        #expect((0.5...2).contains(four.rms / one.rms))
+        let rig = try Rig.bare([.unison: 2])
+        rig.chord(Array(40..<56))
+        rig.render(0.02)
+        #expect(rig.on.count == 16)
+    }
+
+    @Test("Bite の折り返しは、どのサンプルレートでも同じ周波数に出る")
+    func biteRate() throws {
+        // C7 の正弦波を約 28kHz で刻むと 28000 - 2093 Hz に像が出る
+        let images = try [96000.0, 192000].map { rate in
+            let levels = try [Float(0), 1].map { bite in
+                let rig = try Rig.bare(rate: rate, Rig.sine.merging([.bite95: bite]) { $1 })
+                rig.midi(0x90, 96, 127)
+                let sound = rig.render(0.3)
+                return sound.amplitude(at: 28000 - 2093, rate: rate) / sound.amplitude(at: 2093, rate: rate)
+            }
+            #expect(levels[0] < 1e-4 && levels[1] > 0.01, "\(levels)")
+            return levels[1]
+        }
+        #expect((0.5...2).contains(images[0] / images[1]), "\(images)")
+    }
+
+    @Test("Bite・狭いパルス・Ring は DC を残さない", arguments: [
+        [.bite95: 1], [.osc1Wave: 1, .osc1PW: 0.06, .oscMix: 0], [.ringMod: 1],
+    ] as [[LadyRedParameter: Float]])
+    func noDC(values: [LadyRedParameter: Float]) throws {
+        let sound = try take(values.merging([.aSustain: 1]) { $1 }, seconds: 2).left.suffix(48000)
+        #expect(abs(sound.reduce(0, +) / Float(sound.count)) < Take.rms(sound) * 0.05)
+    }
+}
+
+@Suite("Lady Red — Slot と Morph")
+struct LadyRedSlotMorphTests {
+    @Test("Slot を重ねると音が変わり、1 鍵で Slot の数だけ鳴る")
+    func layering() throws {
+        let solo = try Rig.bare(), pair = try Rig.bare()
+        pair.red.setSlotEnabled(1, true)
+        solo.midi(0x90, 60, 100); pair.midi(0x90, 60, 100)
+        #expect(solo.render().difference(pair.render()) > 0.1)
+        #expect(solo.on.count == 1 && Set(pair.on.map(\.slot)) == [0, 1])
+        // 鳴っている最中に切った Slot は離れ、最後の 1 枚は切れない
+        pair.red.setSlotEnabled(1, false)
+        pair.render(0.01)
+        #expect(pair.on.map(\.slot) == [0])
+        pair.red.setSlotEnabled(0, false)
+        #expect(pair.red.isSlotEnabled(0))
+    }
+
+    @Test("A⇄B のフォーカス切替で値が混ざらず、observer に新しい Slot の値が届く")
+    func focusProjection() async throws {
+        let red = try Rig().red
+        let cutoff = try #require(red.parameterTree?.parameter(withAddress: LadyRedParameter.cutoff.address))
+        cutoff.value = 400
+        red.setFocusedSlot(1)
+        cutoff.value = 7000
+        let before = (0..<LadyRed.slotCount).map { slot in LadyRedParameter.allCases.map { red.value($0, slot: slot) } }
+
+        final class Seen: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Float] = []
+            func add(_ v: Float) { lock.withLock { values.append(v) } }
+            var last: Float? { lock.withLock { values.last } }
+        }
+        let seen = Seen()
+        let token = cutoff.token(byAddingParameterObserver: { _, value in seen.add(value) })
+        defer { cutoff.removeParameterObserver(token) }
+        for (slot, expected): (Int, Float) in [(0, 400), (1, 7000), (0, 400)] {
+            red.setFocusedSlot(slot)
+            #expect(cutoff.value == expected)
+            for _ in 0..<200 where seen.last != expected { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(seen.last == expected)
+        }
+        for i in 0..<200 { red.setFocusedSlot(i % LadyRed.slotCount) }
+        try await Task.sleep(for: .milliseconds(100))
+        let after = (0..<LadyRed.slotCount).map { slot in LadyRedParameter.allCases.map { red.value($0, slot: slot) } }
+        #expect(before == after)
+    }
+
+    @Test("Wheel は CC1 でも Keystage の CC116 でも効く", arguments: [UInt8(1), 116])
+    func wheel(cc: UInt8) throws {
+        let rig = try Rig.bare([.cutoff: 300, .filterEnvAmt: 0, .keyTrack: 0])
+        rig.red.setMorph(.wheel, .cutoff, 0.5)
+        rig.midi(0x90, 48, 100)
+        let closed = rig.render()
+        #expect(abs(rig.on[0].cutoff - 300) < 1)
+        rig.midi(0xB0, cc, 127)
+        rig.render(0.2)
+        #expect(rig.red.live.wheel == 1)
+        // 対数空間で +0.5
+        let expected = LadyRedParameter.cutoff.physical(LadyRedParameter.cutoff.normalized(300) + 0.5)
+        #expect(abs(rig.on[0].cutoff / Double(expected) - 1) < 0.01)
+        #expect(rig.render().brightness > closed.brightness * 1.5)
+        rig.red.setWheel(0)  // 画面のスライダーも同じ値を動かす
+        rig.render(0.2)
+        #expect(abs(rig.on[0].cutoff - 300) < 1)
+    }
+
+    @Test("Poly AT は押した鍵だけ、Channel AT は全体、Velocity はノートごと")
+    func perNoteMorph() throws {
+        let rig = try Rig.bare([.cutoff: 300, .filterEnvAmt: 0, .keyTrack: 0])
+        rig.red.setMorph(.aftertouch, .cutoff, 0.5)
+        rig.chord()
+        rig.render(0.05)
+        rig.midi(0xA0, 64, 127)
+        rig.render(0.2)
+        #expect(rig.on.filter { $0.cutoff > 1000 }.map(\.note) == [64])
+        #expect(rig.red.live.aftertouch > 0.99)
+        rig.midi(0xA0, 64, 0); rig.midi(0xD0, 127)
+        rig.render(0.2)
+        #expect(rig.on.allSatisfy { $0.cutoff > 1000 })
+
+        rig.midi(0xD0, 0); rig.midi(0xB0, 120, 0)
+        rig.render(0.2)
+        rig.red.clearMorph()
+        rig.red.setMorph(.velocity, .cutoff, 0.5)
+        rig.midi(0x90, 50, 127); rig.midi(0x90, 57, 1)
+        rig.render(0.05)
+        let cutoffs = Dictionary(uniqueKeysWithValues: rig.on.map { ($0.note, $0.cutoff) })
+        #expect(cutoffs[50]! > cutoffs[57]! * 4)
+    }
+
+    @Test("段つきのパラメータには Morph が付かない")
+    func discreteHasNoMorph() throws {
+        let red = try Rig().red
+        red.setMorph(.wheel, .osc1Wave, 1)
+        #expect(red.morph(.wheel, .osc1Wave) == 0)
+    }
+}
+
+@Suite("Lady Red — 保存と結線", .serialized)
+struct LadyRedHostingTests {
+    private func roundTrip(_ red: LadyRed) throws -> LadyRed {
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: try #require(red.fullState), format: .binary, options: 0)
+        let restored = try Rig().red
+        restored.fullState = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        return restored
+    }
+    private func expectSame(_ a: LadyRed, _ b: LadyRed) {
+        #expect(a.focusedSlot == b.focusedSlot)
+        #expect(a.currentPreset?.number == b.currentPreset?.number)
+        for slot in 0..<LadyRed.slotCount {
+            #expect(a.isSlotEnabled(slot) == b.isSlotEnabled(slot))
+            #expect(a.slotLabel(slot) == b.slotLabel(slot))
+            for id in LadyRedParameter.allCases {
+                #expect(a.value(id, slot: slot) == b.value(id, slot: slot), "\(slot) \(id)")
+                for source in LadyRedMorphSource.allCases {
+                    #expect(a.morph(source, id, slot: slot) == b.morph(source, id, slot: slot))
+                }
+            }
+        }
+    }
+
+    @Test("4 Slot・Morph・フォーカス・プリセットが無損失で往復する")
+    func stateRoundTrip() throws {
+        let red = try Rig().red
+        for preset in try #require(red.factoryPresets) {
+            red.currentPreset = preset
+            for slot in 0..<LadyRed.slotCount {
+                red.setFocusedSlot(slot)
+                red.setValue(.cutoff, 333 + Float(slot) * 1111.1)
+                red.setMorph(.aftertouch, .slotPan, -0.3 - Float(slot) * 0.1)
+            }
+            red.setSlotEnabled(3, true)
+            red.setSlotEnabled(0, false)
+            red.setFocusedSlot(2)
+            expectSame(red, try roundTrip(red))
+        }
+    }
+
+    @Test("壊れた保存・知らない保存でも鳴る楽器に戻る")
+    func damagedState() throws {
+        let red = try Rig().red
+        let original = try roundTrip(red)
+        red.fullState = ["unrelated": 1]
+        expectSame(red, original)
+        var state = try #require(red.fullState)
+        state["focusedSlot"] = 99
+        state["selectedPreset"] = -4
+        state["ladyRedSlots"] = [["enabled": false, "parameters": ["cutoff": Float.nan, "bogus": 1], "morph": 3]]
+        red.fullState = state
+        #expect(red.focusedSlot == 0 && red.isSlotEnabled(0))
+        #expect(red.value(.cutoff) == LadyRedParameter.cutoff.initial)
+    }
+
+    @MainActor @Test("カタログ・in-process ロード・自動保存の知らせ")
+    func hosting() async throws {
+        let rack = InstrumentRack()
+        let component = try #require(rack.catalog.first { $0.name == LadyRed.displayName })
+        #expect(AudioUnitLoading.options(
+            for: LadyRed.registeredDescription, environment: ["LADYLAND_AU_OUT_OF_PROCESS": "1"],
+            outOfProcessRequired: true).isEmpty)
+        try await rack.load(component, into: rack.slots[0])
+        let red = try #require(rack.slots[0].audioUnit?.auAudioUnit as? LadyRed)
+        #expect((red as AUAudioUnit) is any EngineRateFollowing)
+        #expect(red.meteredName == "red")
+        #expect(red.engineRate == red.outputBusses[0].format.sampleRate)
+        var changes = 0
+        rack.onInstrumentStateChanged = { changes += 1 }
+        let edits: [(String, () -> Void)] = [
+            ("画面", { red.setValue(.cutoff, 1234) }),
+            ("Morph", { red.setMorph(.wheel, .resonance, 0.4) }),
+            ("Slot on/off", { red.setSlotEnabled(3, true) }),
+            ("フォーカス", { red.setFocusedSlot(1) }),
+            ("プリセット", { red.applyPreset(2) }),
+            ("ホスト", { red.parameterTree?.parameter(withAddress: 0)?.value = 555 }),
+        ]
+        for (name, edit) in edits {
+            changes = 0
+            edit()
+            for _ in 0..<100 where changes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(changes > 0, "\(name) の変更は保存される")
+        }
+    }
+}
+
+@Suite("Lady Red — 画面", .serialized)
+@MainActor
+struct LadyRedEditorTests {
+    @Test("ノブのドラッグは端で止まり、Shift で 1/5 になる")
+    func knobMath() {
+        #expect(LadyRedKnobMath.dragged(from: 0.5, by: 80, fine: false, in: 0...1) == 1)
+        #expect(LadyRedKnobMath.dragged(from: 0.5, by: 999, fine: false, in: 0...1) == 1)
+        #expect(LadyRedKnobMath.dragged(from: 0, by: -999, fine: false, in: -1...1) == -1)
+        #expect(abs(LadyRedKnobMath.dragged(from: 0.5, by: 80, fine: true, in: 0...1) - 0.6) < 1e-9)
+    }
+
+    @Test("画面の 1 コマはフォーカス中の Slot を写し、Morph が動いたときだけドットが出る")
+    func snapshot() throws {
+        let rig = try Rig.bare([.cutoff: 300, .osc2Pitch: 7])
+        rig.red.setMorph(.wheel, .cutoff, 0.5)
+        var snap = LadyRedSnapshot(rig.red)
+        #expect(snap.display(.osc2Pitch) == "+7 st")
+        #expect(snap.moving(.cutoff) == nil)
+        rig.red.setWheel(1)
+        rig.red.setValue(.ratioMode, 1)
+        rig.red.setValue(.osc2Pitch, 0)
+        snap = LadyRedSnapshot(rig.red)
+        #expect(snap.display(.osc2Pitch) == "3.5×")
+        #expect(abs(try #require(snap.moving(.cutoff)) - snap.base(.cutoff) - 0.5) < 1e-6)
+        rig.red.setFocusedSlot(1)
+        #expect(LadyRedSnapshot(rig.red).moving(.cutoff) == nil)
+    }
+
+    @Test("別ウィンドウでも FocusPane でも収まる")
+    func editorFits() async throws {
+        let red = try Rig().red
+        let editor = try #require(await withCheckedContinuation { done in
+            red.requestViewController { done.resume(returning: $0) }
+        })
+        #expect(editor.preferredContentSize == LadyRed.editorSize)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: LadyRed.editorSize),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentViewController = nil; window.close() }
+        let container = FocusPaneContainerView(frame: NSRect(x: 0, y: 0, width: 860, height: 520))
+        window.contentView = container
+        editor.view.setFrameSize(editor.preferredContentSize)
+        container.host(editor.view, audioUnit: red)
+        for size in [NSSize(width: 440, height: 620), NSSize(width: 1200, height: 560), NSSize(width: 860, height: 520)] {
+            container.setFrameSize(size)
+            container.needsLayout = true
+            container.layoutSubtreeIfNeeded()
+            let fitted = editor.view.convert(editor.view.bounds, to: container)
+            #expect(fitted.width > 0 && container.bounds.insetBy(dx: -1, dy: -1).contains(fitted))
+        }
+        container.host(nil)
+
+        // 見た目の証拠（任意）。アプリは起動しない
+        guard let path = ProcessInfo.processInfo.environment["LADYLAND_SYNTH_PREVIEWS"] else { return }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        red.setWheel(0.6)
+        for (name, language, armed): (String, AppLanguage, LadyRedMorphSource?) in [
+            ("en", .en, nil), ("ja-wheel", .ja, .wheel), ("de-at", .de, .aftertouch),
+        ] {
+            let host = NSHostingController(rootView: ThemedRoot {
+                LadyRedView(synth: red, armed: armed).environment(\.appLanguage, language)
+            })
+            host.sizingOptions = []
+            window.contentViewController = host
+            window.setContentSize(LadyRed.editorSize)
+            host.view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            let bitmap = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
+            host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: directory.appendingPathComponent("red-\(name).png"))
+        }
+    }
+}

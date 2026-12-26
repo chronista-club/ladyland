@@ -18,7 +18,7 @@ enum AudioUnitLoading {
         // プロセス内登録の自作音源は hosting service から見えない。
         let builtIn = [
             LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription,
-            LadyMultiSampler.registeredDescription,
+            LadyMultiSampler.registeredDescription, LadyRed.registeredDescription,
         ].contains {
             $0.componentType == description.componentType
                 && $0.componentSubType == description.componentSubType
@@ -911,7 +911,7 @@ final class InstrumentRack: ObservableObject {
     private static var builtInInstruments: [InstrumentComponent] {
         [
             LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
-            LadyMultiSampler.catalogEntry,
+            LadyMultiSampler.catalogEntry, LadyRed.catalogEntry,
         ]
     }
 
@@ -1031,6 +1031,7 @@ final class InstrumentRack: ObservableObject {
         LadyFM.register()
         LadySampler.register()
         LadyMultiSampler.register()
+        LadyRed.register()
         refreshCatalog()
 
         NotificationCenter.default
@@ -2048,6 +2049,11 @@ final class InstrumentRack: ObservableObject {
     private func wireBuiltInCallbacks(on unit: AVAudioUnit) {
         if let synth = unit.auAudioUnit as? BuiltinSynthAU {
             synth.onStateChanged = { [weak self] in
+                Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+        }
+        if let red = unit.auAudioUnit as? LadyRed {
+            red.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
             }
         }

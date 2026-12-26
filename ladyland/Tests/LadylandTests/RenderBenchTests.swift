@@ -240,6 +240,42 @@ struct RenderBenchTests {
         Self.report(fm ? "Lady FM（16 voice 同時発音）" : "Lady MPE（16 voice 同時発音）", results)
     }
 
+    // MARK: - A-3: Lady Red（Slot を重ねる 4 本立て）
+
+    /// (名前, プリセット, 押す鍵の数)。3 枚重ねの和音が普段、16 音は 1 音 = Slot の数だけボイスを使う
+    @Test("Lady Red — Slot 重ね", arguments: [
+        ("red 3 slot×3 音", 0, 3), ("red 3 slot×16 音", 0, 16), ("red 1 slot×16 音 Uni×4", 1, 16), ("red 4 slot×16 音", 5, 16),
+    ])
+    func redWorstCase(label: String, preset: Int, notes: Int) throws {
+        var results: [BenchResult] = []
+        for rate in Self.rates {
+            for frameCount in Self.frameCounts {
+                let red = try LadyRed(componentDescription: LadyRed.registeredDescription)
+                try red.outputBusses[0].setFormat(
+                    try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)))
+                try red.allocateRenderResources()
+                defer { red.deallocateRenderResources() }
+                red.applyPreset(preset)
+                let midi = try #require(red.scheduleMIDIEventBlock)
+                for note in 0..<notes {
+                    var on: [UInt8] = [0x90, UInt8(40 + note * 3), 100]
+                    midi(AUEventSampleTimeImmediate, 0, 3, &on)
+                }
+                let render = red.internalRenderBlock
+                var flags = AudioUnitRenderActionFlags()
+                var timestamp = AudioTimeStamp()
+                results.append(
+                    Bench.measure(label: label, rate: rate, frameCount: frameCount) { frames, list in
+                        _ = render(&flags, &timestamp, frames, 0, list, nil, nil)
+                        timestamp.mSampleTime += Double(frames)
+                    })
+                let slots = (0..<LadyRed.slotCount).filter(red.isSlotEnabled).count
+                #expect(red.live.activeVoices == notes * slots)
+            }
+        }
+        Self.report("Lady Red（\(label)）", results)
+    }
+
     // MARK: - 出力
 
     /// ⚠️ **Markdown の表で出す**。数字は報告に貼られて mako が判断に使うので、
