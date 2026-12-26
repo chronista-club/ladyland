@@ -89,6 +89,8 @@ struct FlowModuleCardView: View {
     /// 0.0 盤面 / 1.0 物理ノブ割当で手前
     let zElevation: Double
     let knobBindings: [ComposeKnobBinding]
+    /// 音源カードだけが持つ、出口 Trim の持ち主（MIDI FX / Audio FX は nil）
+    var trimSlot: InstrumentSlot? = nil
     let isFocused: Bool
     let isPinned: Bool
     let isPerformanceLocked: Bool
@@ -165,8 +167,11 @@ struct FlowModuleCardView: View {
 
             Spacer(minLength: 0)
 
-            // 固定ベゼル: 値ピル（回している間だけ）とミニノブバー。枠の外へは何も出さない
+            // 固定ベゼル: 値ピル（回している間だけ。普段は音源の Trim）とミニノブバー。枠の外へは何も出さない
             ZStack(alignment: .topLeading) {
+                if let trimSlot {
+                    TrimControl(slot: trimSlot, width: size.width - 16)
+                }
                 if let active = knobs.activePosition, elevated {
                     Text(knobs.activeText)
                         .font(LadylandFont.chipBold)

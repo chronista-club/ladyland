@@ -161,8 +161,8 @@ struct FieldSSOTCardView: View {
     }
 
     private func stemRow(_ part: BandPart, stem: ClubFieldSoundStemPayload?) -> some View {
-        let level = CGFloat(stem?.level ?? 0)
-        let peak = CGFloat(stem?.peak ?? 0)
+        let level = AudioMeterMath.meterNormalized(linearPeak: stem?.level ?? 0)
+        let peak = CGFloat(AudioMeterMath.meterNormalized(linearPeak: stem?.peak ?? 0))
         return HStack(spacing: 4) {
             Text(part.shortTitle)
                 .font(LadylandFont.chipBold)
@@ -170,14 +170,15 @@ struct FieldSSOTCardView: View {
                 .frame(width: 34, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 2).fill(theme.surfaceBgBase)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(part.accentColor.opacity(stem?.muted == true ? 0.3 : 0.85))
-                        .frame(width: geo.size.width * min(max(level, 0), 1))
+                    AnalogMeter(
+                        levels: [level], axis: .horizontal,
+                        gradient: theme.meterGradient(from: part.accentColor),
+                        track: theme.surfaceBgBase, cap: theme.textPrimary, thickness: 6)
+                        .opacity(stem?.muted == true ? 0.3 : 1)
                     Rectangle()
                         .fill(theme.textSecondary)
                         .frame(width: 1)
-                        .offset(x: geo.size.width * min(max(peak, 0), 1))
+                        .offset(x: geo.size.width * peak)
                 }
             }
             .frame(height: 6)

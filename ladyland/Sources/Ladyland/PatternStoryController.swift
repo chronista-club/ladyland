@@ -435,7 +435,7 @@ final class StoryAudioOutput {
             }
             let node = voices[event.occurrenceID]?.node
             let track = rack.slots[event.trackIndex]
-            node?.volume = track.effectiveGain
+            node?.volume = track.effectiveLinearGain
             node?.pan = track.pan
         }
     }

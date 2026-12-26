@@ -466,7 +466,8 @@ private struct BusTileCardView: View {
                 Spacer(minLength: 0)
 
                 GainBar(gain: bus.gain, isSelected: isSelected, height: 42)
-                LevelBar(level: bus.level, height: 42)
+                LevelBar(
+                    levelLeft: bus.levelLeft, levelRight: bus.levelRight, isStereo: bus.isStereo, height: 42)
             }
         }
         .padding(.horizontal, 7)
@@ -526,7 +527,8 @@ private struct MasterTileCardView: View {
                     .foregroundColor(theme.textTertiary)
                 Spacer(minLength: 0)
                 GainBar(gain: rack.masterGain, isSelected: isSelected, height: 42)
-                LevelBar(level: master.level, height: 42)
+                LevelBar(
+                    levelLeft: master.levelLeft, levelRight: master.levelRight, isStereo: master.isStereo, height: 42)
             }
         }
         .padding(.horizontal, 8)
@@ -646,7 +648,8 @@ private struct MiniMixerTrackCard: View {
                 )
                 .controlSize(.mini)
 
-                LevelBar(level: slot.level, height: 18)
+                LevelBar(
+                    levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo, height: 18)
 
                 miniToggle("M", active: slot.mute, activeFg: theme.semanticErrorText, activeBg: theme.semanticErrorSubtle) {
                     appState.toggleMute(slot)
@@ -812,7 +815,8 @@ private struct MiniMixerBusCard: View {
                 )
                 .controlSize(.mini)
 
-                LevelBar(level: bus.level, height: 18)
+                LevelBar(
+                    levelLeft: bus.levelLeft, levelRight: bus.levelRight, isStereo: bus.isStereo, height: 18)
 
                 miniToggle("M", active: bus.mute, activeFg: theme.semanticErrorText, activeBg: theme.semanticErrorSubtle) {
                     appState.toggleBusMute(bus)
@@ -972,7 +976,8 @@ private struct MiniMixerMasterCard: View {
                 )
                 .controlSize(.mini)
 
-                LevelBar(level: master.level, height: 18)
+                LevelBar(
+                    levelLeft: master.levelLeft, levelRight: master.levelRight, isStereo: master.isStereo, height: 18)
             }
 
             HStack(spacing: 4) {

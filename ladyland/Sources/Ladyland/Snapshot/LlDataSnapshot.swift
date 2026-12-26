@@ -165,6 +165,7 @@ struct LlDataSnapshot {
             child.props["id"] = .string(draft.id.uuidString)
             child.props["name"] = .string(draft.name)
             child.props["gain"] = .double(Double(draft.gain))
+            if let trim = draft.trimDB.flatMap(AudioGainMath.persistedTrimDB) { child.props["trimDB"] = .double(Double(trim)) }
             child.props["type"] = .int(Int(draft.componentType))
             child.props["subType"] = .int(Int(draft.componentSubType))
             child.props["manufacturer"] = .int(Int(draft.componentManufacturer))
@@ -183,6 +184,7 @@ struct LlDataSnapshot {
             var node = KDLNode(name: "slot", args: [.int(slot.index)])
             node.props["name"] = .string(slot.name)
             node.props["gain"] = .double(Double(slot.gain))
+            if let trim = slot.trimDB.flatMap(AudioGainMath.persistedTrimDB) { node.props["trimDB"] = .double(Double(trim)) }
             if slot.mute == true { node.props["mute"] = .bool(true) }
             if let pan = slot.pan, abs(pan) > 0.0001 { node.props["pan"] = .double(Double(pan)) }
             if slot.solo == true { node.props["solo"] = .bool(true) }
@@ -369,7 +371,8 @@ struct LlDataSnapshot {
                     ?? Date(timeIntervalSince1970: 0),
                 instrumentNodeID: child["instrumentNodeID"]?.stringValue.flatMap(UUID.init(uuidString:)),
                 midiFX: parsePluginNodes(in: child, tag: "midiFX"),
-                audioFX: parsePluginNodes(in: child, tag: "audioFX"))
+                audioFX: parsePluginNodes(in: child, tag: "audioFX"),
+                trimDB: child["trimDB"]?.doubleValue.map(Float.init))
         }
 
         var snapshot = LlDataSnapshot()
@@ -426,6 +429,7 @@ struct LlDataSnapshot {
             slotSnap.outputTarget = AudioOutputTarget(persistedString: node["output"]?.stringValue)
             slotSnap.sends = parseSends(in: node)
             slotSnap.part = node["part"]?.stringValue.flatMap(BandPart.init(rawValue:))
+            slotSnap.trimDB = node["trimDB"]?.doubleValue.map(Float.init)
             snapshot.slots.append(slotSnap)
         }
 

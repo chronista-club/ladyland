@@ -57,6 +57,28 @@ flowchart LR
   - Master スタック終端の常設 `masterStrip.outputMixer` (bus 0) には単一の出力 Tap を張り、① `OSAllocatedUnfairLock` 越しに動的差し替え可能な `FloorBurstLink.Tap` 送出（`floor-burst` 再接続時も稼働中 tap を剥がさず無瞬断維持）、② `MasterAudioRecorder`（`Synchronization.Atomic` ロックフリー SPSC リングバッファ + `DispatchSourceUserDataAdd` ゼロ確保起床 + 専用 `writerQueue` による 24-bit PCM / 32-bit Float WAV 書き出し・サンプルレート変化時の破損防止停止）、③ `MasterStrip` のレベル / `peakHold` / `clipped` 計測の 3 消費者を多重化する（二重 `installTap` 例外を構造的に防ぐ）。手動オフライン描画 (`renderOffline`) 時は `masterStrip` 計測と `MasterAudioRecorder` へ確定的にバッファを供給する。
   - Track / Drum / Bus 1〜8 / Master 全ストリップが共通の純粋計算 `AudioMeterMath` に基づく `peakHold` と `clipped`（`>= 0.999` ラッチ）および一括リセット `resetAllPeakHolds()` を持つ。
 
+### 2.5 ゲインステージング（`0.0 dB` 基準、`AudioGainMath`）
+
+ポリフォニック AU は内部ヘッドルームのため素の出力が小さい（KORG Montreal の実測で 3 和音 -16 dBFS）。減衰だけのフェーダーでは揃えられないので、音源出口とフェーダーの 2 か所で持ち上げられるようにする。
+
+- **INST Trim**（`InstrumentSlot.trimDB`、-12…+18 dB、既定 0）: 音源に付く値。席の入替・昇格・draft / default に付いて回り、音源を外す・別の音源へ差し替えると 0 dB に戻る（前の音源の持ち上げを持ち越さない）。操作は `TrimControl`（Compose の音源カード / チェーンバー / Track 面。横ドラッグ、ダブルクリックで 0.0 dB）。
+- **Track / Bus フェーダー**: 保存値・機材投影は正規化 `0...1` のまま、音へ掛ける直前に `faderLinearGain` を通す。`0` = 無音、`0.8`（既定）= 0.0 dB、`1.0` = +6.0 dB。`0.8` 以下は `(x / 0.8)^1.5`、以上は dB 線形。`gain` / `effectiveGain` は正規化値、音・メーター・Probe は `effectiveLinearGain` を使う。
+- **Master は据え置き**: `masterGain` は `1.0 = 0.0 dB`（既存 Workspace が 1.0 で保存されているため）。
+
+```
+FX 無し: INST ─(trim × fader, pan)→ outputMixer
+FX 有り: INST ─(trim)→ trimMixer → [LadySampler 4 段] → [Audio FX…] → faderMixer ─(fader, pan)→ outputMixer
+Bus:     inputMixer → [Bus FX… → faderMixer] ─(fader, pan)→ outputMixer
+```
+
+`trimMixer` / `faderMixer` は後段 FX があるときだけグラフに居る。`AVAudioUnitEffect` は `AVAudioMixing` に適合せず自分では音量・Pan を持てないので、直後の `faderMixer` の接続で掛ける。`upstreamBeforeOutputMixer()` は Probe（render notify）用に最後の `AVAudioUnit` を返し続ける。
+
+### 2.6 メーター（ステレオ・dB カーブ・テンポ連動の残光）
+
+- **計測**: `stereoPeakAmplitude` で L/R を別々に測り、Post-Fader / Post-Pan の `levelLeft` / `levelRight` にする（`level = max(L, R)`）。Tap 先が音源なら Trim も掛け、FX なら掛けない（FX の出力に既に乗っている）。`isStereo` は終端の出力チャンネル数。無音では `silenceFloor` で 0 に落とし切り publish しない。
+- **表示**: `meterNormalized` が -48…0 dBFS を 0…1 へ dB 線形に写す。`AnalogMeter` がテーマの `levelSafe → levelHot → levelClip` を全長に敷いた連続グラデーション（スリット無し）を下 / 左から灯す。`LevelBar` はステレオ 2 本 / モノラル 1 本、`◈ FIELD` のステムは `FieldLink.ssot` の値を同じ描画で出す（wire の `level` / `peak` はリニアのまま）。
+- **残光**: 直近ピークが 2 拍（`afterglowSeconds`、40…240 BPM）で溶ける。テンポは 1 BPM に丸めて `\.meterTempoBPM` で配る。残光が消えたら `TimelineView` を止める（無音静止中は描画更新 0）。
+
 ### 3. 画面管理と操作面（Step 1 → Step 2）
 
 - **View Custody（`PluginEditorWindows` / `FocusPane`）**:
@@ -101,7 +123,8 @@ flowchart LR
 - RT `PreRender` Observer 内でブロッキングロック（`os_unfair_lock_lock`）を取ること（全段 `trylock` で非ブロッキング駆動する）。
 - Bus → Bus の Output または Aux Send で有向サイクルを許すこと。特に Send 量を `0` に下げて無瞬断維持している休眠 `sendMixer` を残したまま逆方向の Bus 接続を張り、`AVAudioEngine` 内部グラフで閉路例外を起こすこと（Bus 間トポロジ変更時に休眠 `sendMixer` を先に刈り取る）。
 - Track を Solo にしたとき、その Track の出力先・Send 先 Bus まで `soloSuppressed` で閉じて無音にしてしまうこと。
-- 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。また Audio FX 挿抜で上流終端ノードが切り替わった際、旧終端（`inputMixer` や `instrumentNode`）に `0.8` 等の旧 `volume` / `pan` を残して二重減衰を起こすこと（非終端ノードは必ず `volume = 1.0, pan = 0` に戻す）。
+- 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。また Audio FX 挿抜で上流終端ノードが切り替わった際、旧終端（`inputMixer` や `instrumentNode`）に旧フェーダー値の `volume` / `pan` を残して二重に掛けること（FX 有りの `instrumentNode` は `volume = trim, pan = 0`、`inputMixer` は `volume = 1.0, pan = 0`）。
+- `AVAudioUnitEffect` を `as? AVAudioMixing` で掴んで音量を掛けたつもりになること（適合せず黙って空振りする。`faderMixer` を通す）。
 - `masterStrip.outputMixer` bus 0 に対して `FloorBurst` と録音・メーター用で別々に `installTap(onBus: 0)` を呼び、`AVAudioNode` の単一 tap 制約違反（ObjC `NSException`）を起こすこと。
 
 ## Status log
@@ -110,3 +133,4 @@ flowchart LR
 - 2026-12-14: Step 1 実装（`PluginCatalog` 3 種別列挙、`PluginNode` / `MIDIFXStageBox` / `MIDIDeliveryTarget` / `BusStrip` / `MasterStrip`、DAG 閉路検査・Solo 解決、SQLite `v15-plugin-stack-and-bus` & `LlDataSnapshot` KDL、`PluginEditorWindows` UUID 管理と `PluginChainBarView`）。
 - 2026-12-14: Step 2 制御核実装（`XTouchMCU` `BUSES` 0x43 デコード・LED 投影、`XTouchController` `Tracks ⇄ Buses` 1-tap 切替・タッチ保護、`InstrumentRack.activeStrip`、`KnobControllableStrip` と `FaceKnobMapping.nodeID` による Track/Bus スタック横断マクロノブ、Draft/Default UUID 再マッピング、`RotoService` / Keystage OLED / KDL / `PluginPageDefaults` 対応）。Main Window 画面側の Mixer / Inspector UI は `creo-ui` Principal Layout ベースの「シン・Main Window」エピック（`mem_1ChzXhBNELcyw3j3pKRCM7` / `mem_1ChzXhMaeBDEY7Geg9ZjKD`）へ統合。
 - 2026-12-14: S4 Produce 録音・計測核実装（`MasterAudioRecorder` による RT 非ブロッキング WAV バウンス 24-bit PCM / 32-bit Float、`masterStrip.outputMixer` 単一 tap 多重化、全ストリップ `peakHold` / `clipped` ラッチと一括リセット、Audio FX 挿抜時の非終端ノード二重減衰修正）。
+- 2026-12-26: `0.0 dB` 基準ゲインステージング（INST Trim、フェーダー +6 dB、`v19-inst-trim`）とステレオ・アナログ残光メーター。FX 付き Track / Bus のフェーダー・Pan・Mute が実音に効かなかった不具合を `faderMixer` で修正。

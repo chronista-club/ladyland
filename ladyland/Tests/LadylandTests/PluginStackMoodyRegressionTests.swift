@@ -29,12 +29,12 @@ struct PluginStackMoodyRegressionTests {
         defer { rack.engine.stop() }
 
         let slot = rack.slots[0]
-        slot.gain = 1.0
+        slot.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: slot)
         _ = try await rack.insertMIDIFX(TestMIDIFXAU.transposeComponent, into: slot) // +12
 
         let drum = rack.drumSlot
-        drum.gain = 1.0
+        drum.gain = AudioGainMath.unityFader
         try await rack.load(TestSteadyToneAU.component, into: drum)
         _ = try await rack.insertMIDIFX(TestMIDIFXAU.gateComponent, into: drum) // >= 65 のみ通過
 

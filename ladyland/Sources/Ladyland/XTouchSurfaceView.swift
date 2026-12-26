@@ -291,9 +291,10 @@ private struct XTouchChannelStrip: View {
                     value: Binding(get: { slot.gain }, set: { slot.gain = $0; onChange() }),
                     label: language.text("T\(slot.index + 1) Volume", "T\(slot.index + 1) 音量", "T\(slot.index + 1) Lautstärke")
                 )
-                LevelBar(level: slot.level, height: 150)
+                LevelBar(
+                    levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo, height: 150, barWidth: 5)
             }
-            Text(String(format: "%.0f%%", slot.gain * 100)).monospacedDigit()
+            Text(String(format: "%.0f%%", slot.gain * 100)).monospacedDigit().help(AudioGainMath.faderDBText(slot.gain))
             HStack(spacing: 4) {
                 action("M", active: slot.mute) { slot.mute.toggle(); onChange() }
                 action("S", active: slot.solo) { slot.solo.toggle(); onChange() }
@@ -496,9 +497,10 @@ private struct XTouchBusChannelStrip: View {
                     value: Binding(get: { bus.gain }, set: { bus.gain = $0; onChange() }),
                     label: language.text("B\(bus.index + 1) Volume", "B\(bus.index + 1) 音量", "B\(bus.index + 1) Lautstärke")
                 )
-                LevelBar(level: bus.level, height: 150)
+                LevelBar(
+                    levelLeft: bus.levelLeft, levelRight: bus.levelRight, isStereo: bus.isStereo, height: 150, barWidth: 5)
             }
-            Text(String(format: "%.0f%%", bus.gain * 100)).monospacedDigit()
+            Text(String(format: "%.0f%%", bus.gain * 100)).monospacedDigit().help(AudioGainMath.faderDBText(bus.gain))
             HStack(spacing: 4) {
                 action("M", active: bus.mute) { bus.mute.toggle(); onChange() }
                 action("S", active: bus.solo) { bus.solo.toggle(); onChange() }
@@ -646,9 +648,11 @@ private struct XTouchMasterChannelStrip: View {
             HStack(spacing: 6) {
                 XTouchFader(
                     value: Binding(get: { rack.masterGain }, set: { controller.setMaster($0) }),
+                    resetValue: 1,
                     label: language.text("Master Volume", "Master 音量", "Master-Lautstärke")
                 )
-                LevelBar(level: master.level, height: 150)
+                LevelBar(
+                    levelLeft: master.levelLeft, levelRight: master.levelRight, isStereo: master.isStereo, height: 150, barWidth: 5)
             }
             Text(String(format: "%.0f%%", rack.masterGain * 100)).monospacedDigit()
 
@@ -672,6 +676,8 @@ private struct XTouchMasterChannelStrip: View {
 private struct XTouchFader: View {
     @Environment(\.creoTheme) private var theme
     @Binding var value: Float
+    /// ダブルクリックで戻る位置（0.0 dB）
+    var resetValue: Float = AudioGainMath.unityFader
     let label: String
     var body: some View {
         GeometryReader { geometry in
@@ -687,6 +693,7 @@ private struct XTouchFader: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { event in
                 value = MixerModel.gain(atY: event.location.y, height: geometry.size.height)
             })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { value = resetValue })
         }
         .frame(height: 180)
         .accessibilityElement()

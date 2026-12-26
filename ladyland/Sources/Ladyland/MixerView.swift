@@ -113,7 +113,9 @@ struct MixerStrip: View {
             GeometryReader { geo in
                 HStack(spacing: 4) {
                     fader(height: geo.size.height)
-                    LevelBar(level: slot.level, height: geo.size.height)
+                    LevelBar(
+                        levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo,
+                        height: geo.size.height, barWidth: 5)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -168,5 +170,6 @@ struct MixerStrip: View {
                     onGain(MixerModel.gain(atY: value.location.y, height: height))
                 }
         )
+        .simultaneousGesture(TapGesture(count: 2).onEnded { onGain(AudioGainMath.unityFader) })
     }
 }

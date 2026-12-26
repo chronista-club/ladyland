@@ -111,6 +111,7 @@ private struct PaneContent: View {
     var body: some View {
         SurfaceContent(pane: pane)
             .environment(\.ladylandRhythm, LadylandRhythm(bpm: appState.playbackBPM))
+            .environment(\.meterTempoBPM, AudioMeterMath.meterTempo(appState.playbackBPM))
             .foregroundStyle(theme.textPrimary)
             .padding(CreoUITokens.spacingM)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

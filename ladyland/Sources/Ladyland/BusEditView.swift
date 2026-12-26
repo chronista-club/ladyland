@@ -89,6 +89,12 @@ struct BusEditPanel: View {
                     .foregroundColor(theme.textTertiary)
                     .frame(width: 26, alignment: .trailing)
                     .monospacedDigit()
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { appState.setBusGain(bus, to: AudioGainMath.unityFader) }
+                    .help(language.text(
+                        "\(AudioGainMath.faderDBText(bus.gain)) — double-click for 0.0 dB",
+                        "\(AudioGainMath.faderDBText(bus.gain)) — ダブルクリックで 0.0 dB",
+                        "\(AudioGainMath.faderDBText(bus.gain)) — Doppelklick für 0,0 dB"))
             }
 
             // ── Bus Audio FX 横断マクロノブ配置図 (InstMatrix) ──

@@ -172,6 +172,7 @@ struct PerformerFlowCanvasView: View {
                 FlowModuleCardView(
                     node: node, size: size, zElevation: card.zElevation,
                     knobBindings: bindings[id] ?? [],
+                    trimSlot: node.kind == .instrument ? instrumentOwner(of: id) : nil,
                     isFocused: tabs.activeID == .plugin(id),
                     isPinned: tabs.isPinned(.plugin(id)),
                     isPerformanceLocked: isPerformanceLocked,
@@ -198,6 +199,10 @@ struct PerformerFlowCanvasView: View {
         case .field:
             FieldSSOTCardView(fieldLink: appState.fieldLink, size: size, isPerformanceLocked: isPerformanceLocked)
         }
+    }
+
+    private func instrumentOwner(of id: UUID) -> InstrumentSlot? {
+        (appState.rack.slots + [appState.rack.drumSlot]).first { $0.instrumentNode?.id == id }
     }
 
     /// 畳んだパートを開く: 所属トラックが居ればその先頭（選択中が居ればそれ）を演奏対象に、空なら展開だけ

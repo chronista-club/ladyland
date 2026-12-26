@@ -111,7 +111,16 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     @Published var solo = false { didSet { onSoloChanged?() } }
     var onSoloChanged: (() -> Void)?
     var soloSuppressed = false { didSet { applyGain() } }
+    /// 正規化フェーダー値（表示・機材投影・判定用）。音へ掛けるのは `effectiveLinearGain`
     var effectiveGain: Float { mute || soloSuppressed ? 0 : gain }
+    /// 実効フェーダー倍率（0.8 = 0 dB / 1.0 = +6 dB）
+    var effectiveLinearGain: Float { AudioGainMath.faderLinearGain(from: effectiveGain) }
+
+    /// INST 出口の Trim（dB、-12...+18）。音源に付く値 — 音源を外す / 差し替えると 0 dB へ戻る
+    @Published var trimDB: Float = 0 {
+        didSet { applyGain() }
+    }
+    var trimLinear: Float { AudioGainMath.dbToLinear(AudioGainMath.clampedTrimDB(trimDB)) }
 
     /// トラックカラー（ROTO 83 色パレットの index。nil = 未設定）。席の属性。
     @Published var rotoColor: UInt8?
@@ -133,8 +142,12 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             isDrumSlot: index == InstrumentRack.trackCount)
     }
 
-    /// 出力ピークレベル 0.0-1.0（Post-FX / Post-Fader レベルメーター表示用）
-    @Published private(set) var level: Float = 0
+    /// 出力ピークレベル（リニア。Post-FX / Post-Fader / Post-Pan レベルメーター表示用）
+    @Published private(set) var levelLeft: Float = 0
+    @Published private(set) var levelRight: Float = 0
+    var level: Float { max(levelLeft, levelRight) }
+    /// 終端（最終 FX または音源）の出力が 2ch 以上か（未ロードは false）
+    @Published private(set) var isStereo = false
     /// Produce / Mixer 用 Peak Hold 最大値（明示リセットまで保持）
     @Published private(set) var peakHold: Float = 0
     /// 0 dBFS 超過クリップラッチ（明示リセットまで保持）
@@ -151,11 +164,17 @@ final class InstrumentSlot: ObservableObject, Identifiable {
 
     /// Post-FX 終端ミキサー & Aux Send 分岐ミキサー
     fileprivate var outputMixer = AVAudioMixerNode()
+    /// 後段 FX があるときだけグラフに居る 2 段。FX（`AVAudioUnitEffect`）は `AVAudioMixing` ではなく
+    /// 自分では音量・Pan を持てないので、入口（INST → trimMixer）と出口（faderMixer → outputMixer）の接続で掛ける
+    fileprivate var trimMixer = AVAudioMixerNode()
+    fileprivate var faderMixer = AVAudioMixerNode()
     fileprivate var sendMixers: [Int: AVAudioMixerNode] = [:]
     fileprivate weak var lastSamplerEffect: AVAudioNode?
     private weak var tappedNode: AVAudioNode?
     /// Roving Probe 用: Post-Fader 再現のフェーダー値（席の属性）と MIDI 観測口（design/19）
     let probeGain = ProbeGainCell()
+    /// Roving Probe 用: INST 直後の Trim 倍率
+    let probeTrimGain = ProbeGainCell()
     var midiProbe: MIDIProbeTap?
     private var preRenderObserverToken: Int?
     private weak var observedInstrumentAU: AUAudioUnit?
@@ -316,9 +335,12 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             outputTarget: outputTarget,
             sends: sends,
             outputMixer: outputMixer,
+            trimMixer: trimMixer,
+            faderMixer: faderMixer,
             sendMixers: sendMixers,
             lastSamplerEffect: lastSamplerEffect,
             gain: gain,
+            trimDB: trimDB,
             mute: mute,
             pan: pan,
             solo: solo,
@@ -326,7 +348,8 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             customName: customName,
             explicitPart: explicitPart,
             knobMappings: knobMappings,
-            level: level,
+            levelLeft: levelLeft,
+            levelRight: levelRight,
             peakHold: peakHold,
             clipped: clipped
         )
@@ -338,9 +361,12 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         outputTarget = .master
         sends = [:]
         outputMixer = AVAudioMixerNode()
+        trimMixer = AVAudioMixerNode()
+        faderMixer = AVAudioMixerNode()
         sendMixers = [:]
         lastSamplerEffect = nil
-        level = 0
+        trimDB = 0
+        clearLevels()
         resetPeakHold()
         knobMappings = []
         return contents
@@ -349,6 +375,8 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     fileprivate func adoptContents(_ contents: SlotContents, installTap: Bool) {
         removePreRenderObserver()
         outputMixer = contents.outputMixer
+        trimMixer = contents.trimMixer
+        faderMixer = contents.faderMixer
         sendMixers = contents.sendMixers
         lastSamplerEffect = contents.lastSamplerEffect
         midiFXNodes = contents.midiFXNodes
@@ -358,6 +386,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         outputTarget = contents.outputTarget
         sends = contents.sends
         gain = contents.gain
+        trimDB = contents.trimDB
         mute = contents.mute
         pan = contents.pan
         solo = contents.solo
@@ -365,11 +394,13 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         customName = contents.customName
         explicitPart = contents.explicitPart
         knobMappings = contents.knobMappings
-        level = contents.level
+        levelLeft = contents.levelLeft
+        levelRight = contents.levelRight
         peakHold = contents.peakHold
         clipped = contents.clipped
         installPreRenderObserverIfNeeded()
         applyGain()
+        refreshIsStereo()
         refreshLevelTap(install: installTap)
     }
 
@@ -382,9 +413,23 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         audioFXNodes = []
         focusedNodeID = nil
         lastSamplerEffect = nil
-        level = 0
+        trimDB = 0
+        clearLevels()
         resetPeakHold()
         knobMappings = []
+    }
+
+    private func clearLevels() {
+        levelLeft = 0
+        levelRight = 0
+        refreshIsStereo()
+    }
+
+    /// 終端の出力チャンネル数を見直す（グラフを組み直したとき）
+    fileprivate func refreshIsStereo() {
+        let tail = instrumentNode == nil ? nil : upstreamBeforeOutputMixer()
+        let next = tail.map { $0.numberOfOutputs > 0 && $0.outputFormat(forBus: 0).channelCount >= 2 } ?? false
+        if next != isStereo { isStereo = next }
     }
 
     /// アドレスで AU パラメータを引く。`nodeID` が明示指定されている場合は該当ノードのみから引き、
@@ -417,9 +462,16 @@ final class InstrumentSlot: ObservableObject, Identifiable {
     }
 
     func ingestSampledPeak(_ postFaderPeak: Float) {
+        ingestSampledPeak(left: postFaderPeak, right: postFaderPeak)
+    }
+
+    func ingestSampledPeak(left: Float, right: Float) {
         // 値が変わったときだけ書く（無音アイドルで objectWillChange を空撃ちしない — fix-menu-stability）
-        let nextLevel = AudioMeterMath.nextLevel(current: level, newPeak: postFaderPeak)
-        if nextLevel != level { level = nextLevel }
+        let nextLeft = AudioMeterMath.nextLevel(current: levelLeft, newPeak: left)
+        if nextLeft != levelLeft { levelLeft = nextLeft }
+        let nextRight = AudioMeterMath.nextLevel(current: levelRight, newPeak: right)
+        if nextRight != levelRight { levelRight = nextRight }
+        let postFaderPeak = max(left, right)
         let nextHold = AudioMeterMath.updatedPeakHold(currentHold: peakHold, newPeak: postFaderPeak)
         if nextHold != peakHold { peakHold = nextHold }
         let nextClipped = AudioMeterMath.isClipped(alreadyClipped: clipped, newPeak: postFaderPeak)
@@ -440,41 +492,44 @@ final class InstrumentSlot: ObservableObject, Identifiable {
               target.engine != nil
         else { return }
         target.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-            let peak = AudioMeterMath.peakAmplitude(of: buffer)
+            let peak = AudioMeterMath.stereoPeakAmplitude(of: buffer)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.ingestSampledPeak(peak * self.effectiveGain)
+                let gain = self.meterTapGain
+                self.ingestSampledPeak(left: peak.left * gain.left, right: peak.right * gain.right)
             }
         }
         tappedNode = target
     }
 
+    /// メーター Tap の生ピークを Post-Fader / Post-Pan に直す左右倍率。
+    /// Tap 先が音源そのものなら Trim も掛ける（FX の出力には既に Trim が乗っている — 二重に掛けない）
+    var meterTapGain: (left: Float, right: Float) {
+        let tapsFX = audioFXNodes.last?.avAudioUnit != nil
+        let gain = effectiveLinearGain * (tapsFX ? 1 : trimLinear)
+        let balance = AudioGainMath.panBalance(pan)
+        return (gain * balance.left, gain * balance.right)
+    }
+
     fileprivate func applyGain() {
-        probeGain.value = effectiveGain
-        if outputMixer.engine != nil {
-            outputMixer.outputVolume = 1.0
-            let upstream = upstreamBeforeOutputMixer()
-            if let inst = instrumentNode?.avAudioUnit, inst !== upstream {
-                (inst as? AVAudioMixing)?.volume = 1.0
-                (inst as? AVAudioMixing)?.pan = 0
-            }
-            if let samplerTail = lastSamplerEffect, samplerTail !== upstream {
-                (samplerTail as? AVAudioMixing)?.volume = 1.0
-                (samplerTail as? AVAudioMixing)?.pan = 0
-            }
-            for fx in audioFXNodes {
-                guard let unit = fx.avAudioUnit, unit !== upstream else { continue }
-                (unit as? AVAudioMixing)?.volume = 1.0
-                (unit as? AVAudioMixing)?.pan = 0
-            }
-            if let upstream {
-                (upstream as? AVAudioMixing)?.volume = effectiveGain
-                (upstream as? AVAudioMixing)?.pan = pan
-            }
-        } else if let unit = audioUnit {
-            (unit as? AVAudioMixing)?.volume = effectiveGain
-            (unit as? AVAudioMixing)?.pan = pan
+        let inst = instrumentNode?.avAudioUnit
+        let hasPostFX = inst == nil || upstreamBeforeOutputMixer() !== inst
+        let trim = trimLinear
+        let fader = effectiveLinearGain
+        probeTrimGain.value = trim
+        probeGain.value = hasPostFX ? fader : trim * fader
+
+        outputMixer.outputVolume = 1.0
+        // FX 有り: INST →(trim)→ trimMixer → FX… → faderMixer →(fader / pan)→ outputMixer
+        // FX 無し: INST →(trim × fader / pan)→ outputMixer
+        (inst as? AVAudioMixing)?.volume = hasPostFX ? trim : trim * fader
+        (inst as? AVAudioMixing)?.pan = hasPostFX ? 0 : pan
+        for fx in audioFXNodes {
+            (fx.avAudioUnit as? AVAudioMixing)?.volume = 1.0
+            (fx.avAudioUnit as? AVAudioMixing)?.pan = 0
         }
+        faderMixer.volume = fader
+        faderMixer.pan = pan
     }
 
     /// MIDI バイト列を前段 MIDI FX スタックへ直列に通してから音源（および aumf）へ送る。
@@ -556,11 +611,13 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         let hasRouting = outputTarget != .master || !sends.isEmpty
         if !hasStack {
             guard !drafts.isEmpty || defaultSnapshot != nil || rotoColor != nil
-                || customName != nil || explicitPart != nil || gain != 0.8 || mute || pan != 0 || solo || hasRouting
+                || customName != nil || explicitPart != nil || gain != 0.8
+                || AudioGainMath.persistedTrimDB(trimDB) != nil || mute || pan != 0 || solo || hasRouting
             else { return nil }
             var snap = SlotSnapshot(
                 index: index, componentType: 0, componentSubType: 0,
                 componentManufacturer: 0, name: "", gain: gain, state: nil, knobs: nil)
+            snap.trimDB = AudioGainMath.persistedTrimDB(trimDB)
             snap.mute = mute ? true : nil
             snap.pan = pan
             snap.solo = solo
@@ -587,6 +644,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             state: instrumentNode?.cachedState,
             knobs: knobMappings.isEmpty ? nil : knobMappings
         )
+        snap.trimDB = AudioGainMath.persistedTrimDB(trimDB)
         snap.instrumentNodeID = instrumentNode?.id
         snap.midiFX = midiFXNodes.isEmpty ? nil : midiFXNodes.map { $0.snapshot() }
         snap.audioFX = audioFXNodes.isEmpty ? nil : audioFXNodes.map { $0.snapshot() }
@@ -618,6 +676,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             sendMixers[busIdx]?.outputVolume = lvl
         }
         gain = snap.gain
+        trimDB = AudioGainMath.clampedTrimDB(snap.trimDB ?? 0)
         mute = snap.mute ?? false
         pan = min(1, max(-1, snap.pan ?? 0))
         solo = snap.solo ?? false
@@ -680,7 +739,8 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             savedAt: Date(),
             instrumentNodeID: freshInstID,
             midiFX: freshMIDI,
-            audioFX: freshAudio
+            audioFX: freshAudio,
+            trimDB: AudioGainMath.persistedTrimDB(trimDB)
         )
     }
 
@@ -724,6 +784,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
             audioFXNodes.first(where: { $0.id == fxSnap.id })?.applyState(fxSnap.state)
         }
         gain = draft.gain
+        trimDB = AudioGainMath.clampedTrimDB(draft.trimDB ?? 0)
         knobMappings = draft.knobs ?? []
     }
 
@@ -738,6 +799,7 @@ final class InstrumentSlot: ObservableObject, Identifiable {
         explicitPart = nil
         rotoColor = nil
         gain = 0.8
+        trimDB = 0
         pan = 0
         mute = false
         solo = false
@@ -773,9 +835,12 @@ fileprivate struct SlotContents {
     var outputTarget: AudioOutputTarget
     var sends: [Int: Float]
     var outputMixer: AVAudioMixerNode
+    var trimMixer: AVAudioMixerNode
+    var faderMixer: AVAudioMixerNode
     var sendMixers: [Int: AVAudioMixerNode]
     var lastSamplerEffect: AVAudioNode?
     var gain: Float
+    var trimDB: Float
     var mute: Bool
     var pan: Float
     var solo: Bool
@@ -783,7 +848,8 @@ fileprivate struct SlotContents {
     var customName: String?
     var explicitPart: BandPart?
     var knobMappings: [FaceKnobMapping]
-    var level: Float
+    var levelLeft: Float
+    var levelRight: Float
     var peakHold: Float
     var clipped: Bool
 }
@@ -1077,8 +1143,8 @@ final class InstrumentRack: ObservableObject {
                 domain: "ladyland", code: 12,
                 userInfo: [NSLocalizedDescriptionKey: "renderOffline failed (\(status.rawValue))"])
         }
-        let peak = AudioMeterMath.peakAmplitude(of: buffer)
-        masterStrip.ingestSampledPeak(peak)
+        let peak = AudioMeterMath.stereoPeakAmplitude(of: buffer)
+        masterStrip.ingestSampledPeak(left: peak.left, right: peak.right)
         masterRecorder.captureBuffer(buffer)
         masterProbeBranch.forward(buffer)
         // In-Place Cue は Main の消費者（メーター / WAV / Probe）の**後ろ** = 出力境界でだけ差し替える
@@ -1208,14 +1274,17 @@ final class InstrumentRack: ObservableObject {
         signalProbe.refresh()
     }
 
+    private func detachMixer(_ mixer: AVAudioMixerNode) {
+        guard mixer.engine != nil else { return }
+        engine.disconnectNodeInput(mixer)
+        engine.disconnectNodeOutput(mixer)
+        engine.detach(mixer)
+    }
+
     private func rewireTrackChain(_ slot: InstrumentSlot, format: AVAudioFormat?) {
         slot.refreshLevelTap(install: false)
         guard let instNode = slot.instrumentNode, let instUnit = instNode.avAudioUnit else {
-            if slot.outputMixer.engine != nil {
-                engine.disconnectNodeInput(slot.outputMixer)
-                engine.disconnectNodeOutput(slot.outputMixer)
-                engine.detach(slot.outputMixer)
-            }
+            for mixer in [slot.outputMixer, slot.trimMixer, slot.faderMixer] { detachMixer(mixer) }
             for (_, sm) in slot.sendMixers where sm.engine != nil {
                 engine.detach(sm)
             }
@@ -1225,6 +1294,7 @@ final class InstrumentRack: ObservableObject {
                     engine.detach(u)
                 }
             }
+            slot.refreshIsStereo()
             return
         }
 
@@ -1250,7 +1320,23 @@ final class InstrumentRack: ObservableObject {
         engine.disconnectNodeInput(slot.outputMixer)
         engine.disconnectNodeOutput(slot.outputMixer)
 
+        let hasPostFX = !perSamplerEffects.isEmpty || slot.audioFXNodes.contains { $0.avAudioUnit != nil }
+        for mixer in [slot.trimMixer, slot.faderMixer] {
+            if !hasPostFX {
+                detachMixer(mixer)
+            } else if mixer.engine == nil {
+                engine.attach(mixer)
+            } else {
+                engine.disconnectNodeInput(mixer)
+                engine.disconnectNodeOutput(mixer)
+            }
+        }
+
         var previous: AVAudioNode = instUnit
+        if hasPostFX {
+            engine.connect(previous, to: slot.trimMixer, format: format)
+            previous = slot.trimMixer
+        }
         for sfx in perSamplerEffects {
             engine.connect(previous, to: sfx, format: format)
             previous = sfx
@@ -1261,6 +1347,10 @@ final class InstrumentRack: ObservableObject {
                 previous = u
             }
         }
+        if hasPostFX {
+            engine.connect(previous, to: slot.faderMixer, format: format)
+            previous = slot.faderMixer
+        }
         engine.connect(previous, to: slot.outputMixer, format: format)
         connectStripDownstream(
             outputMixer: slot.outputMixer,
@@ -1269,6 +1359,7 @@ final class InstrumentRack: ObservableObject {
             sendMixers: &slot.sendMixers,
             format: format)
         slot.applyGain()
+        slot.refreshIsStereo()
     }
 
     private func rewireBusChain(_ bus: BusStrip, format: AVAudioFormat?) {
@@ -1295,6 +1386,15 @@ final class InstrumentRack: ObservableObject {
                 engine.connect(previous, to: u, format: format)
                 previous = u
             }
+        }
+        if previous === bus.inputMixer {
+            detachMixer(bus.faderMixer)
+        } else {
+            if bus.faderMixer.engine == nil { engine.attach(bus.faderMixer) }
+            engine.disconnectNodeInput(bus.faderMixer)
+            engine.disconnectNodeOutput(bus.faderMixer)
+            engine.connect(previous, to: bus.faderMixer, format: format)
+            previous = bus.faderMixer
         }
         engine.connect(previous, to: bus.outputMixer, format: format)
         connectStripDownstream(
@@ -1421,9 +1521,9 @@ final class InstrumentRack: ObservableObject {
             floorHandler?(buffer, time)
             recorder.captureBuffer(buffer)
             probeBranch.forward(buffer)
-            let peak = AudioMeterMath.peakAmplitude(of: buffer)
+            let peak = AudioMeterMath.stereoPeakAmplitude(of: buffer)
             DispatchQueue.main.async {
-                self?.masterStrip.ingestSampledPeak(peak)
+                self?.masterStrip.ingestSampledPeak(left: peak.left, right: peak.right)
             }
         }
         floorBurstTapInstalled = true
@@ -1898,6 +1998,9 @@ final class InstrumentRack: ObservableObject {
                 }
             }
             slot.knobMappings = []
+            // Trim は音源ごとの値。復元に失敗して Trim だけ残った空席に別の音源を載せたときも持ち越さない
+            // （復元・draft の経路は装着後に自分の Trim を入れ直す）
+            slot.trimDB = 0
             engine.attach(unit)
             let connectFormat = preparedFormat ?? alignedBusFormat(unit) ?? baseFormat
             let perSamplerFX = ensureSamplerEffects(for: unit)
@@ -2155,6 +2258,7 @@ final class InstrumentRack: ObservableObject {
             slot.allNotesOff()
             withEngineGraphMutation { baseFormat in
                 slot.setInstrumentNode(nil, lastSamplerFX: nil)
+                slot.trimDB = 0
                 rewireTrackChain(slot, format: baseFormat)
                 removeSamplerEffects(for: oldInst?.avAudioUnit)
                 if let u = oldInst?.avAudioUnit, u.engine != nil {
@@ -2339,16 +2443,12 @@ final class InstrumentRack: ObservableObject {
         guard !oldNodes.isEmpty else { return }
         slot.stashDraft()
         slot.allNotesOff()
-        let oldOutputMixer = slot.outputMixer
+        let oldMixers = [slot.outputMixer, slot.trimMixer, slot.faderMixer]
         let oldSendMixers = Array(slot.sendMixers.values)
 
         withEngineGraphMutation { _ in
             slot.detachAll()
-            if oldOutputMixer.engine != nil {
-                engine.disconnectNodeInput(oldOutputMixer)
-                engine.disconnectNodeOutput(oldOutputMixer)
-                engine.detach(oldOutputMixer)
-            }
+            for mixer in oldMixers { detachMixer(mixer) }
             for sm in oldSendMixers where sm.engine != nil {
                 engine.disconnectNodeInput(sm)
                 engine.disconnectNodeOutput(sm)
@@ -2389,17 +2489,13 @@ final class InstrumentRack: ObservableObject {
 
     private func tearDownSlotContentsWithoutStashing(_ slot: InstrumentSlot) {
         let oldNodes = slot.allNodes
-        let oldOutputMixer = slot.outputMixer
+        let oldMixers = [slot.outputMixer, slot.trimMixer, slot.faderMixer]
         let oldSendMixers = Array(slot.sendMixers.values)
-        guard !oldNodes.isEmpty || oldOutputMixer.engine != nil || !oldSendMixers.isEmpty else { return }
+        guard !oldNodes.isEmpty || oldMixers.contains { $0.engine != nil } || !oldSendMixers.isEmpty else { return }
         slot.allNotesOff()
         withEngineGraphMutation { _ in
             slot.detachAll()
-            if oldOutputMixer.engine != nil {
-                engine.disconnectNodeInput(oldOutputMixer)
-                engine.disconnectNodeOutput(oldOutputMixer)
-                engine.detach(oldOutputMixer)
-            }
+            for mixer in oldMixers { detachMixer(mixer) }
             for sm in oldSendMixers where sm.engine != nil {
                 engine.disconnectNodeInput(sm)
                 engine.disconnectNodeOutput(sm)
@@ -2825,8 +2921,9 @@ extension InstrumentRack: SignalProbeHost {
             guard let tap = probeSlot(track)?.midiProbe else { return .unavailable }
             return .midi(tap, code: MIDIProbeTap.instrumentInput)
         case .trackInstrumentOutput(let track):
-            guard let unit = probeSlot(track)?.instrumentNode?.avAudioUnit else { return .unavailable }
-            return .renderNotify(unit, gain: nil)
+            guard let slot = probeSlot(track), let unit = slot.instrumentNode?.avAudioUnit
+            else { return .unavailable }
+            return .renderNotify(unit, gain: slot.probeTrimGain)
         case .trackAudioFXOutput(let track, let node):
             guard let unit = probeSlot(track)?.audioFXNodes.first(where: { $0.id == node })?.avAudioUnit
             else { return .unavailable }

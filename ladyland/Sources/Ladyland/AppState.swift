@@ -2361,6 +2361,14 @@ final class AppState: ObservableObject {
         scheduleAutosave()  // [常時保存 28] 音量（ドラッグはデバウンスが畳む）
     }
 
+    /// INST 出口の Trim（dB）を設定する（Compose カード / チェーンバー / Track 面）
+    func setTrim(_ slot: InstrumentSlot, to db: Float) {
+        let next = AudioGainMath.clampedTrimDB(db)
+        guard next != slot.trimDB else { return }
+        slot.trimDB = next
+        scheduleAutosave()  // [常時保存] INST Trim（ドラッグはデバウンスが畳む）
+    }
+
     /// 顔つまみ割当の変更を反映する（割当 UI から呼ぶ）
     func knobMappingsChanged() {
         updateRouting()
