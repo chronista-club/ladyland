@@ -18,7 +18,7 @@ enum AudioUnitLoading {
         // プロセス内登録の自作音源は hosting service から見えない。
         let builtIn = [
             LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription,
-            LadyMultiSampler.registeredDescription,
+            LadyMultiSampler.registeredDescription, LadyRed.registeredDescription,
         ].contains {
             $0.componentType == description.componentType
                 && $0.componentSubType == description.componentSubType
@@ -897,6 +897,8 @@ final class InstrumentRack: ObservableObject {
     let masterStrip = MasterStrip()
 
     var onInstrumentStateChanged: (() -> Void)?
+    /// 楽器がパラメータの中身を差し替えた（絶対値ノブのピックアップを仕切り直す合図）
+    var onInstrumentProjected: ((AUAudioUnit) -> Void)?
 
     @Published private(set) var selected = 0
     @Published private(set) var activeStrip: MixStripTarget = .track(0)
@@ -911,7 +913,7 @@ final class InstrumentRack: ObservableObject {
     private static var builtInInstruments: [InstrumentComponent] {
         [
             LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
-            LadyMultiSampler.catalogEntry,
+            LadyMultiSampler.catalogEntry, LadyRed.catalogEntry,
         ]
     }
 
@@ -1031,6 +1033,7 @@ final class InstrumentRack: ObservableObject {
         LadyFM.register()
         LadySampler.register()
         LadyMultiSampler.register()
+        LadyRed.register()
         refreshCatalog()
 
         NotificationCenter.default
@@ -2049,6 +2052,17 @@ final class InstrumentRack: ObservableObject {
         if let synth = unit.auAudioUnit as? BuiltinSynthAU {
             synth.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+        }
+        if let red = unit.auAudioUnit as? LadyRed {
+            red.onStateChanged = { [weak self] in
+                Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+            red.onProjected = { [weak self, weak red] in
+                guard let red else { return }
+                // 画面からの切替は同期で知らせる — 先に積まれたノブの CC が新しい Slot へ飛び込まないように
+                if Thread.isMainThread { MainActor.assumeIsolated { self?.onInstrumentProjected?(red) } }
+                else { Task { @MainActor in self?.onInstrumentProjected?(red) } }
             }
         }
         if let multi = unit.auAudioUnit as? LadyMultiSampler {

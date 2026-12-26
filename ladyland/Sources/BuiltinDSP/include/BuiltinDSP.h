@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include "LLMultiSampler.h"  // Finger Sampler 50 の核（umbrella に載せる）
+#include "LLRed.h"           // Lady Red の核
 #ifdef __cplusplus
 extern "C" {
 #endif

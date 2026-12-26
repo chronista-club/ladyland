@@ -701,6 +701,13 @@ final class FaceKnobController {
         pickup.reset()
     }
 
+    /// 楽器が自分のパラメータの中身を差し替えた（Lady Red の Slot 切替・プリセット）。
+    /// 掴んだままだと次の CC で新しい値がノブの物理位置へ飛ぶので、その楽器を指していれば仕切り直す
+    func restartPickup(for audioUnit: AUAudioUnit) {
+        guard strip?.stackPluginNodes.contains(where: { $0.auAudioUnit === audioUnit }) == true else { return }
+        pickup.reset()
+    }
+
     /// ノブストリップ表示用のピックアップ状態（cc = Ctrl 番号）。
     /// knobValue = 最後に受けた物理ノブ位置 0-1 — 未キャッチのゴースト針に使う
     func pickupState(cc: Int) -> (engaged: Bool, knobValue: Double?) {
