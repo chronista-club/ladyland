@@ -31,7 +31,7 @@ struct PluginChainBarView: View {
                         canMoveLater: idx < slot.midiFXNodes.count - 1,
                         onMoveEarlier: { appState.moveMIDIFX(in: slot, from: idx, to: idx - 1) },
                         onMoveLater: { appState.moveMIDIFX(in: slot, from: idx, to: idx + 1) },
-                        insertCatalog: appState.rack.midiFXCatalog,
+                        insertCatalog: { appState.rack.midiFXCatalog },
                         onInsertBefore: { comp in appState.insertMIDIFX(comp, into: slot, at: idx) },
                         onInsertAfter: { comp in appState.insertMIDIFX(comp, into: slot, at: idx + 1) }
                     )
@@ -41,7 +41,7 @@ struct PluginChainBarView: View {
                 if !isPerformanceLocked {
                     addPluginMenu(
                         title: language.text("+ MIDI FX", "+ MIDI FX", "+ MIDI-FX"),
-                        catalog: appState.rack.midiFXCatalog,
+                        catalog: { appState.rack.midiFXCatalog },
                         emptyHint: language.text("No MIDI FX Installed", "MIDI FX なし", "Keine MIDI-FX installiert")
                     ) { comp in
                         appState.insertMIDIFX(comp, into: slot)
@@ -56,7 +56,7 @@ struct PluginChainBarView: View {
                 } else if !isPerformanceLocked {
                     addPluginMenu(
                         title: language.text("+ Instrument", "+ 音源", "+ Instrument"),
-                        catalog: appState.rack.catalog,
+                        catalog: { appState.rack.catalog },
                         emptyHint: language.text("No Instruments", "音源なし", "Keine Instrumente"),
                         emphasized: true
                     ) { comp in
@@ -79,7 +79,7 @@ struct PluginChainBarView: View {
                         canMoveLater: idx < slot.audioFXNodes.count - 1,
                         onMoveEarlier: { appState.moveAudioFX(in: slot, from: idx, to: idx - 1) },
                         onMoveLater: { appState.moveAudioFX(in: slot, from: idx, to: idx + 1) },
-                        insertCatalog: appState.rack.audioFXCatalog,
+                        insertCatalog: { appState.rack.audioFXCatalog },
                         onInsertBefore: { comp in appState.insertAudioFX(comp, into: slot, at: idx) },
                         onInsertAfter: { comp in appState.insertAudioFX(comp, into: slot, at: idx + 1) }
                     )
@@ -89,7 +89,7 @@ struct PluginChainBarView: View {
                 if !isPerformanceLocked {
                     addPluginMenu(
                         title: language.text("+ Audio FX", "+ Audio FX", "+ Audio-FX"),
-                        catalog: appState.rack.audioFXCatalog,
+                        catalog: { appState.rack.audioFXCatalog },
                         emptyHint: language.text("No Audio FX Installed", "Audio FX なし", "Keine Audio-FX installiert")
                     ) { comp in
                         appState.insertAudioFX(comp, into: slot)
@@ -213,7 +213,7 @@ struct PluginChainBarView: View {
         canMoveLater: Bool,
         onMoveEarlier: @escaping () -> Void,
         onMoveLater: @escaping () -> Void,
-        insertCatalog: [InstrumentComponent],
+        insertCatalog: @escaping @MainActor () -> [InstrumentComponent],
         onInsertBefore: @escaping (InstrumentComponent) -> Void,
         onInsertAfter: @escaping (InstrumentComponent) -> Void
     ) -> some View {
@@ -269,7 +269,7 @@ struct PluginChainBarView: View {
         .contextPopUpMenu {
             pluginChipMenuItems(
                 node: node,
-                insertCatalog: insertCatalog,
+                insertCatalog: insertCatalog(),
                 onInsertBefore: onInsertBefore, onInsertAfter: onInsertAfter,
                 onMoveEarlier: canMoveEarlier ? onMoveEarlier : nil,
                 onMoveLater: canMoveLater ? onMoveLater : nil)
@@ -310,7 +310,7 @@ struct PluginChainBarView: View {
     /// メーカー別 2 段のカタログ（AppKit NSMenu。展開中の再描画で二段目が閉じない）
     private func addPluginMenu(
         title: String,
-        catalog: [InstrumentComponent],
+        catalog: @escaping @MainActor () -> [InstrumentComponent],
         emptyHint: String,
         emphasized: Bool = false,
         onPick: @escaping @MainActor (InstrumentComponent) -> Void
@@ -326,7 +326,7 @@ struct PluginChainBarView: View {
                     .fill(theme.surfaceBgSubtle)
             )
             .fixedSize()
-            .popUpMenu { PluginCatalogMenu.items(catalog, emptyHint: emptyHint, onPick: onPick) }
+            .popUpMenu { PluginCatalogMenu.items(catalog(), emptyHint: emptyHint, onPick: onPick) }
     }
 
     private var outputTitle: String {

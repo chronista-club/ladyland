@@ -8,6 +8,7 @@ struct LeftCatalogPeekView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @EnvironmentObject private var appState: AppState
+    @ObservedObject var rack: InstrumentRack
 
     let isPerformanceLocked: Bool
 
@@ -18,7 +19,7 @@ struct LeftCatalogPeekView: View {
         if appState.isMasterStripFocused {
             return .master
         }
-        switch appState.rack.activeStrip {
+        switch rack.activeStrip {
         case .track(let idx):
             return .track(idx)
         case .bus(let idx):
@@ -28,9 +29,9 @@ struct LeftCatalogPeekView: View {
 
     private var sections: [CatalogVendorSection] {
         PluginCatalogBrowserModel.filterAndGroup(
-            instruments: appState.rack.catalog,
-            midiFX: appState.rack.midiFXCatalog,
-            audioFX: appState.rack.audioFXCatalog,
+            instruments: rack.catalog,
+            midiFX: rack.midiFXCatalog,
+            audioFX: rack.audioFXCatalog,
             filter: selectedFilter,
             query: searchQuery
         )
@@ -43,6 +44,24 @@ struct LeftCatalogPeekView: View {
                     .font(LadylandFont.deskHeading)
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if !isPerformanceLocked {
+                    Button {
+                        rack.refreshCatalog()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(theme.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgSubtle))
+                            .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                    }
+                    .buttonStyle(.plain)
+                    .help(language.text(
+                        "Rescan installed Audio Units",
+                        "インストール済みプラグインを再スキャン",
+                        "Installierte Audio Units neu scannen"
+                    ))
+                }
                 Text("→ \(activeTarget.shortLabel)")
                     .font(LadylandFont.captionNumber)
                     .foregroundColor(theme.brandPrimary)

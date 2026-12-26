@@ -8,6 +8,7 @@
 //! 自作楽器は記述も名前も分かっているので、一覧の到着を待たずにカタログへ足す。
 
 import AVFoundation
+import Combine
 import Testing
 
 @testable import Ladyland
@@ -72,5 +73,43 @@ struct CatalogRegistrationTests {
         let catalog = InstrumentRack().catalog
         #expect(catalog.filter { $0.name == LadySynth.displayName }.count == 1)
         #expect(catalog.filter { $0.name == LadySampler.displayName }.count == 1)
+    }
+
+    @Test("起動後に追加された AU が通知と refreshCatalog で既存の rack.catalog に現れ、変化なし再スキャンは発火しない")
+    func hotReloadPicksUpNewlyRegisteredAUAndSkipsNoOpPublish() async throws {
+        let subtype: OSType = 0x686F7431 // 'hot1'
+        let rack = InstrumentRack()
+        #expect(!rack.catalog.contains { $0.description.componentSubType == subtype })
+
+        // 自作楽器の非同期到着を一度落ち着かせてから、変化なし再スキャンが無発火であることを確かめる
+        for _ in 0..<100 where !PluginCatalog.instruments().contains(where: { $0.name == LadySynth.displayName }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        rack.refreshCatalog()
+        var fires = 0
+        let cancellable = rack.objectWillChange.sink { _ in fires += 1 }
+        defer { cancellable.cancel() }
+        rack.refreshCatalog()
+        #expect(fires == 0, "カタログに変化がない再スキャンで objectWillChange を空撃ちしない")
+
+        // ラック生成後に新しい AU を登録すると、再起動なしで既存 rack.catalog に届く
+        AUAudioUnit.registerSubclass(
+            TestInstrumentAU.self,
+            as: AudioComponentDescription(
+                componentType: kAudioUnitType_MusicDevice,
+                componentSubType: subtype,
+                componentManufacturer: TestInstrumentAU.manufacturer,
+                componentFlags: 0,
+                componentFlagsMask: 0
+            ),
+            name: "Ladyland Hot Reload Test",
+            version: 1
+        )
+
+        for _ in 0..<150 where !rack.catalog.contains(where: { $0.description.componentSubType == subtype }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(rack.catalog.contains { $0.description.componentSubType == subtype })
+        #expect(fires >= 1)
     }
 }
