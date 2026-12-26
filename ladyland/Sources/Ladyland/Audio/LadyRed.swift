@@ -247,6 +247,8 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
     var onProjected: (() -> Void)?
     /// ノブのドラッグと自動化は、止まってから 1 回だけ保存を頼む（保存は全席の `fullState` を読む重い仕事）
     private var polledRevision: UInt64 = 0
+    /// 値が動き続けている長さ（100ms 単位）。30 秒続いたら途中でも 1 回保存する
+    private var restlessPolls = 0
 
     override init(componentDescription: AudioComponentDescription,
                   options: AudioComponentInstantiationOptions = []) throws {
@@ -464,7 +466,11 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
 
     private func pollStateChanges() {
         let revision = LLRedRevision(kernel)
-        if revision == polledRevision { flushStateChanges() } else { polledRevision = revision }
+        restlessPolls = revision == polledRevision ? 0 : restlessPolls + 1
+        polledRevision = revision
+        guard restlessPolls == 0 || restlessPolls >= 300 else { return }
+        restlessPolls = 0
+        flushStateChanges()
     }
     private func flushStateChanges() {
         let revision = LLRedRevision(kernel)

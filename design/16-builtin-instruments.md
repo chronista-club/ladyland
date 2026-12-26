@@ -129,7 +129,7 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。Nord Lead 1 / 2X の硬い 2-Osc 
 
 `setFocusedSlot` は核のフォーカスを替えてから 39 個へ新しい Slot の値を書き、observer（ROTO のモーターなど）へ知らせる。この区間、**投影しているスレッドからの**書き戻しだけを核が捨てる。別スレッドの本物の編集は通る。続けて `onProjected` が、この楽器を指す Keystage などの絶対値ノブのピックアップを仕切り直す（掴んだままだと新しい値がノブの物理位置へ飛ぶ）。
 
-保存の知らせは、ノブと自動化では値が止まってから 1 回だけ出す。Slot・プリセットの操作は即時。
+保存の知らせは、ノブと自動化では値が止まってから 1 回だけ出す（動き続ける間は 30 秒に 1 回）。Slot・プリセットの操作は即時。
 
 `fullState` は `ladyRedVersion` / `selectedPreset` / `focusedSlot` / `ladyRedSlots`（4 枚ぶんの on/off・ラベル・全値・0 でない Δ）。欠けた値は初期値で埋め、全 Slot が off の保存は A を点ける。
 

@@ -2059,7 +2059,10 @@ final class InstrumentRack: ObservableObject {
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
             }
             red.onProjected = { [weak self, weak red] in
-                Task { @MainActor in if let red { self?.onInstrumentProjected?(red) } }
+                guard let red else { return }
+                // 画面からの切替は同期で知らせる — 先に積まれたノブの CC が新しい Slot へ飛び込まないように
+                if Thread.isMainThread { MainActor.assumeIsolated { self?.onInstrumentProjected?(red) } }
+                else { Task { @MainActor in self?.onInstrumentProjected?(red) } }
             }
         }
         if let multi = unit.auAudioUnit as? LadyMultiSampler {

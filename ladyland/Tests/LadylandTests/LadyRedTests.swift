@@ -3,6 +3,7 @@
 
 import AVFoundation
 import AppKit
+import BuiltinDSP
 import SwiftUI
 import Testing
 
@@ -490,17 +491,26 @@ struct LadyRedSlotMorphTests {
         #expect(before == after)
     }
 
-    @Test("投影の間、他のスレッドの編集は通り、値は Slot を越えない")
-    func concurrentEdits() async throws {
-        let red = try Rig().red
-        for slot in 0..<LadyRed.slotCount { red.setFocusedSlot(slot); red.setValue(.resonance, Float(slot) * 0.2) }
-        let resonance = (0..<LadyRed.slotCount).map { red.value(.resonance, slot: $0) }
-        let cutoff = try #require(red.parameterTree?.parameter(withAddress: 0))
-        let writer = Task.detached { for i in 0..<20000 { cutoff.value = 1000 + Float(i % 100) }; cutoff.value = 4321 }
-        for i in 0..<400 { red.setFocusedSlot(i % LadyRed.slotCount) }
-        await writer.value
-        #expect(red.value(.cutoff) == 4321)
-        #expect((0..<LadyRed.slotCount).map { red.value(.resonance, slot: $0) } == resonance)
+    @Test("投影の間は、投影しているスレッドの書き戻しだけを捨てる")
+    func projectionGuard() {
+        let kernel = LLRedCreate()!
+        defer { LLRedDestroy(kernel) }
+        let resonance = UInt32(LadyRedParameter.resonance.rawValue)
+        func writeFromOtherThread(_ value: Float) {
+            let done = DispatchSemaphore(value: 0)
+            let address = UInt(bitPattern: kernel)
+            Thread { LLRedSetFocusedParameter(OpaquePointer(bitPattern: address)!, resonance, value); done.signal() }.start()
+            done.wait()
+        }
+        LLRedSetFocusedParameter(kernel, resonance, 0.1)
+        LLRedBeginProjection(kernel)
+        LLRedSetFocusedParameter(kernel, resonance, 0.9)
+        #expect(LLRedFocusedParameter(kernel, resonance) == 0.1)
+        writeFromOtherThread(0.5)
+        #expect(LLRedFocusedParameter(kernel, resonance) == 0.5)
+        LLRedEndProjection(kernel)
+        LLRedSetFocusedParameter(kernel, resonance, 0.7)
+        #expect(LLRedFocusedParameter(kernel, resonance) == 0.7)
     }
 
     @MainActor @Test("Slot を替えたら、掴んでいた絶対値ノブは仕切り直す")
@@ -518,13 +528,10 @@ struct LadyRedSlotMorphTests {
         knobs.focus(slot)
         var projected = 0
         rack.onInstrumentProjected = { knobs.restartPickup(for: $0); projected += 1 }
-        for _ in 0..<100 where projected == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        projected = 0
         knobs.handle(knob: 0, value127: 13)
         #expect(knobs.pickupState(cc: 0).engaged)
         red.setFocusedSlot(1)
-        for _ in 0..<100 where projected == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(projected == 1)
+        #expect(projected == 1, "切替と同時に知らせる（次の CC より先）")
         knobs.handle(knob: 0, value127: 14)
         #expect(abs(red.value(.resonance) - 0.9) < 1e-5, "ノブの物理位置へ飛ばない")
     }
