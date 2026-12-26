@@ -115,7 +115,7 @@ struct MixerStrip: View {
                     fader(height: geo.size.height)
                     LevelBar(
                         levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo,
-                        height: geo.size.height, barWidth: 5)
+                        height: geo.size.height, barWidth: 7, gap: 2)
                 }
                 .frame(maxWidth: .infinity)
             }
