@@ -27,6 +27,8 @@ unit / transport 回帰を実行し、その後 `scripts/test-matrix.sh` のフ�
 - ROTO fixture のビルドには Homebrew の `rustup`（`/opt/homebrew/bin`）と Python 3 が必要。
   上流の `rust-toolchain.toml` の版（現在 `1.96.0`）を `rustup run --install` で用意して Cargo を呼ぶ。
   グローバルの既定 toolchain や、対話シェルの mise / cargo shim に依存しない。
+- Lady Red の Rust 核（`ladyland/rust-dsp/`）は `scripts/build-rust-dsp.sh` が `cargo` でビルドする。workflow の専用ステップが
+  すべての `swift build` / `swift test` より先に回す。外部クレートは無いのでネットワークは使わない。
 
 ## ROTO の隔離結合テスト
 

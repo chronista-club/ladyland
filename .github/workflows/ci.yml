@@ -48,7 +48,13 @@ jobs:
 
       # Homebrew の rustup を使う。対話シェルの mise / cargo shim に依存しない。
       - name: Rustup を PATH に追加
-        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Lady Red の核。以降の swift build / swift test はすべてこの .a をリンクする
+      - name: Rust 核（lady_red_dsp）
+        run: ./scripts/build-rust-dsp.sh
 
       # SDK の固定 checkout から fake server を作り、通常は無効な transport 回帰も必ず実行する。
       # nativeMIDI=false / テストごとの一時 state。実機・常駐 daemon は使わない。

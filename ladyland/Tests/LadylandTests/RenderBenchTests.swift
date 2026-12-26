@@ -240,11 +240,12 @@ struct RenderBenchTests {
         Self.report(fm ? "Lady FM（16 voice 同時発音）" : "Lady MPE（16 voice 同時発音）", results)
     }
 
-    // MARK: - A-3: Lady Red（Slot を重ねる 4 本立て）
+    // MARK: - A-3: Lady Red（Slot 重ねと Wavetable）
 
     /// (名前, プリセット, 押す鍵の数)。3 枚重ねの和音が普段、16 音は 1 音 = Slot の数だけボイスを使う
     @Test("Lady Red — Slot 重ね", arguments: [
         ("red 3 slot×3 音", 0, 3), ("red 3 slot×16 音", 0, 16), ("red 1 slot×16 音 Uni×4", 1, 16), ("red 4 slot×16 音", 5, 16),
+        ("red WT 3 slot×3 音", 6, 3), ("red WT 2 slot×16 音", 7, 16),
     ])
     func redWorstCase(label: String, preset: Int, notes: Int) throws {
         var results: [BenchResult] = []

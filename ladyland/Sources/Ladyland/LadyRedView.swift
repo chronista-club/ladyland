@@ -51,6 +51,8 @@ struct LadyRedSnapshot: Equatable {
     func delta(_ source: LadyRedMorphSource, _ id: LadyRedParameter) -> Double {
         Double(morph[source.rawValue][id.rawValue])
     }
+    /// どちらかの OSC が Wavetable を鳴らしている（表と位置が音に効く）
+    var usesWavetable: Bool { choice(.osc1Wave) == 4 || choice(.osc2Wave) == 5 }
     var hasMorph: Bool { morph.contains { $0.contains { $0 != 0 } } }
     /// いま動いている実効位置。Morph が効いていなければ nil（白いドットを出さない）
     func moving(_ id: LadyRedParameter) -> Double? {
@@ -101,7 +103,12 @@ struct LadyRedView: View {
     @State private var snap = LadyRedSnapshot()
     /// アーム中の Morph ソース。ノブのドラッグが Δ の編集になる
     @State private var armed: LadyRedMorphSource?
+    /// 文字を出すか。隠しても枠は残すので、ノブの位置は動かない
+    @AppStorage(LadyRedView.showLabelsStorageKey) private var showLabels = true
+    @State private var glow = LadyRedTouchGlow()
     private let poll = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    static let showLabelsStorageKey = "ladyland.ladyRed.showLabels"
 
     init(synth: LadyRed, armed: LadyRedMorphSource? = nil) {
         self.synth = synth
@@ -124,8 +131,13 @@ struct LadyRedView: View {
 
     private func refresh() {
         let next = LadyRedSnapshot(synth)
+        var lit = glow
+        lit.observe(from: snap, to: next, at: ProcessInfo.processInfo.systemUptime)
+        if lit != glow { glow = lit }
         if next != snap { snap = next }
     }
+    /// 常に出ている文字。隠すときも場所は空けておく
+    private func caption(_ text: some View) -> some View { text.opacity(showLabels ? 1 : 0) }
     private func edit(_ change: () -> Void) { change(); refresh() }
 
     private var panel: some View {
@@ -151,32 +163,40 @@ struct LadyRedView: View {
             Capsule().fill(RedInk.crimson).frame(width: 5, height: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text("LADY RED").font(.system(size: 17, weight: .heavy)).tracking(1.5).foregroundColor(theme.textPrimary)
-                Text("4-SLOT VIRTUAL ANALOG · FM").font(LadylandFont.chip).foregroundColor(theme.textTertiary)
+                caption(Text("4-SLOT ANALOG · FM · WAVETABLE").font(LadylandFont.chip).foregroundColor(theme.textTertiary))
             }
             .fixedSize()
-            Menu {
-                ForEach(Array(LadyRedPreset.factory.enumerated()), id: \.offset) { index, preset in
-                    Button(preset.name) { edit { synth.applyPreset(index) } }
+            Text(LadyRedPreset.factory[snap.preset].name).font(LadylandFont.deskCaption).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .withPopUpMenuIndicator()
+                .padding(.horizontal, 8)
+                .frame(width: 200, height: 26)
+                .background(theme.surfaceBgEmphasis, in: RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                .popUpMenu(help: language.text("Preset", "プリセット", "Klangprogramm")) {
+                    LadyRedPreset.factory.enumerated().map { index, preset in
+                        .action(preset.name, checked: index == snap.preset) { edit { synth.applyPreset(index) } }
+                    }
                 }
-            } label: {
-                Text(LadyRedPreset.factory[snap.preset].name).font(LadylandFont.deskCaption)
-            }
-            .menuStyle(.borderlessButton)
-            .padding(.horizontal, 8)
-            .frame(width: 212, height: 26)
-            .background(theme.surfaceBgEmphasis, in: RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
-            .accessibilityLabel(language.text("Preset", "プリセット", "Klangprogramm"))
-            VStack(alignment: .leading, spacing: 1) {
+            caption(VStack(alignment: .leading, spacing: 1) {
                 Text(String(format: "%.1f kHz", snap.rate / 1000))
                 Text(language.text("\(snap.live.activeVoices) voices", "\(snap.live.activeVoices) ボイス",
                                    "\(snap.live.activeVoices) Stimmen"))
-            }
+            })
             .font(LadylandFont.chip.monospacedDigit())
             .foregroundColor(theme.textSecondary)
             .frame(width: 58, alignment: .leading)
             Spacer(minLength: 0)
-            Text("SLOTS").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary)
+            caption(Text("SLOTS").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary).fixedSize())
             HStack(spacing: 5) { ForEach(0..<LadyRed.slotCount, id: \.self, content: slotButton) }
+            Toggle(isOn: $showLabels) {
+                Label(language.text("Text", "テキスト", "Text"), systemImage: "textformat")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .fixedSize()
+            .help(language.text("Show / hide the panel text without shifting layout. Hidden, only the knob you touch shows its value",
+                                "パネルの文字を表示 / 非表示（要素の位置は変わりません）。隠すと、触ったノブの値だけが浮かびます",
+                                "Text ein- / ausblenden ohne Layout-Verschiebung. Ausgeblendet zeigt nur der berührte Regler seinen Wert"))
         }
         .frame(height: 36)
     }
@@ -226,7 +246,7 @@ struct LadyRedView: View {
 
     private var morphBar: some View {
         HStack(spacing: 6) {
-            Text("MORPH ASSIGN:").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary)
+            caption(Text("MORPH ASSIGN:").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary))
             ForEach(LadyRedMorphSource.allCases, id: \.self) { source in
                 let active = armed == source, ink = RedInk.source(source)
                 Button { armed = active ? nil : source } label: {
@@ -250,7 +270,7 @@ struct LadyRedView: View {
             } ?? "")
             .font(LadylandFont.chip).foregroundColor(theme.textSecondary).lineLimit(1)
             Spacer(minLength: 0)
-            Text("Wheel").font(LadylandFont.chip).foregroundColor(theme.textSecondary)
+            caption(Text("Wheel").font(LadylandFont.chip).foregroundColor(theme.textSecondary))
             Slider(value: Binding(get: { snap.live.wheel }, set: { value in edit { synth.setWheel(value) } }), in: 0...1)
                 .controlSize(.mini)
                 .tint(RedInk.source(.wheel))
@@ -282,10 +302,34 @@ struct LadyRedView: View {
     }
     private var osc1: some View {
         module("OSCILLATOR 1", width: 142) {
-            HStack { Spacer(minLength: 0); knob(.osc1PW, "PW", size: 48); Spacer(minLength: 0) }
+            HStack(spacing: 0) {
+                knob(.osc1PW, "PW", size: 48)
+                knob(.wtPos, "WT Pos", size: 48).opacity(snap.usesWavetable ? 1 : 0.4)
+            }
             Spacer(minLength: 0)
-            chips(.osc1Wave, ["SAW", "PUL", "TRI", "SIN"])
+            tablePicker
+            glyphChips(.osc1Wave)
         }
+    }
+    /// 両 OSC が共有する表。どちらも Wavetable でなければ押せない
+    private var tablePicker: some View {
+        let names = LadyRedParameter.wtTable.choices ?? [], selected = snap.choice(.wtTable)
+        return HStack(spacing: 5) {
+            LadyRedGlyph.wavetable.stroke(theme.textSecondary, lineWidth: 1).frame(width: 14, height: 11)
+            Text(names[selected]).font(LadylandFont.chipHeading).foregroundColor(theme.textPrimary).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .withPopUpMenuIndicator()
+        .padding(.horizontal, 6)
+        .frame(height: 20)
+        .background(theme.surfaceBgEmphasis, in: RoundedRectangle(cornerRadius: 3))
+        .popUpMenu(help: LadyRedParameter.wtTable.label(language)) {
+            names.enumerated().map { index, name in
+                .action(name, checked: index == selected) { edit { synth.setValue(.wtTable, Float(index)) } }
+            }
+        }
+        .disabled(!snap.usesWavetable)
+        .opacity(snap.usesWavetable ? 1 : 0.4)
     }
     private var osc2: some View {
         module("OSCILLATOR 2 & INTERMOD", width: 350) {
@@ -298,7 +342,7 @@ struct LadyRedView: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                chips(.osc2Wave, ["SAW", "PUL", "TRI", "SIN", "NOISE"])
+                glyphChips(.osc2Wave)
                 chips(.unison, ["Uni ×1", "×2", "×4"]).frame(width: 118)
             }
             HStack(spacing: 4) {
@@ -313,7 +357,7 @@ struct LadyRedView: View {
         module("LFO 1", width: nil) {
             HStack { Spacer(minLength: 0); knob(.lfoRate, "Rate"); knob(.lfoAmount, "Amount"); Spacer(minLength: 0) }
             Spacer(minLength: 0)
-            chips(.lfoWave, ["TRI", "SAW", "PUL", "S&H"])
+            glyphChips(.lfoWave)
             chips(.lfoDest, ["PITCH", "FILT", "PW", "FM"])
         }
     }
@@ -328,7 +372,7 @@ struct LadyRedView: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                chips(.filterMode, ["12 LP", "24 LP", "BP", "HP", "NOTCH"])
+                glyphChips(.filterMode)
                 toggle(.velToFilter, "VEL→F").frame(width: 58)
             }
         }
@@ -354,7 +398,7 @@ struct LadyRedView: View {
             EnvelopeShape(a: snap.base(.aAttack), d: snap.base(.aDecay), s: snap.base(.aSustain), r: snap.base(.aRelease))
                 .stroke(RedInk.bright, lineWidth: 1.5).frame(height: 24)
             HStack(spacing: 6) {
-                Text(language.text("OCTAVE", "オクターブ", "OKTAVE")).font(LadylandFont.chip).foregroundColor(theme.textTertiary)
+                caption(Text(language.text("OCTAVE", "オクターブ", "OKTAVE")).font(LadylandFont.chip).foregroundColor(theme.textTertiary))
                 chips(.slotOctave, ["-2", "-1", "0", "+1", "+2"])
             }
         }
@@ -363,11 +407,11 @@ struct LadyRedView: View {
     private func module(_ title: String, trailing: String = "", width: CGFloat?,
                         @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            caption(HStack {
                 Text(title).foregroundColor(theme.textSecondary)
                 Spacer(minLength: 4)
                 Text(trailing).foregroundColor(RedInk.bright)
-            }
+            })
             .font(LadylandFont.chipBold).lineLimit(1)
             content()
         }
@@ -382,7 +426,8 @@ struct LadyRedView: View {
     // MARK: - 部品
 
     private func knob(_ id: LadyRedParameter, _ title: String, size: CGFloat = 38) -> some View {
-        LadyRedKnob(id: id, title: title, size: size, snap: snap, armed: armed) { value in
+        LadyRedKnob(id: id, title: title, size: size, snap: snap, armed: armed,
+                    showsText: showLabels || glow.isLit(id)) { value in
             edit {
                 if let armed { synth.setMorph(armed, id, Float(value)) } else { synth.setValue(id, id.physical(value)) }
             }
@@ -395,21 +440,39 @@ struct LadyRedView: View {
         let selected = snap.choice(id)
         return HStack(spacing: 2) {
             ForEach(names.indices, id: \.self) { index in
-                chip(names[index], on: index == selected) { synth.setValue(id, id.range.lowerBound + Float(index)) }
+                chip(on: index == selected) { synth.setValue(id, id.range.lowerBound + Float(index)) } label: { Text(names[index]) }
                     .accessibilityLabel("\(id.label(language)) \(id.choices?[index] ?? names[index])")
             }
         }
         .help(id.label(language))
     }
+    /// 線アイコンの選択肢。名前はヘルプと読み上げが持つ
+    private func glyphChips(_ id: LadyRedParameter) -> some View {
+        let selected = snap.choice(id), glyphs = LadyRedGlyph.glyphs(for: id)
+        return HStack(spacing: 2) {
+            ForEach(glyphs.indices, id: \.self) { index in
+                let glyph = glyphs[index], name = "\(id.label(language)): \(glyph.name(language))"
+                chip(on: index == selected) { synth.setValue(id, Float(index)) } label: {
+                    HStack(spacing: 2) {
+                        glyph.stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+                            .frame(width: 16, height: 10)
+                        if let badge = glyph.badge { Text(badge).font(.system(size: 7, weight: .bold)) }
+                    }
+                }
+                .help(name)
+                .accessibilityLabel(name)
+            }
+        }
+    }
     private func toggle(_ id: LadyRedParameter, _ name: String) -> some View {
         let on = snap.choice(id) == 1
-        return chip(name, on: on) { synth.setValue(id, on ? 0 : 1) }
+        return chip(on: on) { synth.setValue(id, on ? 0 : 1) } label: { Text(name) }
             .help(id.label(language))
             .accessibilityLabel(id.label(language))
     }
-    private func chip(_ name: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(on: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
         Button { edit(action) } label: {
-            Text(name)
+            label()
                 .font(LadylandFont.chipHeading).lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundColor(on ? .white : theme.textSecondary)
                 .frame(maxWidth: .infinity).frame(height: 20)
@@ -430,11 +493,14 @@ private struct LadyRedKnob: View {
     let size: CGFloat
     let snap: LadyRedSnapshot
     let armed: LadyRedMorphSource?
+    /// 文字を常に出す設定か、いま動いたばかりか。false でも、触っている間は出る
+    let showsText: Bool
     /// 通常は正規化値（0…1）、アーム中は Δ（-1…+1）
     let change: (Double) -> Void
     let reset: () -> Void
     /// 掴んだ位置・そのときの値・そのときのアーム
     @State private var drag: (origin: CGPoint, start: Double)?
+    @State private var hovering = false
 
     private var current: Double { armed.map { snap.delta($0, id) } ?? snap.base(id) }
     private var range: ClosedRange<Double> { armed == nil ? 0...1 : -1...1 }
@@ -445,19 +511,24 @@ private struct LadyRedKnob: View {
     }
 
     var body: some View {
+        let visible = showsText || hovering || drag != nil
         VStack(spacing: 1) {
             HStack(spacing: 3) {
                 if id.isFace { Text("P1").font(.system(size: 7, weight: .bold)).foregroundColor(RedInk.bright.opacity(0.8)) }
                 Text(title).font(LadylandFont.chipHeading).foregroundColor(theme.textSecondary)
             }
             .lineLimit(1).fixedSize()
+            .opacity(visible ? 1 : 0)
             Canvas { context, area in draw(&context, area) }
                 .frame(width: size + 10, height: size + 6)
             Text(readout)
                 .font(LadylandFont.chip.monospacedDigit())
                 .foregroundColor(armed.map { snap.delta($0, id) == 0 ? theme.textTertiary : RedInk.source($0) } ?? theme.textPrimary)
                 .lineLimit(1).fixedSize()
+                .opacity(visible ? 1 : 0)
         }
+        .animation(.easeOut(duration: 0.15), value: visible)
+        .onHover { hovering = $0 }
         .frame(minWidth: 0, maxWidth: .infinity)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 1)

@@ -52,6 +52,8 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
               let vc = controllers[nodeID], let window = windows[nodeID]
         else { return }
         vc.view.removeFromSuperview()
+        // FocusPane は自前で枠を当てるため追従を切っている。戻さないと別窓で大きさが付いてこず、押せない場所ができる
+        vc.view.autoresizingMask = [.width, .height]
         window.contentViewController = vc
     }
 

@@ -1,4 +1,4 @@
-// mem_1CiQFH5dWHDprpc1FD3PB2
+// mem_1CiQQk4c3CYnLqiS5hvMeZ（v2: Rust 核・Wavetable・静寂計器）/ mem_1CiQFH5dWHDprpc1FD3PB2
 //! Lady Red（`'ldrd'`、design/16 §Lady Red）— 核・4 Slot・Morph・保存・画面。
 
 import AVFoundation
@@ -160,7 +160,7 @@ struct LadyRedKernelTests {
     func presets() throws {
         let rig = try Rig()
         let presets = try #require(rig.red.factoryPresets)
-        #expect(presets.count >= 6)
+        #expect(presets.count == 8)
         for preset in presets {
             rig.red.currentPreset = preset
             rig.chord()
@@ -447,6 +447,110 @@ struct LadyRedSoundTests {
     }
 }
 
+@Suite("Lady Red — Wavetable")
+struct LadyRedWavetableTests {
+    /// OSC 1 だけの Wavetable（フィルターは開けきる）
+    private static let solo: [LadyRedParameter: Float] = [
+        .osc1Wave: 4, .oscMix: 0, .cutoff: 18500, .filterEnvAmt: 0, .resonance: 0, .filterMode: 0, .aSustain: 1,
+    ]
+
+    @Test("C の構造体と番地は Rust 核と一致する")
+    func contract() {
+        #expect(MemoryLayout<LLRedParameterInfo>.size == 20)
+        #expect(MemoryLayout<LLRedVoiceState>.size == 48)
+        #expect(MemoryLayout<LLRedLive>.stride == 32)
+        #expect(MemoryLayout<LLRedMeter>.stride == 48)
+        #expect(LadyRedParameter.wtTable.rawValue == LLRedWtTable && LadyRedParameter.wtTable.rawValue == 39)
+        #expect(LadyRedParameter.wtPos.rawValue == LLRedWtPos && LadyRedParameter.wtPos.rawValue == 40)
+        #expect(LadyRedParameter.allCases.count == LLRedParameterCount)
+        #expect(LadyRedParameter.osc1Wave.range == 0...4 && LadyRedParameter.osc2Wave.range == 0...5)
+        #expect(LadyRedParameter.wtTable.range == 0...7 && LadyRedParameter.wtTable.isDiscrete)
+        #expect(LadyRedParameter.wtPos.range == 0...1 && !LadyRedParameter.wtPos.isDiscrete)
+        for id in LadyRedParameter.allCases where id.choices != nil {
+            #expect(id.choices!.count == Int(id.range.upperBound - id.range.lowerBound) + 1, "\(id)")
+        }
+    }
+
+    @Test("8 バンクはどれも鳴り、互いに違い、位置で音色が変わる")
+    func banks() throws {
+        let takes = try (0..<8).map { bank in
+            try [Float(0.1), 0.9].map { try take(Self.solo.merging([.wtTable: Float(bank), .wtPos: $0]) { $1 }, seconds: 0.2) }
+        }
+        for (bank, ends) in takes.enumerated() {
+            #expect(ends.allSatisfy { $0.isFinite && $0.rms > 0.01 }, "\(bank)")
+            #expect(ends[0].difference(ends[1]) > 0.1, "バンク \(bank) は位置で変わる")
+            for other in takes[..<bank] { #expect(ends[1].difference(other[1]) > 0.1) }
+        }
+    }
+
+    @Test("押したまま位置を掃いても段差が出ない")
+    func positionSweep() throws {
+        let rig = try Rig.bare(Self.solo.merging([.wtTable: 0, .wtPos: 0]) { $1 })
+        func step(_ x: [Float]) -> Float { zip(x.dropFirst(), x).map { abs($0 - $1) }.max()! }
+        rig.midi(0x90, 36, 100)
+        rig.render(0.1)
+        var sweep: [Float] = []
+        for i in 0...40 { rig.red.setValue(.wtPos, Float(i) / 40 * 0.5); sweep += rig.render(0.01).left }
+        let settled = step(rig.render(0.2).left)
+        #expect(step(sweep) < settled * 1.5, "\(step(sweep)) / \(settled)")
+    }
+
+    @Test("C7〜C8 でも折り返しが PolyBLEP のノコギリ波より少ない", arguments: [UInt8(96), 101, 108])
+    func highNotes(note: UInt8) throws {
+        // 折り返しが落ちる場所を、全体の大きさと比べる。歪み段が作る倍音も折り返すので、
+        // フィルターで小さくして歪み段をまっすぐに保つ（低い方の折り返しはむしろ目立つ）
+        func dirt(_ values: [LadyRedParameter: Float]) throws -> Double {
+            let quiet: [LadyRedParameter: Float] = [.cutoff: 300, .keyTrack: 0]
+            let sound = try take(Self.solo.merging(quiet) { $1 }.merging(values) { $1 }, note: note, seconds: 0.5)
+            let f0 = 440 * exp2((Double(note) - 69) / 12)
+            let folded = 48000.truncatingRemainder(dividingBy: f0)
+            let probes = (0..<8).map { Double($0) * f0 + folded }.filter { $0 < 20000 }
+            return probes.map { sound.amplitude(at: $0, rate: 48000) }.max()! / Double(Take.rms(sound.left.suffix(12000)))
+        }
+        let saw = try dirt([.osc1Wave: 0])
+        for bank in 0..<8 {
+            let wavetable = try dirt([.wtTable: Float(bank), .wtPos: 0.8])
+            #expect(wavetable < saw / 5, "バンク \(bank): \(wavetable) / ノコギリ波 \(saw)")
+        }
+    }
+
+    @Test("Wavetable も FM・Hard Sync・Ring に参加する", arguments: [
+        [.osc1Wave: 4], [.osc2Wave: 5], [.osc1Wave: 4, .osc2Wave: 5],
+    ] as [[LadyRedParameter: Float]])
+    func intermodulation(waves: [LadyRedParameter: Float]) throws {
+        let base = waves.merging([.wtTable: 1, .osc2Pitch: 7]) { $1 }
+        let plain = try take(base)
+        for change: [LadyRedParameter: Float] in [[.fmAmount: 0.6], [.hardSync: 1], [.ringMod: 1]] {
+            let sound = try take(base.merging(change) { $1 })
+            #expect(sound.isFinite && sound.rms > 0.003)
+            #expect(plain.difference(sound) > 0.05, "\(change)")
+        }
+    }
+
+    @Test("39 個だった頃の保存を読むと、元の値はそのまま、新しい 2 つは初期値になる")
+    func legacyState() throws {
+        let red = try Rig().red
+        red.applyPreset(7)
+        red.setValue(.cutoff, 777)
+        var state = try #require(red.fullState)
+        let slots = try #require(state["ladyRedSlots"] as? [[String: Any]])
+        state["ladyRedSlots"] = slots.map { slot -> [String: Any] in
+            var slot = slot
+            var values = slot["parameters"] as? [String: Any] ?? [:]
+            values["wtTable"] = nil; values["wtPos"] = nil
+            #expect(values.count == 39)
+            slot["parameters"] = values
+            return slot
+        }
+        let restored = try Rig().red
+        restored.fullState = state
+        #expect(restored.value(.cutoff) == 777)
+        for id in LadyRedParameter.allCases.prefix(39) { #expect(restored.value(id) == red.value(id), "\(id)") }
+        #expect(restored.value(.wtTable) == 0 && restored.value(.wtPos) == LadyRedParameter.wtPos.initial)
+        #expect(restored.parameterTree?.parameter(withAddress: 40)?.value == LadyRedParameter.wtPos.initial)
+    }
+}
+
 @Suite("Lady Red — Slot と Morph")
 struct LadyRedSlotMorphTests {
     @Test("Slot を重ねると音が変わり、1 鍵で Slot の数だけ鳴る")
@@ -711,6 +815,131 @@ struct LadyRedEditorTests {
         #expect(LadyRedSnapshot(rig.red).moving(.cutoff) == nil)
     }
 
+    @Test("文字を隠した画面では、直近 1.2 秒に動いたノブだけが浮かぶ")
+    func touchGlow() throws {
+        let red = try Rig.bare().red
+        var glow = LadyRedTouchGlow(), last = LadyRedSnapshot(red)
+        func tick(_ now: Double, _ change: () -> Void = {}) {
+            change()
+            let next = LadyRedSnapshot(red)
+            glow.observe(from: last, to: next, at: now)
+            last = next
+        }
+        func lit() -> [LadyRedParameter] { LadyRedParameter.allCases.filter(glow.isLit) }
+        tick(0)
+        #expect(lit().isEmpty)
+        tick(1) { red.setValue(.cutoff, 500) }
+        #expect(lit() == [.cutoff])
+        tick(1.5) { red.setValue(.wtPos, 0.2) }
+        #expect(lit() == [.cutoff, .wtPos])
+        tick(2.19)
+        #expect(lit() == [.cutoff, .wtPos])
+        tick(2.21)
+        #expect(lit() == [.wtPos], "最後に動いてから 1.2 秒で消える")
+        tick(2.6) { red.setValue(.wtPos, 0.3) }
+        tick(3.7)
+        #expect(lit() == [.wtPos], "動き続ける間は点いたまま")
+        tick(3.9)
+        #expect(lit().isEmpty)
+        // 段つきの選択・Slot 切替・音色の入れ替えでは点かない
+        tick(5) { red.setValue(.osc1Wave, 2) }
+        tick(5.1) { red.setFocusedSlot(1) }
+        tick(5.2) { red.applyPreset(3) }
+        #expect(lit().isEmpty)
+    }
+
+    @Test("波形とフィルターのアイコンは選択肢と同じ数・別々の形・枠の中")
+    func glyphs() {
+        let frame = CGRect(x: 0, y: 0, width: 16, height: 10)
+        for id: LadyRedParameter in [.osc1Wave, .osc2Wave, .lfoWave, .filterMode] {
+            let glyphs = LadyRedGlyph.glyphs(for: id)
+            #expect(glyphs.count == id.choices?.count)
+            #expect(Set(glyphs.map { $0.path(in: frame).description }).count == glyphs.count)
+        }
+        for glyph in LadyRedGlyph.allCases {
+            #expect(frame.insetBy(dx: -0.01, dy: -0.01).contains(glyph.path(in: frame).boundingRect), "\(glyph)")
+        }
+        #expect(LadyRedGlyph.lowpass12.badge == "12" && LadyRedGlyph.lowpass24.badge == "24")
+    }
+
+    /// 1 枚描いて画素を取る
+    private func draw(_ red: LadyRed, labels: Bool, size: NSSize = LadyRed.editorSize) async throws -> (NSBitmapImageRep, NSWindow) {
+        let suite = "ladyred-test-\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(labels, forKey: LadyRedView.showLabelsStorageKey)
+        let host = NSHostingController(rootView: ThemedRoot {
+            LadyRedView(synth: red).environment(\.appLanguage, .en).defaultAppStorage(store)
+        })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.setContentSize(size)
+        host.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        let bitmap = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
+        host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
+        return (bitmap, window)
+    }
+
+    @Test("文字を隠しても、残るものは 1 画素も動かない")
+    func quietKeepsLayout() async throws {
+        let red = try Rig().red
+        let (loud, first) = try await draw(red, labels: true)
+        let (quiet, second) = try await draw(red, labels: false)
+        defer { for w in [first, second] { w.contentViewController = nil; w.close() } }
+        try #require(loud.pixelsWide == quiet.pixelsWide && loud.pixelsHigh == quiet.pixelsHigh)
+        let scale = Double(loud.pixelsWide) / LadyRed.editorSize.width
+        var pixel = [Int](repeating: 0, count: 5), other = pixel
+        var backgrounds: [[Int]: Int] = [:], changed = 0
+        for y in 0..<loud.pixelsHigh {
+            for x in 0..<loud.pixelsWide {
+                // トグル自身は押し込みの見た目が変わる
+                if Double(y) < 50 * scale, Double(x) > 740 * scale { continue }
+                loud.getPixel(&pixel, atX: x, y: y)
+                quiet.getPixel(&other, atX: x, y: y)
+                if pixel != other { changed += 1; backgrounds[other, default: 0] += 1 }
+            }
+        }
+        #expect(changed > 2000, "文字は実際に消えている")
+        // 消えた場所に現れてよいのは地の色だけ。ノブや線が動いていれば、その色がここに混ざる
+        let flat = backgrounds.values.sorted(by: >).prefix(3).reduce(0, +)
+        #expect(flat == changed, "地の色以外が \(changed - flat) 画素")
+    }
+
+    @Test("プリセットと表のメニューは、拡大した別窓でもクリックを受けて音色を替える")
+    func menusHit() async throws {
+        let red = try Rig().red
+        red.applyPreset(7)
+        let (_, window) = try await draw(red, labels: true, size: NSSize(width: 1290, height: 780))
+        defer { window.contentViewController = nil; window.close() }
+        let root = try #require(window.contentView)
+        func anchors(_ view: NSView) -> [PopUpMenuAnchorView] {
+            ((view as? PopUpMenuAnchorView).map { [$0] } ?? []) + view.subviews.flatMap(anchors)
+        }
+        let found = anchors(root)
+        #expect(found.count == 2)
+        for anchor in found {
+            let center = anchor.convert(NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), to: root.superview)
+            #expect(root.hitTest(center) === anchor)
+        }
+        func menu(_ count: Int, _ title: String) throws -> NSMenu {
+            try #require(found.lazy.compactMap { $0.builtMenu() }.first { $0.item(withTitle: title) != nil && $0.items.count == count })
+        }
+        func pick(_ menu: NSMenu, _ title: String) throws {
+            let item = try #require(menu.item(withTitle: title))
+            _ = (item.target as? NSObject)?.perform(item.action, with: item)
+        }
+        try pick(try menu(8, "Vocal"), "Vocal")
+        #expect(red.value(.wtTable) == 7)
+        let presets = try menu(LadyRedPreset.factory.count, "Formant Choir Stack")
+        #expect(presets.item(withTitle: "Glass Wave Horizon")?.state == .on)
+        try pick(presets, "Formant Choir Stack")
+        #expect(red.currentPreset?.number == 6)
+    }
+
     @Test("別ウィンドウでも FocusPane でも収まる")
     func editorFits() async throws {
         let red = try Rig().red
@@ -741,10 +970,12 @@ struct LadyRedEditorTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         red.setWheel(0.6)
         for (name, language, armed): (String, AppLanguage, LadyRedMorphSource?) in [
-            ("en", .en, nil), ("ja-wheel", .ja, .wheel), ("de-at", .de, .aftertouch),
+            ("en", .en, nil), ("ja-wheel", .ja, .wheel), ("de-at", .de, .aftertouch), ("en-quiet", .en, nil),
         ] {
+            let store = try #require(UserDefaults(suiteName: "ladyred-preview"))
+            store.set(!name.hasSuffix("quiet"), forKey: LadyRedView.showLabelsStorageKey)
             let host = NSHostingController(rootView: ThemedRoot {
-                LadyRedView(synth: red, armed: armed).environment(\.appLanguage, language)
+                LadyRedView(synth: red, armed: armed).environment(\.appLanguage, language).defaultAppStorage(store)
             })
             host.sizingOptions = []
             window.contentViewController = host

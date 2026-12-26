@@ -1,9 +1,11 @@
 #pragma once
-// Lady Red ('ldrd') の C++17 核（design/16 §Lady Red）。
+// Lady Red ('ldrd') の核（design/16 §Lady Red）。実装は Rust（`ladyland/rust-dsp/`）で、
+// AU のイベントとバッファをほどく `LLRedRender` だけが `LLRedShim.mm` にある。
+// ⚠️ 番地と構造体は `rust-dsp/src/{params,lib}.rs` と 1 対 1（両側のテストで固定）。
 //
 // 4 Slot × 16 ボイスの 2-Osc 相互変調シンセ。RT 経路（LLRedMIDI / LLRedRender）は
 // 確保・ロック・ログ・ファイル I/O をしない。パラメータの範囲・初期値・対数の別は
-// ここ（LLRedParameterInfo）が唯一の正で、Swift 側は写しを持たない。
+// 核の表（`LLRedInfo`）が唯一の正で、Swift 側は写しを持たない。
 #include <stdint.h>
 #include <AudioToolbox/AudioToolbox.h>
 #ifdef __cplusplus
@@ -29,6 +31,7 @@ enum {
     LLRedFAttack, LLRedFSustain, LLRedFRelease,
     LLRedAAttack, LLRedADecay, LLRedASustain, LLRedARelease,
     LLRedSlotOctave, LLRedSlotPan, LLRedSlotLevel,
+    LLRedWtTable, LLRedWtPos,
     LLRedParameterCount
 };
 
