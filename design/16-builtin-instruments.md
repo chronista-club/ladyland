@@ -101,7 +101,7 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 | 画面 | `LadyRedView.swift` | 860×520 の 1 枚。20Hz で核を写し、変わったときだけ描く |
 
 - 核は依存クレート 0 の独立した `staticlib`（直下の旧 `cortex` workspace には入らない）。`scripts/build-rust-dsp.sh` が `.a` を作り、`Package.swift` が絶対パスでリンクする。SwiftPM は `.a` の更新に気づかないので、スクリプトがシムの時刻を進めてリンクし直させる。
-- `Shared`（どのスレッドからでも。atomic だけ）と `Engine`（render 専有）を型で分ける。render 中の確保ゼロは、確保を数えるアロケータで `cargo test` が固定する。`panic = "abort"`。
+- `Shared`（どのスレッドからでも。atomic と、producer フラグと Release / Acquire の番号で受け渡す MIDI キュー）と `Engine`（render 専有）を型で分ける。render 中の確保ゼロは、確保を数えるアロケータで `cargo test` が固定する。`panic = "abort"`。
 - C++ 版からの移植は、240 通りの乱数音色・約 1,480 万サンプルを両方に流して最大差 7.5e-9 を確認した（2026-12-26、旧波形の範囲）。
 - パラメータの範囲・初期値・対数・段つきの別は核の表（`LLRedInfo`）が唯一の正。Swift は写しを持たない。
 - MIDI キューの規律（1 回だけ試す producer、世代番号での取り消し、相対時刻の固定）は上の「所有と RT 境界」と同じ。ボイス割当は **`ch1〜16` の全チャンネルで Slot あたり 16 音フルポリフォニック**（MPE の 1ch=1声は `Lady MPE` の領分であり、Keystage 等が `ch10` 等で送っても 16 音和音が鳴る）。Pitch Bend は全チャンネル標準 `±2` 半音、Poly AT は `(channel, note)` 一致のボイスごとに独立変調する。CC120 だけはボイスを約 6ms で切る（リリースを待たない。Ring Mod が DC を作っていた場合は DC 除去の戻りが数十 ms 残る）。

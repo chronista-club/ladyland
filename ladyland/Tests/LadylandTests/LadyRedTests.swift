@@ -847,6 +847,7 @@ struct LadyRedEditorTests {
         #expect(lit().isEmpty)
         // 段つきの選択・Slot 切替・音色の入れ替えでは点かない
         tick(6) { red.setValue(.osc1Wave, 2) }
+        #expect(lit().isEmpty)
         tick(6.1) { red.setFocusedSlot(1) }
         tick(6.2) { red.applyPreset(3) }
         #expect(lit().isEmpty)

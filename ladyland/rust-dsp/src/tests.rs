@@ -125,7 +125,9 @@ fn every_channel_plays_sixteen_voices_and_steals_the_oldest() {
 fn stealing_a_wavetable_voice_leaves_no_step() {
     // 波のどこで奪っても段差が出ない（位相 8 通り）
     for phase in 0..8 {
-        let mut rig = Rig::bare(48000.0, &[(OSC1_WAVE, 4.0), (WT_POS, 0.0), (OSC_MIX, 0.0), (FILTER_ENV_AMT, 0.0), (A_ATTACK, 0.05)]);
+        // フィルターは開けきる（閉じていると段差をならして隠してしまう）
+        let mut rig = Rig::bare(48000.0, &[(OSC1_WAVE, 4.0), (WT_POS, 0.0), (OSC_MIX, 0.0), (FILTER_ENV_AMT, 0.0),
+                                           (CUTOFF, 18500.0), (FILTER_MODE, 0.0), (A_ATTACK, 0.05)]);
         rig.midi(&[0x90, 48, 127]);
         rig.render(480);
         for note in 60..75 { rig.midi(&[0x90, note, 1]) }
