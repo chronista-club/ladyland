@@ -261,9 +261,51 @@ struct LadyRedKernelTests {
             next: nil, eventSampleTime: AUEventSampleTimeImmediate + 100, eventType: .parameterRamp,
             reserved: (0, 0, 0), rampDurationSampleFrames: 300,
             parameterAddress: LadyRedParameter.cutoff.address, value: 9000)
-        withUnsafePointer(to: &event) { _ = rig.render(512 / rig.rate, event: $0) }
+        // 16 サンプルずつ描いて、ボイスの実効カットオフで時刻とランプを追う
+        rig.red.setValue(.filterEnvAmt, 0)
+        rig.red.setValue(.keyTrack, 0)
+        rig.render(0.2)
+        let start = rig.on[0].cutoff
+        func after(_ frames: Int, _ event: UnsafePointer<AURenderEvent>? = nil) -> Double {
+            rig.render(Double(frames) / rig.rate, block: frames, event: event)
+            return rig.on[0].cutoff
+        }
+        #expect(abs(withUnsafePointer(to: &event) { after(100, $0) } - start) < 1)
+        event.parameter.eventSampleTime = AUEventSampleTimeImmediate
+        let half = withUnsafePointer(to: &event) { after(150, $0) }
+        #expect(abs(half / sqrt(start * 9000) - 1) < 0.05, "ランプの半分 = 対数の真ん中")
+        #expect(abs(after(160) / 9000 - 1) < 0.01)
         #expect(rig.red.value(.cutoff) == 9000)
         #expect(rig.red.value(.cutoff, slot: 1) != 9000)
+    }
+
+    @Test("小数の sampleTime でも頼まれた長さの外へ書かない", arguments: [48000.0, 192000])
+    func fractionalSampleTime(rate: Double) throws {
+        let rig = try Rig(rate: rate)
+        rig.chord()
+        let buffer = AVAudioPCMBuffer(pcmFormat: rig.red.outputBusses[0].format, frameCapacity: 1024)!
+        buffer.frameLength = 1024
+        for block in 0..<200 {
+            for c in 0..<2 { for i in 512..<1024 { buffer.floatChannelData![c][i] = 7 } }
+            var flags = AudioUnitRenderActionFlags(), stamp = AudioTimeStamp()
+            stamp.mSampleTime = 0.3 + Double(block) * 512
+            #expect(rig.red.internalRenderBlock(&flags, &stamp, 512, 0, buffer.mutableAudioBufferList, nil, nil) == noErr)
+            #expect((0..<2).allSatisfy { c in (512..<1024).allSatisfy { buffer.floatChannelData![c][$0] == 7 } })
+        }
+    }
+
+    @Test("押したまま Unison・フィルター種別・波形を替えても段差が出ない", arguments: [
+        (LadyRedParameter.unison, Float(2)), (.filterMode, 1), (.osc1Wave, 2),
+    ])
+    func rewiringBridges(id: LadyRedParameter, value: Float) throws {
+        let rig = try Rig.bare(Rig.sine)
+        rig.midi(0x90, 60, 100)
+        let steady = rig.render(0.3)
+        func step(_ x: [Float]) -> Float { zip(x.dropFirst(), x).map { abs($0 - $1) }.max()! }
+        rig.red.setValue(id, value)
+        let after = rig.render(0.05).left
+        let ratio = step([steady.left.last!] + after) / step(steady.left)
+        #expect(ratio < 2.5, "\(ratio) 倍（落ち着いた後は \(step(Array(after.suffix(1000))) / step(steady.left)) 倍）")
     }
 
     @Test("44.1k → 96k → 192k でもピッチは同じ、極端な値でも有限")
@@ -448,6 +490,45 @@ struct LadyRedSlotMorphTests {
         #expect(before == after)
     }
 
+    @Test("投影の間、他のスレッドの編集は通り、値は Slot を越えない")
+    func concurrentEdits() async throws {
+        let red = try Rig().red
+        for slot in 0..<LadyRed.slotCount { red.setFocusedSlot(slot); red.setValue(.resonance, Float(slot) * 0.2) }
+        let resonance = (0..<LadyRed.slotCount).map { red.value(.resonance, slot: $0) }
+        let cutoff = try #require(red.parameterTree?.parameter(withAddress: 0))
+        let writer = Task.detached { for i in 0..<20000 { cutoff.value = 1000 + Float(i % 100) }; cutoff.value = 4321 }
+        for i in 0..<400 { red.setFocusedSlot(i % LadyRed.slotCount) }
+        await writer.value
+        #expect(red.value(.cutoff) == 4321)
+        #expect((0..<LadyRed.slotCount).map { red.value(.resonance, slot: $0) } == resonance)
+    }
+
+    @MainActor @Test("Slot を替えたら、掴んでいた絶対値ノブは仕切り直す")
+    func pickupRestarts() async throws {
+        let rack = InstrumentRack()
+        let slot = rack.slots[0]
+        try await rack.load(try #require(rack.catalog.first { $0.name == LadyRed.displayName }), into: slot)
+        let red = try #require(slot.audioUnit?.auAudioUnit as? LadyRed)
+        slot.knobMappings = [FaceKnobMapping(knob: 0, address: 1, name: "Resonance")]
+        red.setValue(.resonance, 0.1)
+        red.setFocusedSlot(1)
+        red.setValue(.resonance, 0.9)
+        red.setFocusedSlot(0)
+        let knobs = FaceKnobController()
+        knobs.focus(slot)
+        var projected = 0
+        rack.onInstrumentProjected = { knobs.restartPickup(for: $0); projected += 1 }
+        for _ in 0..<100 where projected == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        projected = 0
+        knobs.handle(knob: 0, value127: 13)
+        #expect(knobs.pickupState(cc: 0).engaged)
+        red.setFocusedSlot(1)
+        for _ in 0..<100 where projected == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(projected == 1)
+        knobs.handle(knob: 0, value127: 14)
+        #expect(abs(red.value(.resonance) - 0.9) < 1e-5, "ノブの物理位置へ飛ばない")
+    }
+
     @Test("Wheel は CC1 でも Keystage の CC116 でも効く", arguments: [UInt8(1), 116])
     func wheel(cc: UInt8) throws {
         let rig = try Rig.bare([.cutoff: 300, .filterEnvAmt: 0, .keyTrack: 0])
@@ -549,8 +630,14 @@ struct LadyRedHostingTests {
         var state = try #require(red.fullState)
         state["focusedSlot"] = 99
         state["selectedPreset"] = -4
-        state["ladyRedSlots"] = [["enabled": false, "parameters": ["cutoff": Float.nan, "bogus": 1], "morph": 3]]
+        state["ladyRedSlots"] = [
+            ["enabled": false, "parameters": ["cutoff": Float.nan, "bogus": 1, "fmAmount": "x", "bite95": 0.75], "morph": 3],
+            "broken", ["enabled": true, "parameters": ["resonance": 0.5]],
+        ]
         red.fullState = state
+        #expect(red.value(.bite95) == 0.75, "壊れた値の隣は残る")
+        #expect(red.isSlotEnabled(2) && red.value(.resonance, slot: 2) == 0.5, "壊れた Slot の隣は残る")
+        red.fullState = ["ladyRedSlots": [["enabled": false]]]
         #expect(red.focusedSlot == 0 && red.isSlotEnabled(0))
         #expect(red.value(.cutoff) == LadyRedParameter.cutoff.initial)
     }

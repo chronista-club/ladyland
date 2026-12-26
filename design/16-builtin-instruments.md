@@ -100,7 +100,8 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。Nord Lead 1 / 2X の硬い 2-Osc 
 | 画面 | `LadyRedView.swift` | 860×520 の 1 枚。20Hz で核を写し、変わったときだけ描く |
 
 - パラメータの範囲・初期値・対数・段つきの別は核の表（`LLRedInfo`）が唯一の正。Swift は写しを持たない。
-- MIDI キューの規律（1 回だけ試す producer、世代番号での取り消し、相対時刻の固定）と、ボイス割当・ペダル・ベンドの規約は上の「ボイスと表現」と同じ。CC120 だけは約 6ms で切る（リリースを待たない）。
+- MIDI キューの規律（1 回だけ試す producer、世代番号での取り消し、相対時刻の固定）と、ボイス割当・ペダル・ベンドの規約は上の「ボイスと表現」と同じ。CC120 だけはボイスを約 6ms で切る（リリースを待たない。Ring Mod が DC を作っていた場合は DC 除去の戻りが数十 ms 残る）。
+- 押している間に波形・種別・Unison を替えたときの段差も、スチールと同じ 5ms の残差で橋渡しする。
 - 制御値（EG・LFO・Morph・係数）は 16 サンプル（100kHz 超は 32）ごとに計算し、間を直線で繋ぐ。Amp EG はサンプルごと。イベントは区間を切ってサンプル位置で適用する。
 
 ### 音
@@ -126,7 +127,9 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。Nord Lead 1 / 2X の硬い 2-Osc 
 
 `AUParameterTree` はフォーカス中の Slot を指す 39 個の固定番地。0–7 が P1（Cutoff / Resonance / Filter Env / FM / Osc 2 Pitch / Mod Env / '95 Bite / Filter Decay）。番地と `fullState` のキー（case 名）は保存契約で、足すときは末尾へ。
 
-`setFocusedSlot` は核のフォーカスを替えてから 39 個へ新しい Slot の値を書き、observer（ROTO のモーターなど）へ知らせる。この区間、**投影しているスレッドからの**書き戻しだけを核が捨てる。別スレッドの本物の編集は通る。
+`setFocusedSlot` は核のフォーカスを替えてから 39 個へ新しい Slot の値を書き、observer（ROTO のモーターなど）へ知らせる。この区間、**投影しているスレッドからの**書き戻しだけを核が捨てる。別スレッドの本物の編集は通る。続けて `onProjected` が、この楽器を指す Keystage などの絶対値ノブのピックアップを仕切り直す（掴んだままだと新しい値がノブの物理位置へ飛ぶ）。
+
+保存の知らせは、ノブと自動化では値が止まってから 1 回だけ出す。Slot・プリセットの操作は即時。
 
 `fullState` は `ladyRedVersion` / `selectedPreset` / `focusedSlot` / `ladyRedSlots`（4 枚ぶんの on/off・ラベル・全値・0 でない Δ）。欠けた値は初期値で埋め、全 Slot が off の保存は A を点ける。
 

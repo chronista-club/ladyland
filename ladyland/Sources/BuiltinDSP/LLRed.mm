@@ -69,6 +69,8 @@ constexpr int ratioCount = int(sizeof(ratios) / sizeof(ratios[0]));
 
 /// 全体の基準音量。ファクトリープリセットの 3 和音が -6 〜 -3 dBFS に乗る値（テストで固定）
 constexpr double masterGain = .30;
+/// 段差は OSC 段の遅れ（1）とフィルターの立ち上がりのぶん遅れて出る。その間は前の出力に揃える
+constexpr int bridgeSamples = 4;
 
 double clamp(double x, double lo, double hi) { return std::max(lo, std::min(hi, x)); }
 double wrap(double x) { return x - std::floor(x); }
@@ -183,8 +185,10 @@ enum { cDt1, cDt2, cPW, cFM, cMix, cBite, cG, cK, cDrive, cMakeup, cLeft, cRight
 struct Filter { double a1 = 0, a2 = 0, b1 = 0, b2 = 0; };
 struct Voice {
     int channel = 0, note = 0;
-    bool down = false, sustained = false, fresh = false, stolen = false, killed = false;
+    bool down = false, sustained = false, fresh = false, killed = false;
+    int bridge = 0;  // 残り何サンプル、前の出力に揃えて段差を残差へ逃がすか
     uint64_t age = 0, released = 0;
+    int wiring = -1;  // 波形・種別・Unison の組。変わったら段差を橋渡しする
     double velocity = 0, polyPressure = 0, aftertouch = 0;
     Pair pairs[maxPairs];
     Envelope amp, filter, mod;
@@ -360,9 +364,9 @@ struct LLRed {
             auto &slot = slots[s];
             if (!slot.enabled) continue;
             auto &v = allocate(slot, channel);
-            if (v.live()) v.stolen = true;  // 位相とフィルターはそのまま、段差は残差で橋渡し
+            if (v.live()) v.bridge = bridgeSamples;  // 位相とフィルターはそのまま、段差は残差で橋渡し
             else {
-                v.fresh = true; v.stolen = false;
+                v.fresh = true; v.bridge = 0; v.wiring = -1;
                 v.amp.value = v.filter.value = 0;
                 v.svf[0] = v.svf[1] = {};
                 v.holdPhase = 1;
@@ -558,6 +562,12 @@ struct LLRed {
         const int wave1 = choice(P, LLRedOsc1Wave), wave2 = choice(P, LLRedOsc2Wave);
         const int mode = choice(P, LLRedFilterMode), unison = choice(P, LLRedUnison);
         const auto &spread = spreads[unison];
+        const int wiring = wave1 | wave2 << 2 | mode << 5 | unison << 8 | choice(P, LLRedHardSync) << 10
+            | choice(P, LLRedRingMod) << 11 | choice(P, LLRedRatioMode) << 12 | choice(P, LLRedOsc2KbdTrack) << 13;
+        if (wiring != v.wiring) {
+            if (v.wiring >= 0) v.bridge = bridgeSamples;
+            v.wiring = wiring;
+        }
         double color = 0, colorGain = 0;
         if (wave2 == waveNoise) {
             color = 1 - std::exp(-2 * redPi * 120 * std::exp2((P[LLRedOsc2Fine] + 50) / 100 * 7.2) / sr);
@@ -602,7 +612,7 @@ struct LLRed {
             double l = softTanh(filterStep(v.svf[0], mode, left[i], g, k) * drive) * makeup;
             double r = stereo ? softTanh(filterStep(v.svf[1], mode, right[i], g, k) * drive) * makeup : l;
             l *= v.amp.value * gainL; r *= v.amp.value * gainR;
-            if (v.stolen) { v.residual[0] = v.last[0] - l; v.residual[1] = v.last[1] - r; v.stolen = false; }
+            if (v.bridge) { v.residual[0] = v.last[0] - l; v.residual[1] = v.last[1] - r; --v.bridge; }
             l += v.residual[0]; r += v.residual[1];
             v.residual[0] *= fade; v.residual[1] *= fade;
             v.last[0] = left[i] = l; v.last[1] = right[i] = r;
@@ -798,7 +808,8 @@ OSStatus LLRedRender(LLRed *s, uint32_t frames, AudioBufferList *output,
     }
     for (uint32_t frame = 0; frame < frames;) {
         const double now = sampleTime + frame;
-        double until = now + std::min(uint32_t(chunk), frames - frame);
+        const int limit = int(std::min(uint32_t(chunk), frames - frame));
+        double until = now + limit;
         for (; read < available; ++read) {
             const auto &m = s->queue[read % queueSize];
             if (m.generation != generation) continue;
@@ -815,7 +826,8 @@ OSStatus LLRedRender(LLRed *s, uint32_t frames, AudioBufferList *output,
             else if (event->head.eventType == AURenderEventParameter || event->head.eventType == AURenderEventParameterRamp)
                 s->apply(event->parameter);
         }
-        const int n = std::max(1, int(std::ceil(until - now)));
+        // 時刻に小数があると until - now が limit をわずかに超える。長さは必ず整数側で縛る
+        const int n = std::clamp(int(std::ceil(until - now)), 1, limit);
         double mix[2][maxChunk]{};
         s->renderChunk(n, sr, mix[0], mix[1]);
         for (uint32_t b = 0; b < output->mNumberBuffers; ++b) {

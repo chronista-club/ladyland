@@ -243,6 +243,10 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
     /// 投影（Slot → AUParameter）は同時に 1 本。RT は触らない
     private let projection = NSLock()
     var onStateChanged: (() -> Void)?
+    /// Slot 切替・プリセット・復元で `AUParameter` の中身が入れ替わった
+    var onProjected: (() -> Void)?
+    /// ノブのドラッグと自動化は、止まってから 1 回だけ保存を頼む（保存は全席の `fullState` を読む重い仕事）
+    private var polledRevision: UInt64 = 0
 
     override init(componentDescription: AudioComponentDescription,
                   options: AudioComponentInstantiationOptions = []) throws {
@@ -266,7 +270,7 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
         // ホストのオートメーションは RT から値を書く。保存の知らせは main で間引く
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
-        timer.setEventHandler { [weak self] in self?.flushStateChanges() }
+        timer.setEventHandler { [weak self] in self?.pollStateChanges() }
         timer.resume()
         changeTimer = timer
     }
@@ -336,14 +340,12 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
     func setValue(_ id: LadyRedParameter, _ value: Float) {
         guard value.isFinite else { return }
         parameters.parameter(withAddress: id.address)?.value = value
-        flushStateChanges()
     }
     func morph(_ source: LadyRedMorphSource, _ id: LadyRedParameter, slot: Int? = nil) -> Float {
         LLRedMorph(kernel, UInt32(slot ?? focusedSlot), UInt32(source.rawValue), UInt32(id.rawValue))
     }
     func setMorph(_ source: LadyRedMorphSource, _ id: LadyRedParameter, _ delta: Float) {
         LLRedSetMorph(kernel, UInt32(focusedSlot), UInt32(source.rawValue), UInt32(id.rawValue), delta)
-        flushStateChanges()
     }
     /// フォーカス中の Slot の Morph をすべて消す
     func clearMorph() {
@@ -412,6 +414,7 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
             LLRedSetFocus(kernel, UInt32(index))
             projectFocusedSlot()
         }
+        onProjected?()
         flushStateChanges()
     }
 
@@ -456,9 +459,14 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
             LLRedSetFocus(kernel, UInt32(focus))
             projectFocusedSlot()
         }
+        onProjected?()
     }
 
-    func flushStateChanges() {
+    private func pollStateChanges() {
+        let revision = LLRedRevision(kernel)
+        if revision == polledRevision { flushStateChanges() } else { polledRevision = revision }
+    }
+    private func flushStateChanges() {
         let revision = LLRedRevision(kernel)
         guard revision != observedRevision else { return }
         observedRevision = revision
@@ -505,20 +513,21 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
         set {
             // AU 標準の塊は「フォーカス中の Slot」しか知らない。先に通して、4 Slot ぶんで上書きする
             super.fullState = newValue
-            guard let state = newValue, let saved = state["ladyRedSlots"] as? [[String: Any]] else { return }
+            guard let state = newValue, let saved = state["ladyRedSlots"] as? [Any] else { return }
             func floats(_ any: Any?) -> [LadyRedParameter: Float] {
-                let values = any as? [String: NSNumber] ?? [:]
+                // 1 個壊れていても残りは救う
+                let values = any as? [String: Any] ?? [:]
                 return Dictionary(uniqueKeysWithValues: LadyRedParameter.allCases.compactMap { id in
-                    values[id.id].flatMap { $0.floatValue.isFinite ? (id, $0.floatValue) : nil }
+                    (values[id.id] as? NSNumber).flatMap { $0.floatValue.isFinite ? (id, $0.floatValue) : nil }
                 })
             }
             var patches = (0..<Self.slotCount).map { slot -> LadyRedPatch in
-                guard saved.indices.contains(slot) else { return .empty(slot) }
-                let morph = saved[slot]["morph"] as? [String: Any] ?? [:]
+                guard saved.indices.contains(slot), let entry = saved[slot] as? [String: Any] else { return .empty(slot) }
+                let morph = entry["morph"] as? [String: Any] ?? [:]
                 return LadyRedPatch(
-                    enabled: saved[slot]["enabled"] as? Bool ?? false,
-                    label: saved[slot]["label"] as? String ?? LadyRedPatch.empty(slot).label,
-                    values: floats(saved[slot]["parameters"]),
+                    enabled: entry["enabled"] as? Bool ?? false,
+                    label: entry["label"] as? String ?? LadyRedPatch.empty(slot).label,
+                    values: floats(entry["parameters"]),
                     morph: Dictionary(uniqueKeysWithValues: LadyRedMorphSource.allCases.map { ($0, floats(morph[$0.id])) }))
             }
             if !patches.contains(where: \.enabled) { patches[0].enabled = true }

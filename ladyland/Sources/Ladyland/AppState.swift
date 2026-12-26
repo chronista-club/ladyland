@@ -462,6 +462,10 @@ final class AppState: ObservableObject {
         rack.onInstrumentStateChanged = { [weak self] in
             self?.saveRack(refresh: .all)
         }
+        rack.onInstrumentProjected = { [weak self] unit in
+            guard let self else { return }
+            for knobs in [faceKnobs, drumFaceKnobs, secondFaceKnobs, miniLabFaceKnobs] { knobs.restartPickup(for: unit) }
+        }
         // VC が届いたら focus pane が借りに行く（現在フォーカス中のノードのみ）
         editors.onNodeViewReady = { [weak self] nodeID in
             guard let self, self.activeFocusedPluginNode()?.id == nodeID else { return }

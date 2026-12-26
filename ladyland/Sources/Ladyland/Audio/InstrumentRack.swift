@@ -897,6 +897,8 @@ final class InstrumentRack: ObservableObject {
     let masterStrip = MasterStrip()
 
     var onInstrumentStateChanged: (() -> Void)?
+    /// 楽器がパラメータの中身を差し替えた（絶対値ノブのピックアップを仕切り直す合図）
+    var onInstrumentProjected: ((AUAudioUnit) -> Void)?
 
     @Published private(set) var selected = 0
     @Published private(set) var activeStrip: MixStripTarget = .track(0)
@@ -2055,6 +2057,9 @@ final class InstrumentRack: ObservableObject {
         if let red = unit.auAudioUnit as? LadyRed {
             red.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+            red.onProjected = { [weak self, weak red] in
+                Task { @MainActor in if let red { self?.onInstrumentProjected?(red) } }
             }
         }
         if let multi = unit.auAudioUnit as? LadyMultiSampler {
