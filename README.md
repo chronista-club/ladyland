@@ -21,6 +21,7 @@
 
 - macOS 15 以降、Apple Silicon
 - Xcode 26（Swift 6 ツールチェーン）
+- Rust（stable。`rustup` か `mise` で入れる。内蔵シンセ Lady Red の核に使う）
 - 音源として KORG Gadget などの AU プラグイン（無くても起動はする）
 
 ## ビルド
@@ -36,6 +37,7 @@ git clone https://github.com/chronista-club/ladyland.git
 
 ```bash
 cd ladyland/ladyland
+../scripts/build-rust-dsp.sh     # Lady Red の Rust 核（swift build より先に。Rust を触ったら毎回）
 swift build
 swift run Ladyland              # 開発時の起動
 swift test                      # テスト

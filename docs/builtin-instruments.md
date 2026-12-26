@@ -24,7 +24,11 @@ Lady MPE は Warm Pad が初期音色。ベース、ブラス、リード、プ�
 
 **Morph**: `WHEEL` / `POLY AT` / `VELOCITY` のどれかを押してからノブを回すと、その操作でノブがどこまで動くかを決められる（ダブルクリックで消す）。Mod Wheel 1 本で明るさと歪みを同時に動かしたり、Poly AT で和音の 1 音だけを開いたりできる。
 
-ノブは Shift を押しながらで微調整、ダブルクリックで初期値。OSC 2 を `NOISE` にすると Fine が雑音の色に、`RATIO` を点けると Pitch が倍音比になる。
+**Wavetable**: OSC 1 / OSC 2 の波形で、波が 3 枚重なったアイコンを選ぶ。表（Harmonic / Formant / Glass / Bell / Organ / Fold / Pulse Sweep / Vocal）は OSC 1 の下のメニューで選び、`WT Pos` で表の中を移動する。両方の OSC を Wavetable にしたときは、表と位置を共有する。`WT Pos` には Morph が付き、Mod Env と LFO の行き先を `PW` にすると位置も動く。
+
+**文字を隠す**: 右上の `Aa` を切ると、見出しとノブの名前・数値が消える。位置は動かない。触ったノブ（画面でも、ROTO や Keystage でも）だけ、名前と値が 1 秒ほど浮かぶ。
+
+ノブは Shift を押しながらで微調整、ダブルクリックで初期値。OSC 2 をノイズ（ギザギザのアイコン）にすると Fine が雑音の色に、`RATIO` を点けると Pitch が倍音比になる。
 
 ## ドラム
 

@@ -1,0 +1,25 @@
+[package]
+name = "lady_red_dsp"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Lady Red ('ldrd') の DSP 核（design/16 §Lady Red）"
+
+# リポジトリ直下の旧 cortex workspace に入らない（空の [workspace] で独立させる）
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# DSP の試験は最適化なしだと秒単位で遅い
+[profile.test]
+opt-level = 2

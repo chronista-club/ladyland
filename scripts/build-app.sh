@@ -220,6 +220,7 @@ resolve_identity() {
 phase_build() {
     compute_version
     echo "==> release ビルド"
+    "$REPO_ROOT/scripts/build-rust-dsp.sh"
     cd "$PACKAGE_DIR"
     swift build -c release --product Ladyland
     BIN_DIR="$(swift build -c release --product Ladyland --show-bin-path)"

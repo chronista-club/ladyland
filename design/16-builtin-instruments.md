@@ -1,8 +1,8 @@
 # 16. 内蔵楽器 — Poly / MPE とスタータードラム
 
 > **Status**: Draft（実機の聴感・UI・鍵盤確認待ち）
-> **Related**: [design 06](06-ladyland-app.md)、`mem_1ChmJKa3ZTvpBFo4fE2drs`、`mem_1ChmKGw49LvSYi9ZR6XRfw`、`mem_1CiQFH5dWHDprpc1FD3PB2`
-> **対象**: `ladyland/Sources/BuiltinDSP/`、`Audio/BuiltinSynthAU.swift`、`Audio/SynthParameters.swift`、`Audio/LadySynth.swift`、`Audio/LadyFM.swift`、`Audio/StarterDrumKit.swift`、`Audio/LadySampler.swift`、`LadySynthView.swift`、`Audio/LadyRed.swift`、`LadyRedView.swift`
+> **Related**: [design 06](06-ladyland-app.md)、`mem_1ChmJKa3ZTvpBFo4fE2drs`、`mem_1ChmKGw49LvSYi9ZR6XRfw`、`mem_1CiQFH5dWHDprpc1FD3PB2`、`mem_1CiQQk4c3CYnLqiS5hvMeZ`
+> **対象**: `ladyland/Sources/BuiltinDSP/`、`Audio/BuiltinSynthAU.swift`、`Audio/SynthParameters.swift`、`Audio/LadySynth.swift`、`Audio/LadyFM.swift`、`Audio/StarterDrumKit.swift`、`Audio/LadySampler.swift`、`LadySynthView.swift`、`Audio/LadyRed.swift`、`LadyRedView.swift`、`ladyland/rust-dsp/`
 
 外部 AU が無い環境でも、Lady MPE（減算）、Lady FM（FM）、Lady Sampler（ワンショット）でコード・エレピ・ベース・ビートを演奏する。Lady MPE の `ldys / CHRN` と表示名を維持し、Lady FM は `ldfm / CHRN` として独立登録する。両方ともプロセス内 AU で、Store の外部 AU 別プロセス設定から除外する。
 
@@ -89,16 +89,20 @@ FLOW では下部 18 パッドが発音 + Last-Hit Auto-Focus、上部が操作�
 
 ## Lady Red（`'ldrd'`）— 4 Slot の 2-Osc 相互変調 + Morph
 
-Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バーチャルアナログと、倍音 Ratio・リング Morph を 1 台にした純数式の楽器。`Lady MPE` / `Lady FM` とは核から別（`LLRed`）で、互いの番地と保存に触れない。Wavetable と PCM は持たない。
+Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バーチャルアナログと、倍音 Ratio・リング Morph を 1 台にした純数式の楽器。`Lady MPE` / `Lady FM` とは核から別（`LLRed`）で、互いの番地と保存に触れない。Wavetable は数式から自前で作り、PCM と外部の波形ファイルは持たない（v2 は Creo `mem_1CiQQk4c3CYnLqiS5hvMeZ`）。
 
 ### 層と所有
 
 | 層 | 場所 | 持ち物 |
 |---|---|---|
-| C++ 核 `LLRed` | `BuiltinDSP/LLRed.mm` | 4 Slot × 16 ボイス、MIDI キュー、パラメータ・Morph Δ・Slot on/off・フォーカスの atomic、画面用ミラー |
+| Rust 核 `lady_red_dsp` | `ladyland/rust-dsp/`（C ABI は `BuiltinDSP/include/LLRed.h`） | 4 Slot × 16 ボイス、MIDI キュー、パラメータ・Morph Δ・Slot on/off・フォーカスの atomic、画面用ミラー |
+| 殻 `LLRedShim.mm` | `BuiltinDSP/` | `AURenderEvent` と `AudioBufferList` をほどいて核へ渡すだけ |
 | AU `LadyRed` | `Audio/LadyRed.swift` | パラメータ木（フォーカス中の Slot）、投影、プリセット、保存 |
 | 画面 | `LadyRedView.swift` | 860×520 の 1 枚。20Hz で核を写し、変わったときだけ描く |
 
+- 核は依存クレート 0 の独立した `staticlib`（直下の旧 `cortex` workspace には入らない）。`scripts/build-rust-dsp.sh` が `.a` を作り、`Package.swift` が絶対パスでリンクする。SwiftPM は `.a` の更新に気づかないので、スクリプトがシムの時刻を進めてリンクし直させる。
+- `Shared`（どのスレッドからでも。atomic と、producer フラグと Release / Acquire の番号で受け渡す MIDI キュー）と `Engine`（render 専有）を型で分ける。render 中の確保ゼロは、確保を数えるアロケータで `cargo test` が固定する。`panic = "abort"`。
+- C++ 版からの移植は、240 通りの乱数音色・約 1,480 万サンプルを両方に流して最大差 7.5e-9 を確認した（2026-12-26、旧波形の範囲）。
 - パラメータの範囲・初期値・対数・段つきの別は核の表（`LLRedInfo`）が唯一の正。Swift は写しを持たない。
 - MIDI キューの規律（1 回だけ試す producer、世代番号での取り消し、相対時刻の固定）は上の「所有と RT 境界」と同じ。ボイス割当は **`ch1〜16` の全チャンネルで Slot あたり 16 音フルポリフォニック**（MPE の 1ch=1声は `Lady MPE` の領分であり、Keystage 等が `ch10` 等で送っても 16 音和音が鳴る）。Pitch Bend は全チャンネル標準 `±2` 半音、Poly AT は `(channel, note)` 一致のボイスごとに独立変調する。CC120 だけはボイスを約 6ms で切る（リリースを待たない。Ring Mod が DC を作っていた場合は DC 除去の戻りが数十 ms 残る）。
 - 押している間に波形・種別・Unison を替えたときの段差も、スチールと同じ 5ms の残差で橋渡しする。
@@ -113,8 +117,11 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 - `'95 Bite` は約 28kHz のサンプルホールド + 粗い量子化 + BLEP の軽減。刻みは秒で持つので、96kHz でも 192kHz でも同じ周波数に像が出る（テストで固定）。
 - Unison は 1 ボイスの中で 1 / 2 / 4 組を回す。ポリ数は減らない。
 - 24dB LP は共振を 1 段目だけに持たせる（2 段とも持たせると山が二重になって暴れる）。
+- Wavetable は 8 バンク × 32 フレーム × 10 段のミップマップ。倍音の振幅と位相を式で書き、上半分に Lanczos σ を掛けて Radix-2 の逆 FFT で 1 周期にする。フレームごとにピークを 1 に揃え、DC は持たない。プロセスで 1 回だけ（最初の Lady Red を作るときに）生成し、全ボイスで読む。
+- 段 k の倍音は `512 >> k` 本。位相の増分から**折り返さない段だけ**を選び、上限の手前 15% で次の段へ渡す。FM 中は変調で速くなった幅で選ぶ。読みは Catmull-Rom、フレーム間は直線。
+- 表（`wtTable`）と位置（`wtPos`）は 2 つの OSC で共有する。`wtPos` は Morph の対象で、Mod Env / LFO の `PW` 行きも効く。
 - LFO は Slot ごとに回り続け、ノートはその位相を引き継ぐ。以後はボイスが持つので、LFO Rate も鍵ごとに Morph できる。
-- 音量: 全プリセットの 3 和音が 0 dB 基準で -10…-1 dBFS（実測 -2.9…-4.8）。合算後に 6Hz の DC 除去と、±0.6 から先だけを丸めるソフトクリップ。
+- 音量: 全プリセットの 3 和音が 0 dB 基準で -10…-1 dBFS（実測値は `LadyRedTests` が印字する）。合算後に 6Hz の DC 除去と、±0.6 から先だけを丸めるソフトクリップ。
 
 ### Morph
 
@@ -125,17 +132,25 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 
 ### フォーカスと投影
 
-`AUParameterTree` はフォーカス中の Slot を指す 39 個の固定番地。0–7 が P1（Cutoff / Resonance / Filter Env / FM / Osc 2 Pitch / Mod Env / '95 Bite / Filter Decay）。番地と `fullState` のキー（case 名）は保存契約で、足すときは末尾へ。
+`AUParameterTree` はフォーカス中の Slot を指す 41 個の固定番地（39 = `wtTable`、40 = `wtPos` は v2 で末尾に追加）。0–7 が P1（Cutoff / Resonance / Filter Env / FM / Osc 2 Pitch / Mod Env / '95 Bite / Filter Decay）。番地と `fullState` のキー（case 名）は保存契約で、足すときは末尾へ。
 
-`setFocusedSlot` は核のフォーカスを替えてから 39 個へ新しい Slot の値を書き、observer（ROTO のモーターなど）へ知らせる。この区間、**投影しているスレッドからの**書き戻しだけを核が捨てる。別スレッドの本物の編集は通る。続けて `onProjected` が、この楽器を指す Keystage などの絶対値ノブのピックアップを仕切り直す（掴んだままだと新しい値がノブの物理位置へ飛ぶ）。
+`setFocusedSlot` は核のフォーカスを替えてから 41 個へ新しい Slot の値を書き、observer（ROTO のモーターなど）へ知らせる。この区間、**投影しているスレッドからの**書き戻しだけを核が捨てる。別スレッドの本物の編集は通る。続けて `onProjected` が、この楽器を指す Keystage などの絶対値ノブのピックアップを仕切り直す（掴んだままだと新しい値がノブの物理位置へ飛ぶ）。
 
 保存の知らせは、ノブと自動化では値が止まってから 1 回だけ出す（動き続ける間は 30 秒に 1 回）。Slot・プリセットの操作は即時。
 
 `fullState` は `ladyRedVersion` / `selectedPreset` / `focusedSlot` / `ladyRedSlots`（4 枚ぶんの on/off・ラベル・全値・0 でない Δ）。欠けた値は初期値で埋め、全 Slot が off の保存は A を点ける。
 
+### 画面と静寂計器モード
+
+波形とフィルター種別は線アイコン（`LadyRedGlyph`）で、名前はヘルプと読み上げが 3 言語で持つ。右上の `Aa`（`ladyland.ladyRed.showLabels`）を切ると見出しとノブの名前・数値が消える。
+
+- 隠すのは `opacity` だけで、枠は残す。残るものが 1 画素も動かないことを画素比較で固定する。
+- 浮かぶのは、ホバー中・ドラッグ中のノブと、直近 1.2 秒に値か Morph の幅が動いたノブ（`LadyRedTouchGlow`。20Hz の写しの差分なので ROTO / Keystage / 自動化でも出る）。Slot・プリセットの切替や、1 コマで 9 個以上動く入れ替えでは点けない。
+- 選択肢のメニューは `.popUpMenu`。SwiftUI の `Menu` は拡大縮小した別窓でクリックを取りこぼす。
+
 ## 検証と制限
 
-`BuiltinInstrumentsTests` は和音、MPE/Poly AT の分離、ペダルとスチール、全プリセットの有限な出力と state 往復、in-process load、保存通知、レート追従、MIDI予約・溢れ、キット生成・再読込・発音・連打を検証する。既存 `RenderBenchTests` に FM を加え、release / 16 voices のコストを測る。Lady Red は `LadyRedTests` と、Slot を重ねた `RenderBenchTests`。
+`BuiltinInstrumentsTests` は和音、MPE/Poly AT の分離、ペダルとスチール、全プリセットの有限な出力と state 往復、in-process load、保存通知、レート追従、MIDI予約・溢れ、キット生成・再読込・発音・連打を検証する。既存 `RenderBenchTests` に FM を加え、release / 16 voices のコストを測る。Lady Red は `LadyRedTests` と核の `cargo test`、Slot を重ねた `RenderBenchTests`。
 
 インストール版の FocusPane 表示、Keystage / Numa / MiniLab の演奏、音色の聴感とライブ負荷は lead の実機確認。lane から `build-app.sh --install / --reinstall / --run` を実行しない。
 
@@ -156,3 +171,4 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 - 2026-12-22: Finger Sampler 50（`'ldms'`）を追加 — C++ 核 `LLMultiSampler`、SP-303 FLOW / PLAY、Live Chop・Resample・Zone Bounce、FGDP-50 Local Control、26 パッドのスターターキット（Slice A、`mem_1CiF7RrdgupFudJ2YCqG1g`）。
 - 2026-12-22: `Lady MultiSampler` を **`Finger Sampler 50`** に改名（FGDP-50 専用。`'ldms'` / `LadyMultiSampler` クラスは据え置き）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分ける（design/21 §6.1）。
 - 2026-12-26: Lady Red（`'ldrd'`）を追加 — C++ 核 `LLRed`、4 Slot 重ね発音、リング Morph、専用パネル（`mem_1CiQFH5dWHDprpc1FD3PB2`）。実機試奏は lead に分離。
+- 2026-12-26: Lady Red v2 — 核を C++ から Rust（`ladyland/rust-dsp/`）へ移植、自前 Wavetable 8 バンク、プリセット 2 種追加（計 8）、線アイコンと静寂計器モード（`mem_1CiQQk4c3CYnLqiS5hvMeZ`）。実機試奏は lead に分離。

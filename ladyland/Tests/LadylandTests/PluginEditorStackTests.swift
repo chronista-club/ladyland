@@ -66,4 +66,25 @@ struct PluginEditorStackTests {
         #expect(fxBView !== instView)
         for n in rack.slots[1].allNodes { editors.close(for: n.id) }
     }
+
+    // mem_1CiQQk4c3CYnLqiS5hvMeZ
+    @Test("FocusPane から別窓へ戻した画面は、窓の大きさに付いてくる")
+    func reclaimedViewFollowsItsWindow() async throws {
+        let rack = InstrumentRack()
+        let slot = rack.slots[0]
+        try await rack.load(try #require(rack.catalog.first { $0.name == LadyRed.displayName }), into: slot)
+        let node = try #require(slot.instrumentNode)
+        let editors = PluginEditorWindows()
+        defer { editors.close(for: node.id) }
+        let view = try await waitUntilViewReady(editors, for: node)
+        let pane = FocusPaneContainerView(frame: NSRect(x: 0, y: 0, width: 440, height: 300))
+        pane.host(view, audioUnit: node.auAudioUnit)
+        #expect(view.autoresizingMask == [], "FocusPane は自前で枠を当てる")
+        editors.reclaimFocusPaneView(node.id)
+        #expect(view.autoresizingMask == [.width, .height])
+        let window = try #require(view.window)
+        window.setContentSize(NSSize(width: 1000, height: 640))
+        #expect(window.contentView === view)
+        #expect(view.frame.size == window.contentLayoutRect.size, "\(view.frame) / \(window.contentLayoutRect)")
+    }
 }

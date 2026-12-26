@@ -34,5 +34,6 @@ echo "lnx fixture revision: $actual_revision"
     rustup run --install "$rust_toolchain" cargo build ${locked_flag:+$locked_flag} -j 2 -p lnx-server \
         --example gear_fixture --target-dir "$fixture_target"
 )
+"$repo_dir/scripts/build-rust-dsp.sh"
 LNX_TEST_SERVER="$fixture_target/debug/examples/gear_fixture" \
     swift test --package-path "$package_dir" --jobs 2 --filter 'RotoMidistage|rotoSession|rotoRegistration'

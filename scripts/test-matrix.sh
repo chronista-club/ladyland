@@ -2,7 +2,7 @@
 # 検証マトリクスの正典（2026-08-09 制定。CI とローカルが同じものを叩く）。
 #
 #   scripts/test-matrix.sh          # フルマトリクス（CI / 最終確認）
-#   scripts/test-matrix.sh --quick  # モード 1 のみ（レーンの push 前チェック）
+#   scripts/test-matrix.sh --quick  # Rust 核 + モード 1 のみ（レーンの push 前チェック）
 #
 # ⚠️ 「3 モード」の定義はここが唯一の置き場。手書きで env を並べると
 #    フラグが増えるたびにズレる（2026-08-08 に実際にズレた）。
@@ -14,6 +14,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../ladyland"
+
+echo "── Rust 核（ビルド + cargo test）──"
+../scripts/build-rust-dsp.sh --test
 
 # 退避路すべて =0（「確実に鳴る側」へ全部倒した状態でもテストが通ること）
 ESCAPE_HATCHES=(
@@ -34,7 +37,7 @@ echo "── モード 1/4: swift test（既定）──"
 swift test
 
 if [[ "${1:-}" == "--quick" ]]; then
-    echo "── quick: モード 1 のみで終了 ──"
+    echo "── quick: Rust 核 + モード 1 のみで終了 ──"
     exit 0
 fi
 

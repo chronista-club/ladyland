@@ -1,6 +1,6 @@
 //! Lady Red（`'ldrd'`）— 4 Slot の 2-Osc 相互変調シンセ（design/16 §Lady Red）。
 //!
-//! 音は C++ 核 `LLRed`、ここは AU の器・保存・Slot の投影を持つ。
+//! 音は Rust 核（`ladyland/rust-dsp/`、C ABI は `LLRed.h`）、ここは AU の器・保存・Slot の投影を持つ。
 //! パラメータの範囲と初期値は核が唯一の正（`LLRedInfo`）。
 
 import AppKit
@@ -19,6 +19,7 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
     case fAttack, fSustain, fRelease
     case aAttack, aDecay, aSustain, aRelease
     case slotOctave, slotPan, slotLevel
+    case wtTable, wtPos
 
     /// 保存キー（`fullState`）と AU identifier を兼ねる
     var id: String { String(describing: self) }
@@ -40,8 +41,8 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
 
     var choices: [String]? {
         switch self {
-        case .osc1Wave: ["Saw", "Pulse", "Triangle", "Sine"]
-        case .osc2Wave: ["Saw", "Pulse", "Triangle", "Sine", "Noise"]
+        case .osc1Wave: ["Saw", "Pulse", "Triangle", "Sine", "Wavetable"]
+        case .osc2Wave: ["Saw", "Pulse", "Triangle", "Sine", "Noise", "Wavetable"]
         case .ratioMode: ["Semitone", "Ratio"]
         case .osc2KbdTrack, .hardSync, .ringMod, .velToFilter: ["Off", "On"]
         case .unison: ["Off", "×2", "×4"]
@@ -50,6 +51,7 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
         case .lfoDest: ["Pitch", "Filter", "PW", "FM"]
         case .filterMode: ["12dB LP", "24dB LP", "BP", "HP", "Notch"]
         case .slotOctave: ["-2", "-1", "0", "+1", "+2"]
+        case .wtTable: ["Harmonic", "Formant", "Glass", "Bell", "Organ", "Fold", "Pulse Sweep", "Vocal"]
         default: nil
         }
     }
@@ -107,6 +109,8 @@ enum LadyRedParameter: Int, CaseIterable, Sendable {
         case .slotOctave: language.text("Slot Octave", "スロットオクターブ", "Slot-Oktave")
         case .slotPan: language.text("Slot Pan", "スロットパン", "Slot-Panorama")
         case .slotLevel: language.text("Slot Level", "スロット音量", "Slot-Pegel")
+        case .wtTable: language.text("Wavetable", "ウェーブテーブル", "Wavetable")
+        case .wtPos: language.text("Wavetable Position", "ウェーブテーブル位置", "Wavetable-Position")
         }
     }
 }
@@ -207,6 +211,35 @@ struct LadyRedPreset {
                 .osc2Wave: 3, .ratioMode: 1, .osc2Fine: 4, .oscMix: 0.2, .unison: 1, .filterMode: 0, .aAttack: 0.12,
                 .aSustain: 0.75, .aRelease: 0.9, .slotPan: -0.25, .slotLevel: 0.5,
             ], morph: [.wheel: [.fmAmount: 0.3], .aftertouch: [.fmAmount: 0.3]]),
+        ]),
+        .init(name: "Formant Choir Stack", slots: [
+            .init(label: "Vowel Choir", values: [
+                .cutoff: 7500, .resonance: 0.05, .filterEnvAmt: 0.06, .bite95: 0.05, .osc1Wave: 4, .osc2Wave: 5, .osc2Fine: 8,
+                .wtTable: 7, .wtPos: 0.08, .unison: 2, .lfoRate: 0.3, .lfoAmount: 0.14, .lfoDest: 2, .filterMode: 0,
+                .aAttack: 0.09, .aSustain: 0.9, .aRelease: 0.7, .slotLevel: 0.86,
+            ], morph: [.wheel: [.wtPos: 0.85], .aftertouch: [.cutoff: 0.12]]),
+            .init(label: "Warm Saw Bed", values: [
+                .cutoff: 950, .resonance: 0.1, .filterEnvAmt: 0.12, .bite95: 0, .osc2Fine: 10, .unison: 1, .fDecay: 1.2,
+                .fSustain: 0.6, .aAttack: 0.12, .aSustain: 0.85, .aRelease: 0.8, .slotLevel: 0.62,
+            ], morph: [.wheel: [.cutoff: 0.2]]),
+            .init(label: "Formant Air", values: [
+                .cutoff: 9000, .resonance: 0.05, .filterEnvAmt: 0, .bite95: 0, .osc1Wave: 4, .oscMix: 0, .wtTable: 1,
+                .wtPos: 0.3, .unison: 1, .filterMode: 0, .aAttack: 0.2, .aSustain: 0.8, .aRelease: 0.9, .slotOctave: 1,
+                .slotLevel: 0.42,
+            ], morph: [.wheel: [.wtPos: 0.5]]),
+        ]),
+        .init(name: "Glass Wave Horizon", slots: [
+            .init(label: "Glass Ratio FM", values: [
+                .cutoff: 11000, .resonance: 0.05, .filterEnvAmt: 0, .fmAmount: 0.06, .osc2Pitch: -3.4, .modAmount: 0.2,
+                .bite95: 0, .osc1Wave: 4, .osc2Wave: 3, .ratioMode: 1, .osc2Fine: 3, .oscMix: 0.12, .wtTable: 2, .wtPos: 0.12,
+                .unison: 1, .modDecay: 0.7, .modDest: 1, .filterMode: 0, .aAttack: 0.002, .aDecay: 2.6, .aSustain: 0.35,
+                .aRelease: 1.4, .slotLevel: 0.86,
+            ], morph: [.aftertouch: [.wtPos: 0.7], .velocity: [.modAmount: 0.1]]),
+            .init(label: "Bell Horizon", values: [
+                .cutoff: 5200, .resonance: 0.08, .filterEnvAmt: 0.05, .bite95: 0, .osc1Wave: 4, .osc2Wave: 5, .osc2Fine: 7,
+                .wtTable: 3, .wtPos: 0.1, .unison: 2, .lfoRate: 0.22, .lfoAmount: 0.2, .lfoDest: 2, .filterMode: 0,
+                .aAttack: 0.35, .aSustain: 0.85, .aRelease: 1.6, .slotLevel: 0.66,
+            ], morph: [.wheel: [.wtPos: 0.6], .aftertouch: [.wtPos: 0.4]]),
         ]),
     ]
 }

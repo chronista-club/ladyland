@@ -6,6 +6,10 @@ import Foundation
 let appStore = ProcessInfo.processInfo.environment["LADYLAND_APP_STORE"] == "1"
 let distributionSettings: [SwiftSetting] = appStore ? [.define("LADYLAND_APP_STORE")] : []
 
+// Lady Red の Rust 核。`swift build` の前に scripts/build-rust-dsp.sh が .a を作る。
+// 相対パスだと `swift test --package-path ladyland` で外れるので、この場所から組み立てる
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+
 let package = Package(
     name: "ladyland",
     platforms: [
@@ -28,7 +32,9 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
     ] + (appStore ? [] : [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0")]),
     targets: [
-        .target(name: "BuiltinDSP", publicHeadersPath: "include"),
+        .target(
+            name: "BuiltinDSP", publicHeadersPath: "include",
+            linkerSettings: [.unsafeFlags(["-L\(packageDir)/rust-dsp/target/release", "-llady_red_dsp"])]),
         .target(name: "StoryKit", swiftSettings: [.swiftLanguageMode(.v5)]),
         // LPD8 mk2 SysEx の純粋層 + CoreMIDI 送信（design/06 §8）。
         // 本体 Ladyland と RigBench の両方から使う共有ライブラリ

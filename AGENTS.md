@@ -30,7 +30,7 @@ feature/* ──PR──→ nightly（開発の先端）──マージ──→
 | Target | 役割 |
 |---|---|
 | `Ladyland` | 本体（SwiftUI + AppKit）。`CreoUI` の `CUEdgeShell` + 左右 `CURail`（5 動詞 `Compose / Play / Mix / Edit / Produce`）+ `MetaFocus` 2 面（`Studio / Settings`） |
-| `BuiltinDSP` | C++17 の内蔵音源 / FX（[design/16](design/16-builtin-instruments.md)） |
+| `BuiltinDSP` | C++17 の内蔵音源 / FX（[design/16](design/16-builtin-instruments.md)）。Lady Red の核だけは Rust（`ladyland/rust-dsp/`、直下の `cortex` workspace とは独立） |
 | `StoryKit` | KDL パターン・タイムライン `story.kdl`（[design/14](design/14-pattern-story.md)） |
 | `Lpd8Kit` / `RotoKit` / `KeystageKit` | 各機材の SysEx 純粋層（本体と RigBench が共有） |
 | `RigBench` | 機材測定ベンチ集（本体とは独立、本番には不使用） |
@@ -52,6 +52,7 @@ scripts/build-app.sh --dist      # 他の Mac へ配る（公証 + staple + DMG�
 #   app:swap（= --reinstall。裏でビルド・検証が通ってから数秒だけ止めて差し替え）／app:dist（公証 + DMG）
 #   段単体は scripts/build-app.sh --phase <build|verify|swap|launch|preflight-dist|dist>
 
+scripts/build-rust-dsp.sh        # Lady Red の Rust 核 → .a（素の swift build / test の前に 1 回。Rust を触ったら毎回）
 cd ladyland
 swift build
 swift run Ladyland               # ※ターゲット名必須（RigBench と曖昧になる）
@@ -60,7 +61,7 @@ swift run RigBench               # 機材測定ベンチ一覧
 swift test
 
 scripts/test-matrix.sh           # フルマトリクス（3 モード + release ビルド。CI と同一）
-scripts/test-matrix.sh --quick   # push 前チェック（既定 env の swift test のみ）
+scripts/test-matrix.sh --quick   # push 前チェック（Rust 核の cargo test + 既定 env の swift test）
 python3 scripts/test-app-bundle.py   # .app の Sparkle 同梱・rpath・更新ポリシー
 python3 scripts/test-mas-build.py    # MAS ビルド契約（Sparkle 除外など）
 
