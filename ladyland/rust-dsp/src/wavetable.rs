@@ -302,6 +302,19 @@ mod tests {
     }
 
     #[test]
+    fn sigma_window_fades_only_the_upper_half() {
+        // Harmonic の右端はほぼ 1/n。段 3（64 本）で、基音に対する比を窓なしの式と比べる
+        let kept = |n: usize| {
+            let raw = |n: usize| { let (s, c) = spectrum(0, 1.0)[n - 1]; f64::hypot(s, c) };
+            harmonic(0, 31, 3, n) / harmonic(0, 31, 3, 1) * raw(1) / raw(n)
+        };
+        assert!((kept(32) - 1.0).abs() < 0.01, "{}", kept(32));
+        assert!((0.55..0.75).contains(&kept(48)), "{}", kept(48));
+        assert!(kept(64) < 0.05, "{}", kept(64));
+        assert_eq!(sigma(1, 1), 1.0, "最後の段でも基音は痩せない");
+    }
+
+    #[test]
     fn mip_never_aliases_and_moves_continuously() {
         let mut dt = 1e-5;
         let mut last = Mip::new(dt);

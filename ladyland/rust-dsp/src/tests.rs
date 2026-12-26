@@ -123,16 +123,20 @@ fn every_channel_plays_sixteen_voices_and_steals_the_oldest() {
 
 #[test]
 fn stealing_a_wavetable_voice_leaves_no_step() {
-    let mut rig = Rig::bare(48000.0, &[(OSC1_WAVE, 4.0), (WT_POS, 0.0), (OSC_MIX, 0.0), (FILTER_ENV_AMT, 0.0), (A_ATTACK, 0.05)]);
-    rig.midi(&[0x90, 48, 127]);
-    rig.render(480);
-    for note in 60..75 { rig.midi(&[0x90, note, 1]) }
-    let mut sound = rig.render(14400);
-    let limit = step(&sound[4800..]);
-    rig.midi(&[0x90, 48, 20]);
-    let after = rig.render(2400);
-    sound.extend(&after);
-    assert!(step(&sound[14399..]) < limit * 2.0);
+    // 波のどこで奪っても段差が出ない（位相 8 通り）
+    for phase in 0..8 {
+        let mut rig = Rig::bare(48000.0, &[(OSC1_WAVE, 4.0), (WT_POS, 0.0), (OSC_MIX, 0.0), (FILTER_ENV_AMT, 0.0), (A_ATTACK, 0.05)]);
+        rig.midi(&[0x90, 48, 127]);
+        rig.render(480);
+        for note in 60..75 { rig.midi(&[0x90, note, 1]) }
+        let mut sound = rig.render(14400 + phase * 46);
+        let at = sound.len();
+        let limit = step(&sound[4800..]);
+        rig.midi(&[0x90, 48, 20]);
+        sound.extend(rig.render(2400));
+        let joint = step(&sound[at - 1..]);
+        assert!(joint < limit * 1.5, "{phase}: {joint} / {limit}");
+    }
 }
 
 #[test]

@@ -841,10 +841,14 @@ struct LadyRedEditorTests {
         #expect(lit() == [.wtPos], "動き続ける間は点いたまま")
         tick(3.9)
         #expect(lit().isEmpty)
+        tick(4) { red.setMorph(.wheel, .cutoff, 0.3) }
+        #expect(lit() == [.cutoff], "Morph の幅だけを動かしても浮かぶ")
+        tick(5.21)
+        #expect(lit().isEmpty)
         // 段つきの選択・Slot 切替・音色の入れ替えでは点かない
-        tick(5) { red.setValue(.osc1Wave, 2) }
-        tick(5.1) { red.setFocusedSlot(1) }
-        tick(5.2) { red.applyPreset(3) }
+        tick(6) { red.setValue(.osc1Wave, 2) }
+        tick(6.1) { red.setFocusedSlot(1) }
+        tick(6.2) { red.applyPreset(3) }
         #expect(lit().isEmpty)
     }
 

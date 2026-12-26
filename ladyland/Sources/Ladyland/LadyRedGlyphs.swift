@@ -99,7 +99,10 @@ struct LadyRedTouchGlow: Equatable {
         movedAt = movedAt.filter { now - $0.value < Self.hold }
         // Slot・プリセットの切替は全部の値が入れ替わるだけで、誰もノブを触っていない
         guard old.focus == new.focus, old.preset == new.preset else { movedAt = [:]; return }
-        let moved = LadyRedParameter.allCases.filter { !$0.isDiscrete && old.value($0) != new.value($0) }
+        let moved = LadyRedParameter.allCases.filter { id in
+            !id.isDiscrete && (old.value(id) != new.value(id)
+                || LadyRedMorphSource.allCases.contains { old.delta($0, id) != new.delta($0, id) })
+        }
         guard moved.count <= Self.handful else { return }
         for id in moved { movedAt[id] = now }
     }

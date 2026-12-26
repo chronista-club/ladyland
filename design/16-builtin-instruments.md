@@ -145,7 +145,7 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 波形とフィルター種別は線アイコン（`LadyRedGlyph`）で、名前はヘルプと読み上げが 3 言語で持つ。右上の `Aa`（`ladyland.ladyRed.showLabels`）を切ると見出しとノブの名前・数値が消える。
 
 - 隠すのは `opacity` だけで、枠は残す。残るものが 1 画素も動かないことを画素比較で固定する。
-- 浮かぶのは、ホバー中・ドラッグ中のノブと、直近 1.2 秒に値が動いたノブ（`LadyRedTouchGlow`。20Hz の写しの差分なので ROTO / Keystage / 自動化でも出る）。Slot・プリセットの切替や、1 コマで 9 個以上動く入れ替えでは点けない。
+- 浮かぶのは、ホバー中・ドラッグ中のノブと、直近 1.2 秒に値か Morph の幅が動いたノブ（`LadyRedTouchGlow`。20Hz の写しの差分なので ROTO / Keystage / 自動化でも出る）。Slot・プリセットの切替や、1 コマで 9 個以上動く入れ替えでは点けない。
 - 選択肢のメニューは `.popUpMenu`。SwiftUI の `Menu` は拡大縮小した別窓でクリックを取りこぼす。
 
 ## 検証と制限
