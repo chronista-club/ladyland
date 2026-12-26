@@ -292,7 +292,7 @@ private struct XTouchChannelStrip: View {
                     label: language.text("T\(slot.index + 1) Volume", "T\(slot.index + 1) 音量", "T\(slot.index + 1) Lautstärke")
                 )
                 LevelBar(
-                    levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo, height: 150, barWidth: 5)
+                    levelLeft: slot.levelLeft, levelRight: slot.levelRight, isStereo: slot.isStereo, height: 150, barWidth: 7, gap: 2)
             }
             Text(String(format: "%.0f%%", slot.gain * 100)).monospacedDigit().help(AudioGainMath.faderDBText(slot.gain))
             HStack(spacing: 4) {
@@ -498,7 +498,7 @@ private struct XTouchBusChannelStrip: View {
                     label: language.text("B\(bus.index + 1) Volume", "B\(bus.index + 1) 音量", "B\(bus.index + 1) Lautstärke")
                 )
                 LevelBar(
-                    levelLeft: bus.levelLeft, levelRight: bus.levelRight, isStereo: bus.isStereo, height: 150, barWidth: 5)
+                    levelLeft: bus.levelLeft, levelRight: bus.levelRight, isStereo: bus.isStereo, height: 150, barWidth: 7, gap: 2)
             }
             Text(String(format: "%.0f%%", bus.gain * 100)).monospacedDigit().help(AudioGainMath.faderDBText(bus.gain))
             HStack(spacing: 4) {
@@ -652,7 +652,7 @@ private struct XTouchMasterChannelStrip: View {
                     label: language.text("Master Volume", "Master 音量", "Master-Lautstärke")
                 )
                 LevelBar(
-                    levelLeft: master.levelLeft, levelRight: master.levelRight, isStereo: master.isStereo, height: 150, barWidth: 5)
+                    levelLeft: master.levelLeft, levelRight: master.levelRight, isStereo: master.isStereo, height: 150, barWidth: 7, gap: 2)
             }
             Text(String(format: "%.0f%%", rack.masterGain * 100)).monospacedDigit()
 

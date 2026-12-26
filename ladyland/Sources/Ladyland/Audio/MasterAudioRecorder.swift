@@ -51,9 +51,12 @@ enum AudioMeterMath {
         return min(1, max(0, 1 - 20 * log10f(linearPeak) / floorDB))
     }
 
-    /// 残光が溶け切るまでの秒数 = 2 拍（BPM は 40...240 に丸める）
+    /// 残光が溶け切るまでの拍数 = 2φ（黄金比 × 2 = 1 + √5 ≈ 3.236 拍）
+    static let afterglowBeats: Double = 1 + 5.0.squareRoot()
+
+    /// 残光が溶け切るまでの秒数 = 2φ 拍（BPM は 40...240 に丸める）
     static func afterglowSeconds(bpm: Double) -> Double {
-        120 / min(max(bpm.isFinite ? bpm : 120, 40), 240)
+        (afterglowBeats * 60) / min(max(bpm.isFinite ? bpm : 120, 40), 240)
     }
 
     /// メーターへ配るテンポ（1 BPM 単位。MIDI Clock の微振動で View を起こさない）

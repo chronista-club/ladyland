@@ -76,8 +76,8 @@ Bus:     inputMixer → [Bus FX… → faderMixer] ─(fader, pan)→ outputMixe
 ### 2.6 メーター（ステレオ・dB カーブ・テンポ連動の残光）
 
 - **計測**: `stereoPeakAmplitude` で L/R を別々に測り、Post-Fader / Post-Pan の `levelLeft` / `levelRight` にする（`level = max(L, R)`）。Tap 先が音源なら Trim も掛け、FX なら掛けない（FX の出力に既に乗っている）。`isStereo` は終端の出力チャンネル数。無音では `silenceFloor` で 0 に落とし切り publish しない。
-- **表示**: `meterNormalized` が -48…0 dBFS を 0…1 へ dB 線形に写す。`AnalogMeter` がテーマの `levelSafe → levelHot → levelClip` を全長に敷いた連続グラデーション（スリット無し）を下 / 左から灯す。`LevelBar` はステレオ 2 本 / モノラル 1 本、`◈ FIELD` のステムは `FieldLink.ssot` の値を同じ描画で出す（wire の `level` / `peak` はリニアのまま）。
-- **残光**: 直近ピークが 2 拍（`afterglowSeconds`、40…240 BPM）で溶ける。テンポは 1 BPM に丸めて `\.meterTempoBPM` で配る。残光が消えたら `TimelineView` を止める（無音静止中は描画更新 0）。
+- **表示**: `meterNormalized` が -48…0 dBFS を 0…1 へ dB 線形に写す。`AnalogMeter` がテーマの `levelSafe → levelHot → levelClip` を全長に敷いた連続グラデーション（スリット無し、消灯溝気配 `23%`）を下 / 左から灯す。`LevelBar` はステレオ 2 本 / モノラル 1 本（Mix ストリップは `barWidth: 7pt, gap: 2pt`、コンパクトタイルは `barWidth: 3pt, gap: 1.5pt`）、`◈ FIELD` のステムは `FieldLink.ssot` の値を同じ描画で出す（wire の `level` / `peak` はリニアのまま）。
+- **残光**: 直近ピークが `2φ`（`1 + √5 ≈ 3.236` 拍、`afterglowSeconds`、40…240 BPM）のコサイン減衰ベール（濃度 `0.62` 相当）＋残滓キャップで溶ける。テンポは 1 BPM に丸めて `\.meterTempoBPM` で配る。残光が消えたら `TimelineView` を止める（無音静止中は描画更新 0）。
 
 ### 3. 画面管理と操作面（Step 1 → Step 2）
 

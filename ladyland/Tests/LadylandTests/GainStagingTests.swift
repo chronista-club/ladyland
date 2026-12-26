@@ -78,13 +78,17 @@ struct AnalogMeterMathTests {
         }
     }
 
-    @Test("残光はテンポ由来の 2 拍で 0 に収束し、低い入力では打ち直されない")
+    @Test("残光はテンポ由来の 2φ（≈ 3.236）拍で 0 に収束し、低い入力では打ち直されない")
     func afterglow() {
-        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 70) - 1.714) < 0.001)
-        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 140) - 0.857) < 0.001)
-        #expect(AudioMeterMath.afterglowSeconds(bpm: 1) == 3)
-        #expect(AudioMeterMath.afterglowSeconds(bpm: 999) == 0.5)
+        #expect(abs(AudioMeterMath.afterglowBeats - 3.2360679775) < 1e-9)
+        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 70) - 2.7738) < 0.001)
+        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 120) - 1.6180) < 0.001)
+        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 140) - 1.3869) < 0.001)
+        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 1) - (AudioMeterMath.afterglowBeats * 1.5)) < 1e-9)
+        #expect(abs(AudioMeterMath.afterglowSeconds(bpm: 999) - (AudioMeterMath.afterglowBeats * 0.25)) < 1e-9)
         #expect(AudioMeterMath.meterTempo(70.3) == AudioMeterMath.meterTempo(70.0))
+        #expect(MeterCanvas.unlitTintOpacity == 0.23)
+        #expect(abs(MeterCanvas.residueOpacityScale - (0.62 / 0.38)) < 1e-9)
 
         let start = Date(timeIntervalSinceReferenceDate: 1000)
         var glow = MeterAfterglow()

@@ -85,6 +85,11 @@ struct AnalogMeter: View {
 
 /// 1 フレーム分の描画（実体バーの高さだけ SwiftUI に補間させる）
 struct MeterCanvas: View, Animatable {
+    /// 消灯溝に残すグラデーション気配（23%）
+    static let unlitTintOpacity: Double = 0.23
+    /// コサイン残光ベールの濃度スケール（Board 実測 0.62 / 基準 0.38）
+    static let residueOpacityScale: CGFloat = 0.62 / 0.38
+
     var first: Float
     var second: Float
     let count: Int
@@ -129,13 +134,13 @@ struct MeterCanvas: View, Animatable {
         var lane = context
         lane.clip(to: Path(roundedRect: rect(0, 1), cornerRadius: min(2, thickness / 2)))
         lane.fill(Path(rect(0, 1)), with: .color(track))
-        lane.opacity = 0.12  // 消灯域にもグラデーションの気配だけ残す
+        lane.opacity = Self.unlitTintOpacity
         lane.fill(Path(rect(0, 1)), with: shading)
         lane.opacity = 1
         if level > 0 { lane.fill(Path(rect(0, min(level, 1))), with: shading) }
 
         guard residue > level else { return }
-        lane.opacity = 0.15 + 0.35 * residue
+        lane.opacity = min(1, Double((0.15 + 0.35 * residue) * Self.residueOpacityScale))
         lane.fill(Path(rect(level, residue)), with: shading)
         lane.opacity = 0.7 * min(1, residue * 4)
         lane.fill(Path(rect(max(level, residue - 1.5 / max(length, 1)), residue)), with: .color(cap))
@@ -151,6 +156,7 @@ struct LevelBar: View {
     private let height: CGFloat
     private let width: CGFloat
     private let thickness: CGFloat
+    private let gap: CGFloat
 
     /// 単一バー
     init(level: Float, height: CGFloat = 44) {
@@ -158,13 +164,22 @@ struct LevelBar: View {
         self.height = height
         width = 4
         thickness = 4
+        gap = 1.5
     }
 
     /// ステレオ対応。幅は本数によらず一定（音源の差し替えでレイアウトを動かさない）
-    init(levelLeft: Float, levelRight: Float, isStereo: Bool, height: CGFloat = 44, barWidth: CGFloat = 3) {
+    init(
+        levelLeft: Float,
+        levelRight: Float,
+        isStereo: Bool,
+        height: CGFloat = 44,
+        barWidth: CGFloat = 3,
+        gap: CGFloat = 1.5
+    ) {
         levels = isStereo ? [levelLeft, levelRight] : [max(levelLeft, levelRight)]
         self.height = height
-        width = barWidth * 2 + 1.5
+        self.gap = gap
+        width = barWidth * 2 + gap
         thickness = isStereo ? barWidth : barWidth * 1.5
     }
 
@@ -172,7 +187,7 @@ struct LevelBar: View {
         AnalogMeter(
             levels: levels.map { AudioMeterMath.meterNormalized(linearPeak: $0) },
             axis: .vertical, gradient: theme.meterGradient(from: theme.levelSafe),
-            track: theme.levelTrack, cap: theme.textPrimary, thickness: thickness)
+            track: theme.levelTrack, cap: theme.textPrimary, thickness: thickness, gap: gap)
             .frame(width: width, height: height)
     }
 }
