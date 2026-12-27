@@ -160,7 +160,7 @@ struct LadyRedKernelTests {
     func presets() throws {
         let rig = try Rig()
         let presets = try #require(rig.red.factoryPresets)
-        #expect(presets.count == 8)
+        #expect(presets.count == 16)
         for preset in presets {
             rig.red.currentPreset = preset
             rig.chord()

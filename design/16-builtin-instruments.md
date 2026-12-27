@@ -172,3 +172,4 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 - 2026-12-22: `Lady MultiSampler` を **`Finger Sampler 50`** に改名（FGDP-50 専用。`'ldms'` / `LadyMultiSampler` クラスは据え置き）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分ける（design/21 §6.1）。
 - 2026-12-26: Lady Red（`'ldrd'`）を追加 — C++ 核 `LLRed`、4 Slot 重ね発音、リング Morph、専用パネル（`mem_1CiQFH5dWHDprpc1FD3PB2`）。実機試奏は lead に分離。
 - 2026-12-26: Lady Red v2 — 核を C++ から Rust（`ladyland/rust-dsp/`）へ移植、自前 Wavetable 8 バンク、プリセット 2 種追加（計 8）、線アイコンと静寂計器モード（`mem_1CiQQk4c3CYnLqiS5hvMeZ`）。実機試奏は lead に分離。
+- 2026-12-27: Lady Red のファクトリープリセットを 8 → 16 音色へ拡充（Jazz / Hip-Hop / Indie / Rock の生音バンド向け 8 音色を追加）。

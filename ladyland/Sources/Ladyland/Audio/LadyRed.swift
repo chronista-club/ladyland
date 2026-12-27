@@ -241,6 +241,112 @@ struct LadyRedPreset {
                 .aAttack: 0.35, .aSustain: 0.85, .aRelease: 1.6, .slotLevel: 0.66,
             ], morph: [.wheel: [.wtPos: 0.6], .aftertouch: [.wtPos: 0.4]]),
         ]),
+        // Jazz / Hip-Hop / Indie / Rock — 生音バンドに馴染む 8 音色（計 16）
+        .init(name: "Suitcase Tine EP", slots: [
+            .init(label: "Bell Tine", values: [
+                .cutoff: 4800, .resonance: 0.06, .filterEnvAmt: 0.14, .fmAmount: 0.14, .osc2Pitch: 3.4, .modAmount: 0.36,
+                .bite95: 0.08, .fDecay: 0.55, .osc1Wave: 3, .osc2Wave: 3, .ratioMode: 1, .osc2Fine: 2, .oscMix: 0.08,
+                .modDecay: 0.22, .modDest: 1, .filterMode: 0, .velToFilter: 1, .fAttack: 0.001, .fSustain: 0.25,
+                .aAttack: 0.001, .aDecay: 2.2, .aSustain: 0.12, .aRelease: 0.38, .slotLevel: 0.9,
+            ], morph: [.wheel: [.distortion: 0.28, .cutoff: 0.18], .aftertouch: [.fmAmount: 0.2],
+                       .velocity: [.modAmount: 0.2]]),
+            .init(label: "Warm Body", values: [
+                .cutoff: 1200, .resonance: 0.08, .filterEnvAmt: 0.12, .bite95: 0.05, .fDecay: 0.9, .osc1Wave: 2,
+                .osc2Wave: 3, .osc2Fine: 3, .oscMix: 0.45, .lfoRate: 4.2, .lfoAmount: 0.05, .lfoDest: 1,
+                .filterMode: 0, .aAttack: 0.003, .aDecay: 2.4, .aSustain: 0.22, .aRelease: 0.42, .slotLevel: 0.68,
+            ], morph: [.wheel: [.lfoAmount: 0.22, .cutoff: 0.15]]),
+        ]),
+        .init(name: "Dusty Boom-Bap Keys", slots: [
+            .init(label: "Lo-Fi Felt", values: [
+                .cutoff: 1350, .resonance: 0.12, .filterEnvAmt: 0.2, .bite95: 0.55, .fDecay: 0.45, .osc1Wave: 4,
+                .osc2Wave: 2, .osc2Fine: 9, .oscMix: 0.42, .wtTable: 4, .wtPos: 0.24, .unison: 1, .lfoRate: 0.45,
+                .lfoAmount: 0.025, .lfoDest: 0, .filterMode: 1, .velToFilter: 1, .distortion: 0.18, .fAttack: 0.004,
+                .fSustain: 0.35, .aAttack: 0.008, .aDecay: 1.5, .aSustain: 0.38, .aRelease: 0.48, .slotLevel: 0.88,
+            ], morph: [.wheel: [.wtPos: 0.45, .bite95: 0.3, .cutoff: 0.24], .aftertouch: [.lfoAmount: 0.08]]),
+            .init(label: "Tape Sub", values: [
+                .cutoff: 520, .resonance: 0.06, .filterEnvAmt: 0.08, .bite95: 0.25, .osc1Wave: 2, .osc2Wave: 3,
+                .oscMix: 0.5, .filterMode: 0, .aAttack: 0.014, .aDecay: 1.8, .aSustain: 0.4, .aRelease: 0.55,
+                .slotOctave: -1, .slotLevel: 0.52,
+            ]),
+        ]),
+        .init(name: "Funky Clav Bite", slots: [
+            .init(label: "Clav Snap", values: [
+                .cutoff: 950, .resonance: 0.32, .filterEnvAmt: 0.52, .bite95: 0.25, .fDecay: 0.19, .osc1Wave: 1,
+                .osc1PW: 0.14, .osc2Wave: 5, .osc2Fine: 3, .oscMix: 0.42, .wtTable: 5, .wtPos: 0.35, .filterMode: 0,
+                .velToFilter: 1, .distortion: 0.28, .fAttack: 0.0005, .fSustain: 0.08, .fRelease: 0.08,
+                .aAttack: 0.0005, .aDecay: 0.55, .aSustain: 0.12, .aRelease: 0.08, .slotLevel: 0.92,
+            ], morph: [.wheel: [.cutoff: 0.36, .resonance: 0.3, .wtPos: 0.4], .velocity: [.filterEnvAmt: 0.15]]),
+            .init(label: "Pick Transient", values: [
+                .cutoff: 5400, .resonance: 0.1, .filterEnvAmt: 0, .fmAmount: 0.24, .osc2Pitch: -3.4, .modAmount: 0.4,
+                .bite95: 0.2, .osc1Wave: 3, .osc2Wave: 3, .ratioMode: 1, .oscMix: 0.15, .modDecay: 0.06, .modDest: 1,
+                .aAttack: 0.0005, .aDecay: 0.14, .aSustain: 0, .aRelease: 0.06, .slotLevel: 0.55,
+            ]),
+        ]),
+        .init(name: "Drawbar Soul Organ", slots: [
+            .init(label: "Drawbar 888", values: [
+                .cutoff: 4400, .resonance: 0.08, .filterEnvAmt: 0, .bite95: 0.12, .osc1Wave: 4, .osc2Wave: 5,
+                .osc2Fine: 5, .oscMix: 0.48, .wtTable: 4, .wtPos: 0.42, .unison: 1, .lfoRate: 1.4, .lfoAmount: 0.06,
+                .lfoDest: 1, .filterMode: 0, .distortion: 0.22, .aAttack: 0.002, .aDecay: 0.2, .aSustain: 0.96,
+                .aRelease: 0.07, .slotLevel: 0.86,
+            ], morph: [.wheel: [.wtPos: 0.52, .distortion: 0.36, .lfoRate: 0.35, .lfoAmount: 0.14],
+                       .aftertouch: [.cutoff: 0.18]]),
+            .init(label: "3rd Perc Click", values: [
+                .cutoff: 6800, .resonance: 0.05, .filterEnvAmt: 0, .fmAmount: 0.18, .osc2Pitch: -3.4, .bite95: 0.1,
+                .osc1Wave: 3, .osc2Wave: 3, .ratioMode: 1, .oscMix: 0.15, .aAttack: 0.0005, .aDecay: 0.11,
+                .aSustain: 0, .aRelease: 0.04, .slotOctave: 1, .slotLevel: 0.5,
+            ]),
+        ]),
+        .init(name: "Velvet Jazz Lead", slots: [
+            .init(label: "Warm Horn-Flute", values: [
+                .cutoff: 1650, .resonance: 0.18, .filterEnvAmt: 0.22, .bite95: 0.08, .fDecay: 0.4, .osc1Wave: 2,
+                .osc2Wave: 3, .osc2Fine: 4, .oscMix: 0.36, .lfoRate: 5.2, .lfoAmount: 0.02, .lfoDest: 0,
+                .filterMode: 1, .velToFilter: 1, .distortion: 0.1, .fAttack: 0.018, .fSustain: 0.58,
+                .aAttack: 0.014, .aDecay: 0.5, .aSustain: 0.88, .aRelease: 0.24, .slotLevel: 0.9,
+            ], morph: [.wheel: [.cutoff: 0.28, .distortion: 0.2], .aftertouch: [.lfoAmount: 0.14, .cutoff: 0.16]]),
+            .init(label: "Woody Harmonic", values: [
+                .cutoff: 2400, .resonance: 0.1, .filterEnvAmt: 0.12, .bite95: 0.05, .osc1Wave: 4, .osc2Wave: 2,
+                .osc2Fine: -4, .oscMix: 0.3, .wtTable: 0, .wtPos: 0.22, .filterMode: 0, .aAttack: 0.025,
+                .aSustain: 0.78, .aRelease: 0.28, .slotLevel: 0.52,
+            ], morph: [.wheel: [.wtPos: 0.4]]),
+        ]),
+        .init(name: "Indie Tape Poly Synth", slots: [
+            .init(label: "Detuned J-Poly", values: [
+                .cutoff: 2100, .resonance: 0.14, .filterEnvAmt: 0.2, .bite95: 0.16, .fDecay: 0.65, .osc1Wave: 0,
+                .osc1PW: 0.38, .osc2Wave: 1, .osc2Fine: 12, .oscMix: 0.48, .unison: 1, .lfoRate: 0.75,
+                .lfoAmount: 0.32, .lfoDest: 2, .filterMode: 0, .fAttack: 0.02, .fSustain: 0.52, .fRelease: 0.55,
+                .aAttack: 0.016, .aDecay: 0.9, .aSustain: 0.82, .aRelease: 0.55, .slotLevel: 0.82,
+            ], morph: [.wheel: [.cutoff: 0.3, .bite95: 0.25], .aftertouch: [.cutoff: 0.2]]),
+            .init(label: "Dream Octave", values: [
+                .cutoff: 3200, .resonance: 0.08, .filterEnvAmt: 0.1, .bite95: 0.05, .osc1Wave: 4, .osc2Wave: 2,
+                .osc2Fine: -7, .oscMix: 0.4, .wtTable: 0, .wtPos: 0.28, .unison: 1, .filterMode: 0,
+                .aAttack: 0.08, .aSustain: 0.72, .aRelease: 0.75, .slotOctave: 1, .slotPan: 0.18, .slotLevel: 0.44,
+            ], morph: [.wheel: [.wtPos: 0.45]]),
+        ]),
+        .init(name: "Sub-Grit Hip-Hop Bass", slots: [
+            .init(label: "Analog Grit", values: [
+                .cutoff: 320, .resonance: 0.22, .filterEnvAmt: 0.38, .bite95: 0.25, .fDecay: 0.26, .osc1Wave: 0,
+                .osc2Wave: 2, .osc2Fine: 5, .oscMix: 0.45, .filterMode: 1, .velToFilter: 1, .distortion: 0.26,
+                .fAttack: 0.001, .fSustain: 0.2, .fRelease: 0.14, .aAttack: 0.002, .aDecay: 0.65, .aSustain: 0.78,
+                .aRelease: 0.14, .slotOctave: -1, .slotLevel: 0.82,
+            ], morph: [.wheel: [.cutoff: 0.28, .distortion: 0.35, .bite95: 0.35], .aftertouch: [.cutoff: 0.18]]),
+            .init(label: "Clean Sub Weight", values: [
+                .cutoff: 420, .resonance: 0.04, .filterEnvAmt: 0, .bite95: 0, .osc1Wave: 3, .oscMix: 0,
+                .filterMode: 0, .aAttack: 0.003, .aSustain: 0.92, .aRelease: 0.14, .slotOctave: -1, .slotLevel: 0.68,
+            ]),
+        ]),
+        .init(name: "Garage Fuzz Rock Keys", slots: [
+            .init(label: "Combo Fuzz", values: [
+                .cutoff: 2800, .resonance: 0.24, .filterEnvAmt: 0.22, .bite95: 0.45, .fDecay: 0.32, .osc1Wave: 4,
+                .osc2Wave: 0, .osc2Fine: 7, .oscMix: 0.5, .wtTable: 6, .wtPos: 0.32, .unison: 1, .filterMode: 0,
+                .distortion: 0.62, .fAttack: 0.002, .fSustain: 0.62, .aAttack: 0.002, .aDecay: 0.45, .aSustain: 0.88,
+                .aRelease: 0.16, .slotLevel: 0.84,
+            ], morph: [.wheel: [.cutoff: 0.3, .distortion: 0.3, .wtPos: 0.55], .aftertouch: [.resonance: 0.3]]),
+            .init(label: "Fifth Grit", values: [
+                .cutoff: 3400, .resonance: 0.18, .filterEnvAmt: 0.15, .osc2Pitch: 7, .bite95: 0.3, .osc1Wave: 1,
+                .osc1PW: 0.35, .osc2Wave: 0, .oscMix: 0.65, .distortion: 0.48, .aAttack: 0.003, .aSustain: 0.85,
+                .aRelease: 0.16, .slotLevel: 0.5,
+            ], morph: [.wheel: [.slotLevel: 0.22]]),
+        ]),
     ]
 }
 
