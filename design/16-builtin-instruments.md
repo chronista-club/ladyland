@@ -140,13 +140,9 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 
 `fullState` は `ladyRedVersion` / `selectedPreset` / `focusedSlot` / `ladyRedSlots`（4 枚ぶんの on/off・ラベル・全値・0 でない Δ）。欠けた値は初期値で埋め、全 Slot が off の保存は A を点ける。
 
-### 画面と静寂計器モード
+### 画面
 
-波形とフィルター種別は線アイコン（`LadyRedGlyph`）で、名前はヘルプと読み上げが 3 言語で持つ。右上の `Aa`（`ladyland.ladyRed.showLabels`）を切ると見出しとノブの名前・数値が消える。
-
-- 隠すのは `opacity` だけで、枠は残す。残るものが 1 画素も動かないことを画素比較で固定する。
-- 浮かぶのは、ホバー中・ドラッグ中のノブと、直近 1.2 秒に値か Morph の幅が動いたノブ（`LadyRedTouchGlow`。20Hz の写しの差分なので ROTO / Keystage / 自動化でも出る）。Slot・プリセットの切替や、1 コマで 9 個以上動く入れ替えでは点けない。
-- 選択肢のメニューは `.popUpMenu`。SwiftUI の `Menu` は拡大縮小した別窓でクリックを取りこぼす。
+波形とフィルター種別は線アイコン（`LadyRedGlyph`）で、名前はヘルプと読み上げが 3 言語で持つ。選択肢のメニューは `.popUpMenu`（SwiftUI の `Menu` は拡大縮小した別窓でクリックを取りこぼす）。
 
 ## 検証と制限
 
@@ -172,4 +168,4 @@ Blueprint: Creo `mem_1CiQFH5dWHDprpc1FD3PB2`。硬い 2-Osc 相互変調バー�
 - 2026-12-22: `Lady MultiSampler` を **`Finger Sampler 50`** に改名（FGDP-50 専用。`'ldms'` / `LadyMultiSampler` クラスは据え置き）。LPD8 用 `Lady Sampler`（`'ldsp'`）とは別楽器として住み分ける（design/21 §6.1）。
 - 2026-12-26: Lady Red（`'ldrd'`）を追加 — C++ 核 `LLRed`、4 Slot 重ね発音、リング Morph、専用パネル（`mem_1CiQFH5dWHDprpc1FD3PB2`）。実機試奏は lead に分離。
 - 2026-12-26: Lady Red v2 — 核を C++ から Rust（`ladyland/rust-dsp/`）へ移植、自前 Wavetable 8 バンク、プリセット 2 種追加（計 8）、線アイコンと静寂計器モード（`mem_1CiQQk4c3CYnLqiS5hvMeZ`）。実機試奏は lead に分離。
-- 2026-12-27: Lady Red のファクトリープリセットを 8 → 16 音色へ拡充（Jazz / Hip-Hop / Indie / Rock の生音バンド向け 8 音色を追加）。
+- 2026-12-27: Lady Red のファクトリープリセットを 8 → 16 音色へ拡充（Jazz / Hip-Hop / Indie / Rock の生音バンド向け 8 音色を追加）。パネルのテキスト非表示トグルは時期尚早としてオミット。

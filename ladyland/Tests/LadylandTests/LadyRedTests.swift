@@ -815,42 +815,35 @@ struct LadyRedEditorTests {
         #expect(LadyRedSnapshot(rig.red).moving(.cutoff) == nil)
     }
 
-    @Test("文字を隠した画面では、直近 1.2 秒に動いたノブだけが浮かぶ")
-    func touchGlow() throws {
-        let red = try Rig.bare().red
-        var glow = LadyRedTouchGlow(), last = LadyRedSnapshot(red)
-        func tick(_ now: Double, _ change: () -> Void = {}) {
-            change()
-            let next = LadyRedSnapshot(red)
-            glow.observe(from: last, to: next, at: now)
-            last = next
-        }
-        func lit() -> [LadyRedParameter] { LadyRedParameter.allCases.filter(glow.isLit) }
-        tick(0)
-        #expect(lit().isEmpty)
-        tick(1) { red.setValue(.cutoff, 500) }
-        #expect(lit() == [.cutoff])
-        tick(1.5) { red.setValue(.wtPos, 0.2) }
-        #expect(lit() == [.cutoff, .wtPos])
-        tick(2.19)
-        #expect(lit() == [.cutoff, .wtPos])
-        tick(2.21)
-        #expect(lit() == [.wtPos], "最後に動いてから 1.2 秒で消える")
-        tick(2.6) { red.setValue(.wtPos, 0.3) }
-        tick(3.7)
-        #expect(lit() == [.wtPos], "動き続ける間は点いたまま")
-        tick(3.9)
-        #expect(lit().isEmpty)
-        tick(4) { red.setMorph(.wheel, .cutoff, 0.3) }
-        #expect(lit() == [.cutoff], "Morph の幅だけを動かしても浮かぶ")
-        tick(5.21)
-        #expect(lit().isEmpty)
-        // 段つきの選択・Slot 切替・音色の入れ替えでは点かない
-        tick(6) { red.setValue(.osc1Wave, 2) }
-        #expect(lit().isEmpty)
-        tick(6.1) { red.setFocusedSlot(1) }
-        tick(6.2) { red.applyPreset(3) }
-        #expect(lit().isEmpty)
+    @Test("SLOTS ボタン操作: 未選択の文字クリックで編集 Slot 切替、選択中の再クリックと LED で発音トグル（最後の 1 枚は維持）")
+    func slotButtonsSelectAndToggleLayer() throws {
+        let red = try Rig().red
+        // Preset 0 (Crimson Brass Stack): A/B/C = ON, D = OFF, focus = A (0)
+        #expect(red.focusedSlot == 0)
+        #expect((0..<4).map(red.isSlotEnabled) == [true, true, true, false])
+
+        // OFF の Slot D の文字を押す → D にフォーカス移動（まだ OFF）
+        LadyRedSlotAction.apply(.selectOrToggle(3), to: red)
+        #expect(red.focusedSlot == 3)
+        #expect(!red.isSlotEnabled(3))
+
+        // フォーカス中の D の文字をもう一度押す → D が ON になる
+        LadyRedSlotAction.apply(.selectOrToggle(3), to: red)
+        #expect(red.focusedSlot == 3)
+        #expect(red.isSlotEnabled(3))
+
+        // LED 側を押す → フォーカスを D に保ったまま他 Slot を OFF にできる
+        LadyRedSlotAction.apply(.toggleLayer(0), to: red)
+        LadyRedSlotAction.apply(.toggleLayer(1), to: red)
+        LadyRedSlotAction.apply(.toggleLayer(2), to: red)
+        #expect(red.focusedSlot == 3)
+        #expect((0..<4).map(red.isSlotEnabled) == [false, false, false, true])
+
+        // 最後の 1 枚（D）は LED でも再クリックでも無音にならない
+        LadyRedSlotAction.apply(.toggleLayer(3), to: red)
+        #expect(red.isSlotEnabled(3))
+        LadyRedSlotAction.apply(.selectOrToggle(3), to: red)
+        #expect(red.isSlotEnabled(3))
     }
 
     @Test("波形とフィルターのアイコンは選択肢と同じ数・別々の形・枠の中")
@@ -868,13 +861,9 @@ struct LadyRedEditorTests {
     }
 
     /// 1 枚描いて画素を取る
-    private func draw(_ red: LadyRed, labels: Bool, size: NSSize = LadyRed.editorSize) async throws -> (NSBitmapImageRep, NSWindow) {
-        let suite = "ladyred-test-\(UUID().uuidString)"
-        let store = try #require(UserDefaults(suiteName: suite))
-        defer { store.removePersistentDomain(forName: suite) }
-        store.set(labels, forKey: LadyRedView.showLabelsStorageKey)
+    private func draw(_ red: LadyRed, size: NSSize = LadyRed.editorSize) async throws -> (NSBitmapImageRep, NSWindow) {
         let host = NSHostingController(rootView: ThemedRoot {
-            LadyRedView(synth: red).environment(\.appLanguage, .en).defaultAppStorage(store)
+            LadyRedView(synth: red).environment(\.appLanguage, .en)
         })
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -889,36 +878,11 @@ struct LadyRedEditorTests {
         return (bitmap, window)
     }
 
-    @Test("文字を隠しても、残るものは 1 画素も動かない")
-    func quietKeepsLayout() async throws {
-        let red = try Rig().red
-        let (loud, first) = try await draw(red, labels: true)
-        let (quiet, second) = try await draw(red, labels: false)
-        defer { for w in [first, second] { w.contentViewController = nil; w.close() } }
-        try #require(loud.pixelsWide == quiet.pixelsWide && loud.pixelsHigh == quiet.pixelsHigh)
-        let scale = Double(loud.pixelsWide) / LadyRed.editorSize.width
-        var pixel = [Int](repeating: 0, count: 5), other = pixel
-        var backgrounds: [[Int]: Int] = [:], changed = 0
-        for y in 0..<loud.pixelsHigh {
-            for x in 0..<loud.pixelsWide {
-                // トグル自身は押し込みの見た目が変わる
-                if Double(y) < 50 * scale, Double(x) > 740 * scale { continue }
-                loud.getPixel(&pixel, atX: x, y: y)
-                quiet.getPixel(&other, atX: x, y: y)
-                if pixel != other { changed += 1; backgrounds[other, default: 0] += 1 }
-            }
-        }
-        #expect(changed > 2000, "文字は実際に消えている")
-        // 消えた場所に現れてよいのは地の色だけ。ノブや線が動いていれば、その色がここに混ざる
-        let flat = backgrounds.values.sorted(by: >).prefix(3).reduce(0, +)
-        #expect(flat == changed, "地の色以外が \(changed - flat) 画素")
-    }
-
     @Test("プリセットと表のメニューは、拡大した別窓でもクリックを受けて音色を替える")
     func menusHit() async throws {
         let red = try Rig().red
         red.applyPreset(7)
-        let (_, window) = try await draw(red, labels: true, size: NSSize(width: 1290, height: 780))
+        let (_, window) = try await draw(red, size: NSSize(width: 1290, height: 780))
         defer { window.contentViewController = nil; window.close() }
         let root = try #require(window.contentView)
         func anchors(_ view: NSView) -> [PopUpMenuAnchorView] {
@@ -975,12 +939,10 @@ struct LadyRedEditorTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         red.setWheel(0.6)
         for (name, language, armed): (String, AppLanguage, LadyRedMorphSource?) in [
-            ("en", .en, nil), ("ja-wheel", .ja, .wheel), ("de-at", .de, .aftertouch), ("en-quiet", .en, nil),
+            ("en", .en, nil), ("ja-wheel", .ja, .wheel), ("de-at", .de, .aftertouch),
         ] {
-            let store = try #require(UserDefaults(suiteName: "ladyred-preview"))
-            store.set(!name.hasSuffix("quiet"), forKey: LadyRedView.showLabelsStorageKey)
             let host = NSHostingController(rootView: ThemedRoot {
-                LadyRedView(synth: red, armed: armed).environment(\.appLanguage, language).defaultAppStorage(store)
+                LadyRedView(synth: red, armed: armed).environment(\.appLanguage, language)
             })
             host.sizingOptions = []
             window.contentViewController = host
