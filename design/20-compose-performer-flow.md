@@ -130,6 +130,7 @@ window mode="fullscreen" workspace-tab="compose" {
 | それ以外のステージ | 従来どおり（Master / 選択 Bus / 選択 Track のフォーカスノード） |
 
 - 貸出・返却は従来の `PluginEditorWindows.borrowFocusPaneView` / `reclaimFocusPaneView`（0ms）。ステージ切替（`workspaceTab` の変化）とタブ操作のたびに `refreshFocusPane` で付け替える。
+- Compose 上での明示的な席クリック（左 L-Peek `パート & トラック`・上段 `TrackSwitchPill`・折りたたみパートカプセル・`Bus` カード）は `selectTrackInCompose` / `selectBusInCompose` を通り、ピン留めタブを保ったままその席の `focusedNode` を下段プレビュー枠に映す（下段が畳まれていれば開き、空トラックを選んだときは前の未ピンプレビューを閉じる。物理面からの `select(_:)` や下段タブのクリックは互いを奪わない）。
 - タブは `ComposeFocusTabID`（`.plugin(UUID)` / `.drumOrbits(trackIndex:)`）。AU を貸すのは `.plugin` だけ。
 - タブの掃除（`prune(keeping:)`）はプラグイン削除・音源差替・起動時の復元完了・スナップショット適用・スターターセットの節目で行う。**復元が終わるまで掃除しない**（途中のラックで全タブを消さない）。
 

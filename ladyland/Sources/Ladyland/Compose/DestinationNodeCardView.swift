@@ -131,7 +131,7 @@ struct BusNodeCardView: View {
         .overlay(shape.strokeBorder(isSelected ? theme.brandPrimary : theme.surfaceBorder, lineWidth: isSelected ? 1.5 : 1)
             .allowsHitTesting(false))
         .contentShape(shape)
-        .onTapGesture { appState.selectBus(bus.index) }
+        .onTapGesture { appState.selectBusInCompose(bus.index) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(bus.busName)
     }

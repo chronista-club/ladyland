@@ -1654,6 +1654,12 @@ final class AppState: ObservableObject {
             if let newInst = slot.instrumentNode {
                 slot.focusedNodeID = newInst.id
                 editors.refreshThumbnail(for: newInst, slotIndex: slot.index)
+                let isSelectedInCompose = (slot === rack.drumSlot || slot.index == InstrumentRack.trackCount)
+                    ? drumSeatFocused
+                    : (!drumSeatFocused && slot.index == rack.selected)
+                if windowPlacement.workspaceTab == .compose && isSelectedInCompose {
+                    previewStripNodeInCompose(newInst)
+                }
             }
             if slot.index == rack.selected {
                 refreshFocusPane(afterDebounce: false)
@@ -3016,6 +3022,36 @@ final class AppState: ObservableObject {
 
     func composeFocus(tab: ComposeFocusTabID) {
         updateComposeFocusTabs { $0.focus(tab) }
+    }
+
+    /// Compose の L-Peek / トラックピル / 折りたたみパートから席をクリックしたとき:
+    /// 演奏対象を切り替えた上で、ピン留めタブを保ったままその席のプラグインを下段 Focus に映す
+    func selectTrackInCompose(_ slot: InstrumentSlot) {
+        if slot === rack.drumSlot || slot.index == InstrumentRack.trackCount {
+            focusDrumSlot()
+        } else {
+            select(slot.index)
+        }
+        previewStripNodeInCompose(slot.focusedNode)
+    }
+
+    /// Compose の Bus カードをクリックしたとき:
+    /// アクティブストリップを Bus に切り替え、ピン留めタブを保ったままその Bus の FX を下段 Focus に映す
+    func selectBusInCompose(_ busIndex: Int) {
+        selectBus(busIndex)
+        let node = rack.buses.indices.contains(busIndex) ? rack.buses[busIndex].focusedNode : nil
+        previewStripNodeInCompose(node)
+    }
+
+    private func previewStripNodeInCompose(_ node: PluginNode?) {
+        if let node {
+            if windowPlacement.composeFocusCollapsed { setComposeFocusCollapsed(false) }
+            composeFocus(node.id)
+        } else if let preview = composeFocusTabState.previewID,
+                  composeFocusTabState.activeID == preview
+        {
+            composeCloseTab(tab: preview)
+        }
     }
 
     /// 上段 `Drums` のパターンピルから: Compose に留まったまま下段に `◎ Drum Pad Orbits` を出す。

@@ -357,6 +357,96 @@ struct ComposeAppStateCustodyTests {
         #expect(app.focusPaneNodeID == busFX.id)
         #expect(app.rack.selected == 3)
     }
+
+    @Test("Compose で T1 / T2 / D / Bus をクリックすると、ピン留めタブを保ったまま押した席のプラグインが Focus に出る")
+    @MainActor
+    func selectingTrackOrBusInComposeFocusesItsPlugin() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-compose-track-click-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        app.windowPlacement.workspaceTab = .compose
+
+        let synthComp = try #require(app.rack.catalog.first { $0.name == LadySynth.displayName })
+        let redComp = try #require(app.rack.catalog.first { $0.name == LadyRed.displayName })
+        try await app.rack.load(synthComp, into: app.rack.slots[0])
+        try await app.rack.load(redComp, into: app.rack.slots[1])
+        try await app.rack.load(synthComp, into: app.rack.drumSlot)
+        let t1Node = try #require(app.rack.slots[0].instrumentNode)
+        let t2Node = try #require(app.rack.slots[1].instrumentNode)
+        let drumNode = try #require(app.rack.drumSlot.instrumentNode)
+
+        let masterFX = PluginNode.makeDefaultMasterPeakLimiter(hostTempo: app.rack.hostTempo)
+        app.rack.masterStrip.setAudioFXNodes([masterFX])
+        app.composePin(masterFX.id)
+
+        let busFX = PluginNode.makeDefaultMasterPeakLimiter(hostTempo: app.rack.hostTempo)
+        app.rack.buses[0].setAudioFXNodes([busFX])
+
+        // 下段を畳んでいても、T1 をクリックしたら開いて T1 の音源が Focus に出る
+        app.setComposeFocusCollapsed(true)
+        app.selectTrackInCompose(app.rack.slots[0])
+        #expect(!app.windowPlacement.composeFocusCollapsed)
+        #expect(app.rack.selected == 0)
+        #expect(app.composeFocusTabState.pinnedIDs == [.plugin(masterFX.id)])
+        #expect(app.composeFocusTabState.activeID == .plugin(t1Node.id))
+        #expect(app.focusPaneNodeID == t1Node.id)
+
+        // T2 をクリック → ピン留めを保ったままプレビューが T2（Lady Red）へ切り替わる
+        app.selectTrackInCompose(app.rack.slots[1])
+        #expect(app.rack.selected == 1)
+        #expect(app.composeFocusTabState.pinnedIDs == [.plugin(masterFX.id)])
+        #expect(app.focusPaneNodeID == t2Node.id)
+
+        // Drum 席（D）をクリック → 鍵盤の選択（T2）は動かさず、Focus に Drum 音源が出る
+        app.selectTrackInCompose(app.rack.drumSlot)
+        #expect(app.drumSeatFocused && app.rack.selected == 1)
+        #expect(app.focusPaneNodeID == drumNode.id)
+
+        // 空トラック（T4）をクリック → 前のトラックの未ピンプレビューを残さず閉じる（ピン留めタブへ戻る）
+        app.selectTrackInCompose(app.rack.slots[3])
+        #expect(!app.drumSeatFocused && app.rack.selected == 3)
+        #expect(app.composeFocusTabState.previewID == nil)
+        #expect(app.focusPaneNodeID == masterFX.id)
+
+        // Bus 1 をクリック → Bus 1 の FX が Focus に出る
+        app.selectBusInCompose(0)
+        #expect(app.focusPaneNodeID == busFX.id)
+    }
+
+    @Test("Compose で選択中トラックに音源をロード・差し替えすると、新しい音源がそのまま Focus に出る")
+    @MainActor
+    func loadingInstrumentOnSelectedTrackInComposeFocusesIt() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-compose-load-focus-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppState(supportDirectory: dir)
+        await (try app.restoreSession(from: try RackDatabase.inMemory()))?.value
+        app.windowPlacement.workspaceTab = .compose
+
+        let synthComp = try #require(app.rack.catalog.first { $0.name == LadySynth.displayName })
+        let redComp = try #require(app.rack.catalog.first { $0.name == LadyRed.displayName })
+
+        // 空の選択中トラック（T1）にロード → そのまま Focus に出る
+        app.selectTrackInCompose(app.rack.slots[0])
+        #expect(app.focusPaneNodeID == nil)
+        let loaded1 = await app.loadInstrument(synthComp, into: app.rack.slots[0])
+        #expect(loaded1)
+        let inst1 = try #require(app.rack.slots[0].instrumentNode)
+        #expect(app.focusPaneNodeID == inst1.id)
+
+        // 別音源（Lady Red）へ差し替え → 旧タブが消えて新しい音源が Focus に出る
+        let loaded2 = await app.loadInstrument(redComp, into: app.rack.slots[0])
+        #expect(loaded2)
+        let inst2 = try #require(app.rack.slots[0].instrumentNode)
+        #expect(app.focusPaneNodeID == inst2.id)
+
+        // 非選択トラック（T2）へのロードは今の T1 の Focus を奪わない
+        let loadedOther = await app.loadInstrument(synthComp, into: app.rack.slots[1])
+        #expect(loadedOther)
+        #expect(app.focusPaneNodeID == inst2.id)
+    }
 }
 
 @Suite("Compose: 4 パート束ね × club-field ステム（AppState 結線）")

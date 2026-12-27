@@ -131,9 +131,14 @@ private struct NavTrackRow: View {
     var highContrast = false
     /// Compose（Play ロック外）だけ右クリックの整理メニューを出す
     var allowsEditing = false
+    /// Compose L-Peek: クリックで下段 FocusGroup にもその席のプラグインを映す（Drum 席 D も選択可能）
+    var focusesInCompose = false
 
     private var isDrum: Bool { slot.index == InstrumentRack.trackCount }
-    private var isSelected: Bool { !isDrum && appState.rack.selected == slot.index }
+    private var isSelected: Bool {
+        if focusesInCompose && appState.drumSeatFocused { return isDrum }
+        return !isDrum && appState.rack.selected == slot.index
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -171,8 +176,12 @@ private struct NavTrackRow: View {
             .allowsHitTesting(false))
         .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
         .onTapGesture {
-            // Drum 席 (64) の演奏対象切替は Compose キャンバスの中だけで扱う
-            if !isDrum { appState.select(slot.index) }
+            if focusesInCompose {
+                appState.selectTrackInCompose(slot)
+            } else if !isDrum {
+                // Drum 席 (64) の演奏対象切替は Compose の中だけで扱う
+                appState.select(slot.index)
+            }
         }
         .opacity(slot.mute ? 0.55 : 1)
         .contextMenu {
@@ -260,7 +269,7 @@ private struct ComposeStageNavPeek: View {
                 .padding(.horizontal, 4)
                 if !collapsed {
                     ForEach(section.trackIndices.compactMap { byIndex[$0] }) { slot in
-                        NavTrackRow(slot: slot, allowsEditing: !isPerformanceLocked)
+                        NavTrackRow(slot: slot, allowsEditing: !isPerformanceLocked, focusesInCompose: true)
                     }
                 }
                 if !collapsed && section.trackIndices.isEmpty {
