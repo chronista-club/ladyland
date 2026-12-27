@@ -1,0 +1,98 @@
+# 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
+
+> **Status**: Active
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`
+> **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `ProduceStemDeckView.swift`, `Audio/InstrumentRack.swift`, `AppState.swift`, `ContentView.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`
+
+バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
+
+## アーキテクチャ
+
+```mermaid
+flowchart LR
+    FILES["複数音声 / 動画ドロップ<br/>(.wav / .aiff / .m4a / .caf / .mov)"] --> IMPORT["StemBulkImporter<br/>空き T1..T64 へ自然順割当<br/>customName + BandPart 自動推論"]
+    CLOCK["StemTransportClock<br/>(playGeneration + anchorSeconds + Loop)<br/>Lock-free Atomic"] -.->|"同一 render 周期で<br/>localOriginSample ラッチ"| TAPE1["T1: Lady Tape (Drums)"]
+    CLOCK -.-> TAPE2["T2: Lady Tape (Bass)"]
+    CLOCK -.-> TAPE3["T3: Lady Tape (Air Mic)<br/>Offset ±ms / Trim / Ø Phase"]
+    TAPE1 --> CHAIN1["INST Trim → Audio FX → Fader (0.0dB) / Pan / M / S → Meter"]
+    TAPE2 --> CHAIN2["INST Trim → Audio FX → Fader (0.0dB) / Pan / M / S → Meter"]
+    TAPE3 --> CHAIN3["INST Trim → Audio FX → Fader (0.0dB) / Pan / M / S → Meter"]
+    CHAIN1 --> BUS["Master / Bus 1–8 / Aux Sends"]
+    CHAIN2 --> BUS
+    CHAIN3 --> BUS
+    BUS --> BOUNCE["Master FX → Output / MasterAudioRecorder (WAV Bounce)"]
+```
+
+### 1. 内蔵ステム音源 `Lady Tape`（`AUAudioUnit`, `'ldtp'` / `'CHRN'`）
+
+`Story` の旧 `Raw Audio`（`mainMixerNode` 直結で FX・Bus・メーターをバイパスしていた経路）とは切り離し、各 Track の先頭音源席に載るプロセス内 `AUAudioUnit`（`EngineRateFollowing` 準拠）として実装する。
+
+- **既存ミキサー基盤との 100% 統合**:
+  - Track 先頭音源であるため、`INST Trim (-12…+18 dB)`、直列 `Audio FX`（AU EQ / Comp / Reverb 等）、`0.0 dB` 基準フェーダー（`+6 dB`）、`Pan`、`Mute / Solo`（`SoloResolution` による Bus 連動）、ステレオ残光メーター、Roving Cue Probe、`Bus 1〜8` & Post-Fader Aux Send、X-Touch モーターフェーダー、ROTO `MIX` / `PLUGIN`、`MasterAudioRecorder` が特別扱いなしでそのまま動作する。
+  - 空きトラックに `Lady Red` 等のシンセを載せれば、バンド録音ステムを再生しながらリアルタイム演奏を重ねるハイブリッド構成もそのまま成立する。
+- **エンジンサンプルレート変換とフォーマット対応**:
+  - `LadyMultiSampler` と同じ「ソースは常に現在のエンジン出力レート（44.1k〜192k）へ変換済みの `MultiSourceBuffer`（Float32 planar + 2 段 `SourcePeakPyramid`）」不変条件を採用する。
+  - 標準音声（`.wav / .aiff / .aif / .m4a / .aac / .mp3 / .flac / .caf`）は `AVAudioFile` + `AVAudioConverter` ストリーミング変換で読み込み、別デバイス Air 録画（`.mov / .mp4 / .m4v`）は `AVURLAsset` + `AVAssetReaderTrackOutput` で音声トラックを直接エンジンレートの Float32 PCM へ展開する。
+  - 出力デバイス切替等でサンプルレートが変化した際は `refreshEngineRate()` で元 URL から非同期再変換し、44.1kHz 録音と 48kHz 録音が混在していても再生ピッチ・速度が一切狂わない。
+- **RT スレッド安全性（ゼロロック・ゼロ ARC 解放）**:
+  - スカラー設定（`startOffsetSeconds`, `trimInSeconds`, `trimOutSeconds`, `phaseInverted`）は `Synchronization.Atomic<UInt64>` で保持し、ドラッグ中もヒープ確保なしで即時反映する。
+  - `MultiSourceBuffer` の差し替えは `Unmanaged.passUnretained` ポインタ＋書き込み世代番号 `writeGen` と RT 側応答世代 `rtAckGen` の退役キューで行い、RT スレッド上でロック取得も Swift ARC の `release` / `deinit` も一切発生させない。
+
+### 2. ロックフリー・サンプル同期クロック（`StemTransportClock`）
+
+- `InstrumentRack` が 1 つの `StemTransportClock` を所有し、ラックに載るすべての `LadyTape` に注入する。
+- `play()` / `seek()` / `setLoop()` のたびに `playGeneration` を原子的に進め、次のオーディオレンダー周期で全トラックの `LadyTape` が一斉に自身の `timestamp.pointee.mSampleTime` を `localOriginSample` としてラッチする。これによりライブ出力でも `renderOffline` でも全ステム間のサンプルずれは **厳密に 0 サンプル** となる（再生途中に追加装填されたトラックは `currentElapsedSamples` から途中合流する）。
+- Loop 有効時（`loopEnabled && loopEnd > loopStart`）は再生位置が `loopEnd` に達したサンプルで `loopStart + (pos - loopStart) % loopSpan` へサンプル単位で折り返す。
+
+### 3. Air 録り頭合わせモデル（非破壊オフセット・トリム・位相反転 `Ø`）
+
+タイムライン時刻 `t`（秒）に対するファイル内再生時刻 `fileTime` を単一式で定義する:
+
+```
+fileTime = t - startOffsetSeconds
+```
+
+- **`startOffsetSeconds`**（正負対応、既定 `0.0`）:
+  - `+1.250s`: タイムライン `1.250s` からファイル先頭が鳴り始める（レコーダーより遅れて録音開始した Air 素材）。
+  - `-2.400s`: タイムライン `0.000s` 時点でファイルの `2.400s` 地点が鳴る（レコーダーより先に回し始めた Air 素材）。
+  - サブサンプル端数は隣接 2 サンプル間の線形補間で読むため、`±0.1ms / ±1ms` の位相追い込みが滑らかに効く。
+- **`trimInSeconds` / `trimOutSeconds`**（非破壊前後トリム）:
+  - `fileTime < trimInSeconds` または `fileTime >= trimOutSeconds` の区間は無音化し、境界の内側 `3ms`（`0.003s`）にコサイン／線形マイクロフェードを掛けてクリックノイズを防ぐ。
+  - 左端 `trimInSeconds` を動かしても `startOffsetSeconds` は不変なため、**一度合わせたスネア等の同期タイミングを崩さずにカウント前の雑音だけを切り落とせる**。
+  - タイムライン上の可視クリップ区間は `[startOffsetSeconds + trimInSeconds, startOffsetSeconds + trimOutSeconds]` となる。
+- **`phaseInverted`（位相反転 `Ø`）**:
+  - 出力サンプルに `-1.0` を掛ける。Air マイクとライン／近接マイクの位相干渉解消に使う。
+
+### 4. `Produce` マルチトラック波形デッキ UI（`ProduceStemDeckView`）
+
+`Produce` ステージの中央を **`[ Stems（波形デッキ） ⇄ Plug-in（個別 AU 画面） ]`**（既定 `Stems`）とし、既存の `downEdge`（`Mini Mixer`）および `upEdge` / 左 Peek（`Master WAV Bounce`・`Clip` 監視）と 1 画面で連携させる。
+
+- **一括ドロップ (`StemBulkImporter`)**:
+  - 複数ファイルまたはフォルダのドロップ／ファイル選択で、自然順ソートしたファイルを空きトラック `T1..T64` へ順番に装填し、拡張子を除いたファイル名を `slot.customName` に設定、`BandPart` を自動推論する（既存の使用中トラックは上書きしない）。巨大 WAV 群の待ち時間と容量消費を避けるためファイルはその場で参照する。
+- **誤爆しないジェスチャ分離**:
+  - **上部タイムルーラー**: クリックで即シーク、横ドラッグで Loop 区間設定。
+  - **波形クリップ上部グリップ帯**: 横ドラッグで `startOffsetSeconds` を移動（通常の波形クリックで揃っているトラックが誤ってズレる事故を防ぐ）。
+  - **クリップ左右端ハンドル**: `trimInSeconds` / `trimOutSeconds` の非破壊トリム。
+  - **波形本体クリック**: トラックを選択しつつその位置へシーク。
+- **その場でのヴォリューム＆頭合わせ操作**:
+  - 各レーン左ヘッダに **パート色切替・トラック名・Mute `M`・Solo `S`・位相反転 `Ø`・`0.0 dB` 基準ヴォリュームスライダー（dB 表示・ダブルクリック `0.0 dB`）・Pan・ステレオ残光メーター** と、**Offset 表示・`-10ms / -1ms / +1ms / +10ms` ナッジ・`[⇥ カーソル位置へ頭揃え]`** を直置きする。
+
+## データモデルと永続化
+
+- `LadyTape` は `AUAudioUnit.fullState`（`"ladyTapeVersion": 1`, `"filePath"`, `"startOffsetSeconds"`, `"trimInSeconds"`, `"trimOutSeconds"`, `"phaseInverted"`）に全状態を保持する。
+- これにより SQLite スキーマ変更なしで既存の `blob`（SHA-256 内容アドレス保存）、マルチ Workspace（`hq` / `studio` / 曲別ミックス Workspace）、`.lldata` スナップショット、ドラフト棚のすべてと無損失で往復する。
+
+## やってはいけない
+
+- 波形本体の単クリック／縦スクロール操作に `startOffsetSeconds` の横移動を割り当て、レコーダーで頭が揃っているトラックを誤クリックでズラしてしまうこと（移動はクリップ上部グリップまたは明示ナッジ／ドラッグに限定する）。
+- 左端トリム（`trimInSeconds`）の変更時に `startOffsetSeconds` まで逆方向へ動かしてしまい、既に合わせた曲中の同期位置をズラすこと。
+- `LadyTape` の `internalRenderBlock` 内で `NSLock` / `os_unfair_lock_lock` を取ったり、`MultiSourceBuffer` の最後の強参照を RT スレッド上で手放して `deallocate()` を走らせること。
+- 同一レンダー周期内で先行トラックが書き込んだ経過サンプル数（`renderedElapsedSamples`）を後続トラックの `originSampleTime` から差し引き、トラックごとに `frameCount` サンプルずつの階段状ズレを作ること（各トラックはその世代の初回ブロック自身の `mSampleTime` を直接 `originSampleTime` にラッチする）。
+- `AVAudioEngine.stop()`（FX 挿抜・トラック追加・サンプルレート追従）の際に `stemTransport.reanchorForEngineStop()` を呼ばずに `mSampleTime` のリセットを起こし、再生位置のスタッター固着やレート換算ずれを招くこと。
+- `loadFromAVAsset` の非同期デコードで Swift Concurrency 協調スレッドプール上から `DispatchSemaphore.wait()` で別 `Task` を同期ブロックすること。
+- 一括インポート時に既存のシンセや装填済みトラックを上書きして消すこと、または非同期インポート中に Workspace が切り替わった後に旧タスクが新 Workspace のスロットを書き換えること（`workspaceGeneration` / `contentGeneration` で打ち切る）。
+
+## Status log
+
+- 2026-12-28: Conception 合意（`Produce` 本籍・Phase 1「並べて同時再生しながらヴォリューム調整＋Air 頭合わせ」で GO、`mem_1CiSW2faGLtUneqfUTJT5x`）に基づき Draft 作成。
+- 2026-12-28: `StemTransportClock` / `LadyTape` / `ProduceStemDeckView` / [利用ガイド](../docs/guide/produce-stem-mix.md) を実装し、Moody Blues Round 2 `COMMIT READY` で Active 化。

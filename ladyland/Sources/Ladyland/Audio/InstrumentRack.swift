@@ -18,7 +18,7 @@ enum AudioUnitLoading {
         // プロセス内登録の自作音源は hosting service から見えない。
         let builtIn = [
             LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription,
-            LadyMultiSampler.registeredDescription, LadyRed.registeredDescription,
+            LadyMultiSampler.registeredDescription, LadyRed.registeredDescription, LadyTape.registeredDescription,
         ].contains {
             $0.componentType == description.componentType
                 && $0.componentSubType == description.componentSubType
@@ -913,7 +913,7 @@ final class InstrumentRack: ObservableObject {
     private static var builtInInstruments: [InstrumentComponent] {
         [
             LadySynth.catalogEntry, LadyFM.catalogEntry, LadySampler.catalogEntry,
-            LadyMultiSampler.catalogEntry, LadyRed.catalogEntry,
+            LadyMultiSampler.catalogEntry, LadyRed.catalogEntry, LadyTape.catalogEntry,
         ]
     }
 
@@ -968,6 +968,24 @@ final class InstrumentRack: ObservableObject {
     private var floorBurstTapInstalled = false
     /// Produce レンズ用 Master 出力 WAV バウンスレコーダ
     let masterRecorder = MasterAudioRecorder()
+    /// Produce マルチトラックステム同期再生クロック（design/24）
+    let stemTransport = StemTransportClock()
+
+    /// `LadyTape` を積んでいる稼働スロット一覧（T1〜T64 順）
+    var stemSlots: [InstrumentSlot] {
+        slots.filter { $0.audioUnit?.auAudioUnit is LadyTape }
+    }
+
+    var hasLoadedStems: Bool {
+        slots.contains { ($0.audioUnit?.auAudioUnit as? LadyTape)?.sourceURL != nil }
+    }
+
+    var maxStemTimelineSeconds: Double {
+        slots.reduce(0.0) { acc, slot in
+            guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { return acc }
+            return max(acc, tape.timelineEndSeconds)
+        }
+    }
     /// ラック中身の世代。丸ごと入れ替え（`restore(replacingAllSlots:)` = Workspace 切替）のたびに進む。
     /// 非同期ロードは開始時の世代を控え、`await` 復帰時に変わっていたら装着しない（Santa R1 F2）
     private(set) var contentGeneration: UInt64 = 0
@@ -1034,6 +1052,7 @@ final class InstrumentRack: ObservableObject {
         LadySampler.register()
         LadyMultiSampler.register()
         LadyRed.register()
+        LadyTape.register()
         refreshCatalog()
 
         NotificationCenter.default
@@ -1147,6 +1166,7 @@ final class InstrumentRack: ObservableObject {
         }
         if engine.isRunning {
             hostTempo.running = false
+            stemTransport.reanchorForEngineStop()
             engine.stop()
         }
         offlineRenderFormat = format
@@ -1288,6 +1308,7 @@ final class InstrumentRack: ObservableObject {
             for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
             for bus in buses { bus.refreshLevelTap(install: false) }
             hostTempo.running = false
+            stemTransport.reanchorForEngineStop()
             engine.stop()
         }
         let fmt = activeGraphFormat()
@@ -1509,6 +1530,7 @@ final class InstrumentRack: ObservableObject {
             for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
             for bus in buses { bus.refreshLevelTap(install: false) }
             hostTempo.running = false
+            stemTransport.reanchorForEngineStop()
             engine.stop()
         }
         connectAllBusesAndMaster(format: target)
@@ -1631,6 +1653,7 @@ final class InstrumentRack: ObservableObject {
         wantedOutputUID = nil
         slots.forEach { $0.allNotesOff() }
         drumSlot.allNotesOff()
+        stemTransport.reanchorForEngineStop()
         removeFloorBurstTap()
         defer { installFloorBurstTapIfReady() }
         guard OutputDevice.select(id: device.id, engine: engine) else { return false }
@@ -1753,6 +1776,7 @@ final class InstrumentRack: ObservableObject {
             for slot in slots + [drumSlot] { slot.refreshLevelTap(install: false) }
             for bus in buses { bus.refreshLevelTap(install: false) }
             hostTempo.running = false
+            stemTransport.reanchorForEngineStop()
             engine.stop()
         }
 
@@ -1866,6 +1890,7 @@ final class InstrumentRack: ObservableObject {
         guard OutputDevice.currentInfo(engine: engine)?.uid != defaultUID else { return }
         slots.forEach { $0.allNotesOff() }
         drumSlot.allNotesOff()
+        stemTransport.reanchorForEngineStop()
         removeFloorBurstTap()
         defer { installFloorBurstTapIfReady() }
         _ = OutputDevice.select(id: def, engine: engine)
@@ -2067,6 +2092,12 @@ final class InstrumentRack: ObservableObject {
         }
         if let multi = unit.auAudioUnit as? LadyMultiSampler {
             multi.onStateChanged = { [weak self] in
+                Task { @MainActor in self?.onInstrumentStateChanged?() }
+            }
+        }
+        if let tape = unit.auAudioUnit as? LadyTape {
+            tape.bindTransport(stemTransport)
+            tape.onStateChanged = { [weak self] in
                 Task { @MainActor in self?.onInstrumentStateChanged?() }
             }
         }

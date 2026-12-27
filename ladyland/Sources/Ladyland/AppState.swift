@@ -446,6 +446,9 @@ final class AppState: ObservableObject {
         rack.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        rack.stemTransport.onChange = { [weak self] in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }
 
         // サムネ撮影先の注入 + 変更転送（撮れたらタイルに即反映）
         editors.thumbnails = thumbnails
@@ -2333,11 +2336,15 @@ final class AppState: ObservableObject {
             guard autosaveReady || !isLoadingStarterSet else { return }
             rack.hostTempo.declareDownbeat()
             storyController.start()
+            if rack.hasLoadedStems {
+                rack.stemTransport.play()
+            }
             floorBurst.declareDownbeat()
             fieldLink.sendCue("downbeat", label: "Downbeat")
             NSLog("transport: PLAY — 小節の頭を宣言")
         case .stop:
             rack.hostTempo.resetBeat()
+            rack.stemTransport.pause()
             panic()
         case .record:
             storyController.toggleRecord()
@@ -2345,9 +2352,15 @@ final class AppState: ObservableObject {
         case .rewind:
             rack.hostTempo.shiftDownbeat(bars: -1)
             storyController.seek(to: storyController.currentBeat - StoryDocument.beatsPerBar)
+            if rack.hasLoadedStems {
+                rack.stemTransport.seek(to: max(0, rack.stemTransport.currentPositionSeconds - 2.0))
+            }
         case .fastForward:
             rack.hostTempo.shiftDownbeat(bars: 1)
             storyController.seek(to: storyController.currentBeat + StoryDocument.beatsPerBar)
+            if rack.hasLoadedStems {
+                rack.stemTransport.seek(to: rack.stemTransport.currentPositionSeconds + 2.0)
+            }
         }
         refreshTransportReadout()
     }
@@ -2355,7 +2368,9 @@ final class AppState: ObservableObject {
     /// 画面用の読み出し（小節.拍 / 経過 / REC）。頭がある間だけ 10Hz で更新し、
     /// 値が変わった時だけ publish（ノブストリップの再描画嵐を避ける）
     @Published private(set) var transportReadout: TransportReadout?
-    var isTransportPlaying: Bool { storyController.isPlaying || transportReadout != nil }
+    var isTransportPlaying: Bool {
+        storyController.isPlaying || rack.stemTransport.isPlaying || transportReadout != nil
+    }
 
     func toggleTransport() {
         transport(isTransportPlaying ? .stop : .play)
@@ -2392,7 +2407,74 @@ final class AppState: ObservableObject {
     /// トラックの gain を直接設定する（Track 面のスライダー）
     func setGain(_ slot: InstrumentSlot, to value: Float) {
         slot.gain = min(1.0, max(0.0, value))
+        xtouch.onChange()
         scheduleAutosave()  // [常時保存 28] 音量（ドラッグはデバウンスが畳む）
+    }
+
+    func setPan(_ slot: InstrumentSlot, to value: Float) {
+        slot.pan = min(1.0, max(-1.0, value))
+        xtouch.onChange()
+        scheduleAutosave()
+    }
+
+    func toggleSolo(_ slot: InstrumentSlot) {
+        slot.solo.toggle()
+        xtouch.onChange()
+        scheduleAutosave()
+    }
+
+    /// 複数音声 / 動画ファイル（またはフォルダ）を空きトラックへ `Lady Tape` として一括装填する（design/24）
+    @discardableResult
+    func importStems(urls: [URL]) async -> [Int] {
+        let wsGen = workspaceGeneration
+        let rackGen = rack.contentGeneration
+        let collected = StemBulkImporter.collectSupportedURLs(from: urls)
+        guard !collected.isEmpty else { return [] }
+        let occupied = Set(rack.slots.filter(Self.isActiveTrack).map(\.index))
+        let assignments = StemBulkImporter.plan(
+            urls: collected,
+            occupiedTrackIndices: occupied,
+            maxTracks: InstrumentRack.trackCount
+        )
+        guard !assignments.isEmpty else { return [] }
+
+        var loadedIndices: [Int] = []
+        for item in assignments {
+            guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
+                return loadedIndices
+            }
+            let slot = rack.slots[item.trackIndex]
+            guard await loadInstrument(LadyTape.catalogEntry, into: slot) else { continue }
+            guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen,
+                  let tape = slot.audioUnit?.auAudioUnit as? LadyTape
+            else {
+                return loadedIndices
+            }
+            do {
+                try await tape.loadFileAsync(at: item.url)
+                guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
+                    return loadedIndices
+                }
+                slot.customName = item.trackName
+                slot.explicitPart = item.part
+                slot.instrumentNode?.refreshStateCache()
+                loadedIndices.append(item.trackIndex)
+            } catch {
+                NSLog("tape: ⚠️ %@ の読み込みに失敗 — %@", item.url.lastPathComponent, error.localizedDescription)
+                if workspaceGeneration == wsGen, rack.contentGeneration == rackGen {
+                    clearTrack(slot)
+                }
+            }
+        }
+        guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
+            return loadedIndices
+        }
+        if let first = loadedIndices.first {
+            select(first)
+        }
+        objectWillChange.send()
+        saveRack(refresh: .all)
+        return loadedIndices
     }
 
     /// INST 出口の Trim（dB）を設定する（Compose カード / チェーンバー / Track 面）
@@ -3752,6 +3834,7 @@ extension AppState {
             restoreTask = nil
         }
         transport(.stop)
+        rack.stemTransport.reset()
         if canSave {
             saveRack(refresh: .all, synchronous: true)
         }
@@ -3777,6 +3860,7 @@ extension AppState {
         drumSeatFocused = false
         isMasterStripFocused = false
         surfaceGainPickup.reset()
+        rack.stemTransport.reset()
         applyWorkspaceSettings(from: snapshot)
         // 出力デバイスは下で 1 度だけ切り替える（restore 内で切り替えると二度エンジンを止める）
         var restoring = snapshot
