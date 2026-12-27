@@ -37,15 +37,13 @@ struct SurfaceContent: View {
             )
             .id(-1)
         case .roto:
-            // ⚠️ **ここは割り当ての面ではない**。ROTO の SMART 面が
-            // 映すのは**選択中の席の割当**（Keystage タブと同じもの）
-            // なので、「ROTO の割り当て」というものは存在しない。
-            // 3 つ並ぶと誤解されるので、1 行で言い切っておく
+            // ⚠️ **ここは割り当ての面ではない**。映すのは**選択中の Track の割当**で、
+            // 「ROTO の割り当て」というものは存在しない。1 行で言い切っておく
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
                 Text(language.text(
-                    "ROTO hardware: colors, palette and empty cells.\nSMART shows assignments for the selected Track. Edit them in the Keystage tab.",
-                    "ROTO 本体の面（色・パレット・埋め方）。\nSMART 面には選択中の席の割り当てが表示されます（Keystage タブで編集）。",
-                    "ROTO-Gerät: Farben, Palette und leere Zellen.\nSMART zeigt die Zuweisungen des ausgewählten Tracks. Bearbeitung im Keystage-Tab."
+                    "Mirrors the ROTO live: the selected Track's knobs, pages and tracks.",
+                    "ROTO 実機と同じ面 — 選択中の Track のノブ・ページ・トラックをその場で映します。",
+                    "Spiegelt den ROTO live: Regler, Seiten und Tracks des ausgewählten Tracks."
                 ))
                 .font(LadylandFont.deskCaption)
                 .foregroundColor(theme.textTertiary)

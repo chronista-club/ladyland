@@ -31,7 +31,7 @@ final class RotoSetupSync: ObservableObject {
     private let session: MIDIUseSession
     private let debounce: Duration
     private var identity: Identity?
-    private var desired: [RotoSetupPayload]?
+    private(set) var desired: [RotoSetupPayload]?
     private var attempted: [RotoSetupPayload]?
     private var confirmed: [RotoSetupPayload] = []
     private var force = false
@@ -62,6 +62,18 @@ final class RotoSetupSync: ObservableObject {
         pending?.cancel()
         pending = nil
         status = .failed(error.localizedDescription)
+    }
+
+    /// 希望値を忘れる。残っていると、機材を掴み直したときに自動で焼き直す。
+    /// 書き込みの途中では何もしない（書き込み自体が lease を一度手放して掴み直すため）
+    func withdraw() {
+        guard inFlight == nil else { return }
+        desired = nil
+        attempted = nil
+        force = false
+        pending?.cancel()
+        pending = nil
+        if status == .waiting { status = .idle }
     }
 
     /// snapshot ごとの呼び出しで、切断・譲渡・設定完了による可否を更新する。

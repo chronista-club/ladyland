@@ -1,5 +1,7 @@
 //! ROTO Surface（mako 裁定 2026-08-13、面の責務原則）: ROTO の受け方 =
 //! **焼き**なので、この面は「接続状態 / 冊の焼き込み / 役割ごとの色」だけ。
+//! 2026-12-27 から先頭に仮想盤面（`RotoVirtualSurfaceView`）が載る — 普段の表示は
+//! VCM の動的投影で出し、焼き込みは MIDI モードの冊を更新したいときの手動操作。
 //!
 //! ROTO は**任意 RGB を受け付けない** — 83 色の固定パレットから index を選ぶ。
 //! 色選びは行のチップ（`RotoColorChip` の popover パレット、Track 面と同じ）。
@@ -37,7 +39,7 @@ struct RotoSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
-                header
+                RotoVirtualSurfaceView(roto: appState.roto)
 
                 // 面の責務原則（mako 合意 2026-08-13）: Page の設計は Track 面、
                 // 機材面は「その機材が正典をどう受けるか」だけ。ROTO の受け方 =
@@ -113,27 +115,6 @@ struct RotoSettingsView: View {
                 "書き出し失敗: \(error.localizedDescription)",
                 "Export fehlgeschlagen: \(error.localizedDescription)"
             )
-        }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            HStack(spacing: CreoUITokens.spacingS) {
-                Circle()
-                    .fill(appState.roto.connected
-                        ? theme.semanticSuccessText : theme.textSecondary)
-                    .frame(width: 8, height: 8)
-                Text(appState.roto.connected ? language.text(
-                    "ROTO Connected",
-                    "ROTO 接続中",
-                    "ROTO verbunden"
-                ) : language.text(
-                    "ROTO Disconnected",
-                    "ROTO 未接続",
-                    "ROTO getrennt"
-                ))
-                    .foregroundColor(theme.textSecondary)
-            }
         }
     }
 
