@@ -472,8 +472,12 @@ struct ContentView: View {
         case .compose:
             // 演者コンテナ Node Flow × 下段 FocusGroup（design/20）。Play / Produce は従来のまま
             ComposeStageView(isPerformanceLocked: shellState.isDestructiveEditLocked)
-        case .play, .produce:
+        case .play:
             playStageContent
+        case .produce:
+            ProduceStageView {
+                playStageContent
+            }
         case .edit:
             embeddedPane(.story)
         case .mix:

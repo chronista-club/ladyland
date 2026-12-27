@@ -35,7 +35,7 @@ flowchart TB
 | **`Play`** | 本番ライブ演奏 | 右 Peek 閉じ。左 Rail から入ると Play の L-Peek（ライブパッチ切替）が開き、`L-Peek を畳んでステージ最大化` / Play アイコン再押下で `center` 最大化（§2.1）、`downEdge` = `Tiles Deck` | **誤操作ロック (`isPerformanceLocked == true`)**: `upEdge` に `Locked` バッジを表示し、プラグイン追加・削除・入替・Output 再配線・スターターセット置換をロック。メイン画面内 `TextField` のフォーカス奪取を遮断し、音量・Pan・Mute/Solo・Bypass・マクロノブ・`Esc` Panic を即応させる。Mac キーボード演奏（`Tab` Play Mode）は独立トグルのまま維持 |
 | **`Mix`** | フルミキサー | 右 Peek 閉じ（ワイド表示。左 Rail から入るとステージ L-Peek が開く — §2.1）、`downEdge` = `Tiles Deck` | `XTouchSurfaceView`（`Tracks T1–T64 ⇄ Buses B1–B8` 1-tap 切替 + 常設右端 `MASTER`）を中央いっぱいに展開 |
 | **`Edit`** | パターン・構成編集 | 右 Peek 閉じ（ワイド表示。左 Rail から入るとステージ L-Peek が開く — §2.1）、`downEdge` = `Tiles Deck` | `StoryPatternView`（旧 `Story`、永続ファイルは `story.kdl` を維持）のパターン・クリップ・テイク編集 |
-| **`Produce`** | 録音・マスタリング仕上げ | 右 Peek 開（`/strip`）、`downEdge` = `Mini Mixer & Sends Dock` | **Master WAV Bounce (`MasterAudioRecorder`)** 録音開始/停止・フォーマット選択（24-bit PCM / 32-bit Float）、全ストリップ Peak Hold / Clip ラッチ確認と一括リセット、Bus / Master FX 追い込み、`.lldata` スナップショット確定 |
+| **`Produce`** | 録音・マルチトラックミックス仕上げ | 右 Peek 開（`/strip`）、`downEdge` = `Mini Mixer & Sends Dock` | 中央に **マルチトラック波形デッキ (`ProduceStemDeckView`、`[マルチトラック波形 ⇄ プラグイン画面]`、[design/24](24-produce-stem-deck.md))** を展開（パート別 WAV / Air 録り一括ドロップ・サンプル同期再生・頭合わせ・その場でのヴォリューム調整）＋ **Master WAV Bounce (`MasterAudioRecorder`)** 録音開始/停止・全ストリップ Peak Hold / Clip ラッチ確認・`.lldata` スナップショット確定 |
 
 ### 2.1 左 L-Peek の VP 方式開閉（全 Rail アイコンが自分の L-Peek を開く）
 
@@ -102,3 +102,4 @@ flowchart TB
 - 2026-12-15: 上部 3 レンズ × 左 4 タブの 2 軸を廃止し、左 `CURail` を **`Compose / Play / Mix / Edit / Produce` の 5 動詞 1 軸** に一本化（`1 = B`）するとともに、旧 `Studio`（結線・3D 機材机）を **`Meta Focus` 第 2 サーフェス (`🔌` / `⌘J`)** へ昇格（`2 = 1`、`mem_1Ci285K7dtwxvvjPUQrbcq`）。
 - 2026-12-15: `設定 > 外観 > キーボードショートカットを表示する` トグル（`window.kdl` `show-keyboard-shortcuts`、既定 ON）と、枠線・背景なしのシルク刻印 `ShortcutHint`（地側モノスペース刻印）をショートカット付き UI 一式へ統一実装（`mem_1Ci285Y9U8acNWe52b7PFF`）。
 - 2026-12-21: 左 Rail 上段 5 動詞にも L-Peek を持たせ、全 Rail アイコンを VP 方式（クリックで自分の L-Peek を開き、再クリックで畳む）に統一。5 ステージ専用目次ナビと `upEdge` ステージ名ピル、`window.kdl` `left-target` を追加（§2.1、`mem_1CiDToyLhdxBghHR99uxqd`）。
+- 2026-12-28: `Produce` ステージ中央にマルチトラック波形デッキ（`ProduceStemDeckView` & 内蔵ステム音源 `Lady Tape`、[design/24](24-produce-stem-deck.md)）を導入し、パート別録音の一括配置・サンプル同期再生・Air 頭合わせ・その場でのヴォリューム調整に対応（`mem_1CiSW2faGLtUneqfUTJT5x`）。
