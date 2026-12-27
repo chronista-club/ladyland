@@ -13,6 +13,8 @@ struct FocusGroupView: View {
     @Environment(\.creoTheme) private var theme
     @Environment(\.ladylandRhythm) private var rhythm
     @EnvironmentObject private var appState: AppState
+    let mapCollapsed: Bool
+    let onToggleMap: () -> Void
     let onCollapse: () -> Void
 
     var body: some View {
@@ -50,6 +52,17 @@ struct FocusGroupView: View {
                 },
                 trailing: {
                     HStack(spacing: CreoUITokens.spacingXs) {
+                        Button(action: onToggleMap) {
+                            Label(
+                                language.text("Map", "Map", "Map"),
+                                systemImage: mapCollapsed ? "chevron.down" : "chevron.up")
+                                .font(LadylandFont.chip)
+                                .foregroundColor(mapCollapsed ? theme.brandPrimary : theme.textSecondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(mapCollapsed
+                            ? language.text("Show Map", "Map を開く", "Map zeigen")
+                            : language.text("Collapse Map", "Map を畳む", "Map einklappen"))
                         Button {
                             if let activeNode {
                                 openWindow(activeNode)

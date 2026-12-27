@@ -3027,6 +3027,15 @@ final class AppState: ObservableObject {
         refreshFocusPane(afterDebounce: false)
     }
 
+    func setComposeMapCollapsed(_ collapsed: Bool) {
+        guard windowPlacement.composeMapCollapsed != collapsed else { return }
+        let wasFocusCollapsed = windowPlacement.composeFocusCollapsed
+        windowPlacement.composeMapCollapsed = collapsed
+        if wasFocusCollapsed != windowPlacement.composeFocusCollapsed {
+            refreshFocusPane(afterDebounce: false)
+        }
+    }
+
     /// 削除・アンロード・復元で消えたノードのタブを掃除する。
     /// ⚠️ 復元が終わるまでは呼ばない（途中のラックで全部消してしまう）
     func pruneComposeFocusTabs() {

@@ -39,6 +39,7 @@ struct ComposeWindowPersistenceTests {
         let prefs = try #require(WindowPreferences.decodeKDL(try KDLMini.parse(legacy)))
         #expect(prefs.composeDestination == nil)
         #expect(prefs.composeSplit == nil)
+        #expect(prefs.composeMapCollapsed == nil)
         #expect(prefs.composeFocusCollapsed == nil)
         #expect(prefs.composeFocusTabs == nil)
         // 何も設定していなければ書き出しにも出ない
@@ -53,7 +54,7 @@ struct ComposeWindowPersistenceTests {
         let text = """
         window mode="windowed" {
             style compose-destination="sideways" future-attr=#true
-            compose split="wide" focus-collapsed="yes" {
+            compose split="wide" map-collapsed="yes" focus-collapsed="yes" {
                 focus-tabs active="nope" preview="also-nope" {
                     pin "not-a-uuid"
                     pin "\(good.uuidString)"
@@ -68,6 +69,7 @@ struct ComposeWindowPersistenceTests {
         #expect(prefs.mode == .windowed)
         #expect(prefs.composeDestination == nil)
         #expect(prefs.composeSplit == nil)
+        #expect(prefs.composeMapCollapsed == nil)
         #expect(prefs.composeFocusCollapsed == nil)
         #expect(prefs.composeFocusTabs?.pinnedIDs == [.plugin(good)])  // 重複は正規化で 1 つ
         #expect(prefs.composeFocusTabs?.previewID == nil)
@@ -139,6 +141,59 @@ struct ComposeWindowPersistenceTests {
         #expect(controller.composeSplitRatio == WindowPlacementController.minComposeSplit)
         controller.composeSplitRatio = .nan
         #expect(controller.composeSplitRatio == WindowPlacementController.minComposeSplit)
+    }
+
+    @Test("Map 折りたたみ: KDL 往復・両方 #true の fail-open・上下排他と永続化")
+    @MainActor
+    func mapCollapsedPersistenceAndMutualExclusion() throws {
+        var prefs = WindowPreferences(mode: .windowed)
+        prefs.composeMapCollapsed = true
+        let text = KDLMini.emit([prefs.kdlNode()])
+        #expect(text.contains("map-collapsed=#true"))
+        let back = try #require(WindowPreferences.decodeKDL(try KDLMini.parse(text)))
+        #expect(back.composeMapCollapsed == true)
+        #expect(back.composeFocusCollapsed == nil)
+
+        // 手書き等で両方 #true になっていても同時 0pt にしない（Map を開く側へ fail-open）
+        let bothText = """
+        window mode="windowed" {
+            compose map-collapsed=#true focus-collapsed=#true
+        }
+        """
+        let safe = try #require(WindowPreferences.decodeKDL(try KDLMini.parse(bothText)))
+        #expect(safe.composeMapCollapsed == nil)
+        #expect(safe.composeFocusCollapsed == true)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-compose-map-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("window.kdl")
+
+        let controller = WindowPlacementController(storeURL: url)
+        #expect(!controller.composeMapCollapsed)
+        controller.composeFocusCollapsed = true
+        #expect(controller.composeFocusCollapsed)
+        #expect(!controller.composeMapCollapsed)
+
+        // Map を畳むと FocusGroup は自動で開く
+        controller.composeMapCollapsed = true
+        #expect(controller.composeMapCollapsed)
+        #expect(!controller.composeFocusCollapsed)
+        controller.flush()
+
+        let restored = WindowPlacementController(storeURL: url)
+        #expect(restored.composeMapCollapsed)
+        #expect(!restored.composeFocusCollapsed)
+
+        // FocusGroup を畳むと Map は自動で開く
+        restored.composeFocusCollapsed = true
+        #expect(restored.composeFocusCollapsed)
+        #expect(!restored.composeMapCollapsed)
+        restored.flush()
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        #expect(!saved.contains("map-collapsed"))
+        #expect(saved.contains("focus-collapsed=#true"))
     }
 }
 
@@ -254,6 +309,12 @@ struct ComposeAppStateCustodyTests {
         // 畳むと何も借りない（別窓エディタが custody を持てる）
         app.setComposeFocusCollapsed(true)
         #expect(app.focusPaneNodeID == nil)
+        #expect(app.rack.selected == 5)
+        // Map を畳むと下段が排他的に開いて custody が戻る
+        app.setComposeMapCollapsed(true)
+        #expect(app.windowPlacement.composeMapCollapsed)
+        #expect(!app.windowPlacement.composeFocusCollapsed)
+        #expect(app.focusPaneNodeID == b.id)
         #expect(app.rack.selected == 5)
     }
 

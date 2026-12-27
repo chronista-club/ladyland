@@ -315,6 +315,9 @@ struct WindowPreferences: Codable, Equatable {
     /// Compose の上下分割比率（上段 Node Flow の高さ / 全体。nil = 既定）
     var composeSplit: Double?
 
+    /// Compose 上段 Map（Node Flow）の 0pt 折りたたみ（nil = 展開）
+    var composeMapCollapsed: Bool?
+
     /// Compose 下段 FocusGroup の 0pt 折りたたみ（nil = 展開）
     var composeFocusCollapsed: Bool?
 
@@ -583,9 +586,10 @@ extension WindowPreferences {
         if let composeDestination {
             children.append(KDLNode(name: "style", props: ["compose-destination": .string(composeDestination.rawValue)]))
         }
-        if composeSplit != nil || composeFocusCollapsed != nil || composeFocusTabs != nil {
+        if composeSplit != nil || composeMapCollapsed != nil || composeFocusCollapsed != nil || composeFocusTabs != nil {
             var composeProps: [String: KDLValue] = [:]
             if let composeSplit, composeSplit.isFinite { composeProps["split"] = .double(composeSplit) }
+            if let composeMapCollapsed { composeProps["map-collapsed"] = .bool(composeMapCollapsed) }
             if let composeFocusCollapsed { composeProps["focus-collapsed"] = .bool(composeFocusCollapsed) }
             var composeChildren: [KDLNode] = []
             if let tabs = composeFocusTabs, !tabs.orderedIDs.isEmpty {
@@ -707,7 +711,12 @@ extension WindowPreferences {
         }
         if let compose = root.child(named: "compose") {
             prefs.composeSplit = compose["split"]?.doubleValue.flatMap { $0.isFinite ? $0 : nil }
+            prefs.composeMapCollapsed = compose["map-collapsed"]?.boolValue
             prefs.composeFocusCollapsed = compose["focus-collapsed"]?.boolValue
+            // 上下同時 0pt（真っ白）は fail-open で回避する（Map を開いて復旧）
+            if prefs.composeMapCollapsed == true && prefs.composeFocusCollapsed == true {
+                prefs.composeMapCollapsed = nil
+            }
             if let tabsNode = compose.child(named: "focus-tabs") {
                 let pinned = tabsNode.children(named: "pin").compactMap {
                     $0.args.first?.stringValue.flatMap(ComposeFocusTabID.init(persistedString:))
@@ -1036,14 +1045,30 @@ final class WindowPlacementController: ObservableObject {
         return min(max(value, minComposeSplit), maxComposeSplit)
     }
 
-    /// Compose 下段 FocusGroup の 0pt 折りたたみ
+    /// Compose 上段 Map（Node Flow）の 0pt 折りたたみ（下段とは排他）
+    var composeMapCollapsed: Bool {
+        get { prefs.composeMapCollapsed ?? false }
+        set {
+            let stored: Bool? = newValue ? true : nil
+            let nextFocus: Bool? = newValue ? nil : prefs.composeFocusCollapsed
+            guard stored != prefs.composeMapCollapsed || nextFocus != prefs.composeFocusCollapsed else { return }
+            objectWillChange.send()
+            prefs.composeMapCollapsed = stored
+            prefs.composeFocusCollapsed = nextFocus
+            scheduleSave()
+        }
+    }
+
+    /// Compose 下段 FocusGroup の 0pt 折りたたみ（上段とは排他）
     var composeFocusCollapsed: Bool {
         get { prefs.composeFocusCollapsed ?? false }
         set {
             let stored: Bool? = newValue ? true : nil
-            guard stored != prefs.composeFocusCollapsed else { return }
+            let nextMap: Bool? = newValue ? nil : prefs.composeMapCollapsed
+            guard stored != prefs.composeFocusCollapsed || nextMap != prefs.composeMapCollapsed else { return }
             objectWillChange.send()
             prefs.composeFocusCollapsed = stored
+            prefs.composeMapCollapsed = nextMap
             scheduleSave()
         }
     }

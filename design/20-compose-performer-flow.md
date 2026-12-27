@@ -92,14 +92,14 @@
 
 | View | 役割 |
 |---|---|
-| `ComposeStageView` | 直角外枠。上段 Node Flow と下段 FocusGroup を水平スプリッタで分割（ドラッグ中は `playbackBPM` で拍パルス、離したとき比率を保存、ダブルクリック / ⌄ で 0pt 折りたたみ） |
+| `ComposeStageView` | 直角外枠。上段 Node Flow（Map）と下段 FocusGroup を水平スプリッタで分割（ドラッグ中は `playbackBPM` で拍パルス、離したとき比率を保存、スプリッタの `▲ / ▼` または下段タブバーの `Map` / `畳む` で上下それぞれ排他的に 0pt 折りたたみ） |
 | `PerformerFlowCanvasView` | 入力の組み立て（AppState → 純粋入力）。**全ケーブル・ポート・Probe 点は背景の単一 `Canvas` 1 枚**、その上に角丸カードを座標配置（縦横スクロール）。展開・アンカー変更は `LadylandRhythm.interaction` |
 | `PerformerContainerCardView` | 4 パートのカプセル ⇄ 展開コンテナ（見出し 2 行: トラック切替ピル帯 `TrackSwitchPill` + `+ Track` / 選択トラックの操作バー `TrackOperationsBar`）。`[▶P]`（`PatternSeedPillView`）とパートピーク `PartPeakMeter` も同ファイル |
 | `FlowModuleCardView` | サイズ固定のモジュールカード。種別アクセント・Bypass・ピン・常時 `+Z`・ベゼル内ミニノブバー / 値ピル。シングルクリック = `focus`、ダブルクリック / ピン = `pin` |
 | `DestinationNodeCardView` | MASTER（FX チェーン・`StripPeakHoldBadge`・出力デバイス名）。Bus カード `BusNodeCardView` も同ファイル |
 | `FieldConfluenceCardsView` | DarkNight の Vision ピアカード `VisionPeerCardView` と `◈ FIELD` SSOT カード `FieldSSOTCardView` |
 | `EdgeSignalProbeCardView` | `signalProbe` に束縛された**高々 1 個**のポップオーバー。Audio = L/R オシロ、MIDI = ノート粒。`🎧 Cue` トグル・出力先バッジ（`In-Place` / `Out 3–4` / デバイス名）・`.unavailable`・Play ロック / 録音中ガード |
-| `FocusGroupView` | `CUPinnableTabBar`（帯は直角、チップは角丸）＋ 既存 `FocusPaneNodeView`（直角ホスト枠）。trailing に別窓・畳む |
+| `FocusGroupView` | `CUPinnableTabBar`（帯は直角、チップは角丸）＋ 既存 `FocusPaneNodeView`（直角ホスト枠）。trailing に Map 開閉・別窓・畳む |
 
 ## 5. `設定 > 操作画面`（Style 属性）と `window.kdl`
 
@@ -109,7 +109,7 @@
 ```kdl
 window mode="fullscreen" workspace-tab="compose" {
     style compose-destination="top"           // 省略 = middle
-    compose split=0.58 focus-collapsed=#true {  // 上段の高さ比率（0.2〜0.85）/ 下段の 0pt 折りたたみ
+    compose split=0.58 map-collapsed=#true {    // 上段の高さ比率（0.2〜0.85）/ 上段または下段（focus-collapsed）の排他 0pt 折りたたみ
         focus-tabs active="…uuid…" preview="…uuid…" {
             pin "…uuid…"                          // ピン留め（PluginNode.id）
             pin "drum-orbits:64"                  // Drum Pad Orbits（design/21 §6）
