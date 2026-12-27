@@ -216,14 +216,10 @@ struct PerformerFlowCanvasView: View {
         }
     }
 
-    /// トラック切替ピル: 鍵盤の演奏対象と下段チェーン表示を切り替える（Drum 席 64 は Compose の中だけで覚える）
+    /// トラック切替ピル / パートカプセル: 演奏対象を切り替え、押した席のプラグインを下段 Focus に映す（Drum 席 64 は Compose の中だけで覚える）
     private func selectTrack(_ slot: InstrumentSlot) {
         partOverride = nil
-        if slot.index == ComposeFlowLayoutMath.drumTrackIndex {
-            appState.focusDrumSlot()
-        } else {
-            appState.select(slot.index)
-        }
+        appState.selectTrackInCompose(slot)
     }
 
     private func addTrack(in part: BandPart) {
