@@ -48,13 +48,14 @@ public struct RotoMixColumnSpec: Equatable, Sendable {
 
     fileprivate var header: RotoMixHeader {
         occupied
-            ? RotoMixHeader(name13: rotoMixName13(lcdAscii12), colorIndex: min(colorIndex, 82))
-            : RotoMixHeader(name13: [UInt8](repeating: 0, count: 13), colorIndex: rotoColorOffIndex)
+            ? RotoMixHeader(occupied: true, name13: rotoMixName13(lcdAscii12), colorIndex: min(colorIndex, 82))
+            : RotoMixHeader(occupied: false, name13: [UInt8](repeating: 0, count: 13), colorIndex: rotoColorOffIndex)
     }
 }
 
-/// LCD に出る部分（= 差分判定の単位）
+/// LCD に出る部分（= 差分判定の単位）。無名で黒い席と空席は見た目が同じなので `occupied` も比べる
 private struct RotoMixHeader: Equatable {
+    let occupied: Bool
     let name13: [UInt8]
     let colorIndex: UInt8
 }

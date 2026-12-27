@@ -155,6 +155,9 @@ struct RotoMixProjectorTests {
         #expect(renamed.rawMIDI.count == 16 + 8, "Transport と矢印は変わっていない")
         let recolored = project(&projector, columns(column("B", color: 9, motor: 0.25, lit: true)))
         #expect(recolored.sysEx.count == 11, "色も見出しの一部")
+        _ = project(&projector, columns())
+        #expect(project(&projector, columns(column("", color: 70))).rawMIDI.count == 16 + 8,
+                "見た目が同じでも、空席から割当に変われば置き直す")
     }
 
     @Test("14bit ノブは MSB + LSB が揃って 1 回 — 受けた値は送り返さない")
