@@ -175,7 +175,7 @@ struct FocusPaneSwitchTests {
     }
 
     @Test("自作楽器の画面を載せ替えてもレイアウトが収束する", arguments: [
-        LadySynth.displayName, LadySampler.displayName,
+        LadySynth.displayName, LadySampler.displayName, LadyRed.displayName,
     ])
     func switchToBuiltInEditor(name: String) async throws {
         let rack = InstrumentRack()

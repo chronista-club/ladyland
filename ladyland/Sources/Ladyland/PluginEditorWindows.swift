@@ -17,6 +17,7 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
     private var descriptions: [UUID: AudioComponentDescription] = [:]
     private var controllers: [UUID: NSViewController] = [:]
     private var lentToFocus: Set<UUID> = []
+    private var savedContentSizes: [UUID: NSSize] = [:]
     private var slotHints: [UUID: Int] = [:]
 
     /// ノード単位の VC 準備完了通知
@@ -41,8 +42,16 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
             }
             return nil
         }
+        let currentSize = window.contentLayoutRect.size
+        if currentSize.width > 1 && currentSize.height > 1 {
+            savedContentSizes[id] = currentSize
+        }
         window.orderOut(nil)
         window.contentView = NSView()
+        // FocusPane に渡す前に preferredContentSize へ戻し、responsive AU の nativeSize が前回サイズへドリフトしないようにする
+        if vc.preferredContentSize.width > 0 && vc.preferredContentSize.height > 0 {
+            vc.view.setFrameSize(vc.preferredContentSize)
+        }
         lentToFocus.insert(id)
         return vc.view
     }
@@ -52,6 +61,11 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
               let vc = controllers[nodeID], let window = windows[nodeID]
         else { return }
         vc.view.removeFromSuperview()
+        if let restored = savedContentSizes[nodeID] {
+            vc.view.setFrameSize(restored)
+        } else if vc.preferredContentSize.width > 0 && vc.preferredContentSize.height > 0 {
+            vc.view.setFrameSize(vc.preferredContentSize)
+        }
         // FocusPane は自前で枠を当てるため追従を切っている。contentViewController の代入でも AppKit が戻すが、
         // その振る舞いに頼らず明示する
         vc.view.autoresizingMask = [.width, .height]
@@ -95,6 +109,7 @@ final class PluginEditorWindows: NSObject, NSWindowDelegate {
 
     func close(for nodeID: UUID) {
         lentToFocus.remove(nodeID)
+        savedContentSizes.removeValue(forKey: nodeID)
         controllers.removeValue(forKey: nodeID)
         slotHints.removeValue(forKey: nodeID)
         requesting.remove(nodeID)
