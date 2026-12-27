@@ -6,6 +6,7 @@
 import AppKit
 import AVFoundation
 import BuiltinDSP
+import CoreAudioKit
 import SwiftUI
 
 /// AU address（保存契約）。**番地は不変** — 足すときは末尾へ。0–7 が P1 の顔つまみ
@@ -458,6 +459,16 @@ final class LadyRed: AUAudioUnit, EngineRateFollowing, RenderMetered, @unchecked
         return RenderStats(
             calls: stats.calls, totalNs: stats.totalNs, maxNs: stats.maxNs, frameCount: stats.frameCount,
             sampleRate: engineRate, frames: stats.frames, elapsedNs: since > 0 ? now - since : 0)
+    }
+
+    /// `LadyRedView` 自身が `GeometryReader` + `.scaleEffect` で任意サイズへ比例拡縮する。
+    /// `FocusPaneContainerView` 側で親 `NSView.bounds` の座標拡縮を重ねると、`NSHostingView` の
+    /// SwiftUI マウスヒット座標が等倍のまま扱われて拡大・縮小時にクリック位置がズレる（Slot A を押して D が反応する等）ため、
+    /// responsive AU として fitted size を直接 `NSHostingView.frame` で受け取る。
+    override func supportedViewConfigurations(
+        _ availableViewConfigurations: [AUAudioUnitViewConfiguration]
+    ) -> IndexSet {
+        IndexSet(integersIn: availableViewConfigurations.indices)
     }
 
     override func requestViewController(completionHandler: @escaping (NSViewController?) -> Void) {

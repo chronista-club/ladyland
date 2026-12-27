@@ -924,10 +924,14 @@ struct LadyRedEditorTests {
         window.contentView = container
         editor.view.setFrameSize(editor.preferredContentSize)
         container.host(editor.view, audioUnit: red)
-        for size in [NSSize(width: 440, height: 620), NSSize(width: 1200, height: 560), NSSize(width: 860, height: 520)] {
+        for size in [NSSize(width: 440, height: 620), NSSize(width: 1200, height: 560), NSSize(width: 1290, height: 780), NSSize(width: 860, height: 520)] {
             container.setFrameSize(size)
             container.needsLayout = true
             container.layoutSubtreeIfNeeded()
+            let fit = FocusPaneFit.fit(native: LadyRed.editorSize, in: size)
+            // NSHostingView の親で NSView.bounds 座標拡縮を重ねない（重ねると拡大時に Slot A クリックが D にズレる）
+            #expect(editor.view.superview?.bounds.size == editor.view.superview?.frame.size)
+            #expect(editor.view.frame.size == fit.frame.size)
             let fitted = editor.view.convert(editor.view.bounds, to: container)
             #expect(fitted.width > 0 && container.bounds.insetBy(dx: -1, dy: -1).contains(fitted))
         }
