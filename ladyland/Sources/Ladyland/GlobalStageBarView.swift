@@ -18,6 +18,7 @@ struct GlobalStageBarView: View {
     /// ステージ名ピルのクリック = 現ステージの L-Peek 開閉トグル（左 Rail の現ステージアイコンと同じ遷移）
     var onStagePillTap: () -> Void = {}
     @State private var showingFloorBurst = false
+    @State private var showingRotoVcm = false
     /// Workspace 名の入力（新規 / 複製 / 名前変更 — design/22）
     @State private var workspacePrompt: WorkspacePrompt?
     @State private var workspaceNameDraft = ""
@@ -608,13 +609,35 @@ struct GlobalStageBarView: View {
         return HStack(spacing: 4) {
             gearPill("XT", connected: appState.xtouch.connected)
             Button {
-                appState.openSettings(tab: .midiGear)
+                showingRotoVcm.toggle()
             } label: {
                 gearPill("ROTO", connected: appState.roto.connected, warning: rotoInfo.warning)
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(rotoInfo.help)
+            .popover(isPresented: $showingRotoVcm, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                    RotoVirtualSurfaceView(roto: appState.roto)
+                    Divider()
+                    HStack(spacing: CreoUITokens.spacingS) {
+                        Button(language.text("Open Separate Window", "別ウィンドウで常駐", "In eigenem Fenster öffnen")) {
+                            showingRotoVcm = false
+                            if let pane = PaneID(surface: .roto) {
+                                appState.panes.open(pane, appState: appState)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button(language.text("MIDI Gear Settings…", "MIDI 機材設定…", "MIDI-Geräteeinstellungen …")) {
+                            showingRotoVcm = false
+                            appState.openSettings(tab: .midiGear)
+                        }
+                    }
+                    .font(LadylandFont.deskCaption)
+                }
+                .frame(width: 420)
+                .padding(CreoUITokens.spacingM)
+            }
             gearPill("KS", connected: appState.keystage.connected)
             Button {
                 showingFloorBurst.toggle()

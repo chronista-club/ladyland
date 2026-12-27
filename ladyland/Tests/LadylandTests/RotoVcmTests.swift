@@ -54,6 +54,30 @@ struct RotoMixBatchTests {
         #expect(Array(batch[2][9..<22]) == Array(" FilterCutof".utf8) + [0])
         #expect(batch[2][22] == 82)
     }
+
+    @Test("MIX 面の ◀ ▶ を生かすため、canPrev / canNext に応じて仮想窓（0A 04 / 05 / 07 index）を張る")
+    func virtualWindowBounds() {
+        let single = encodeMixTrackBatch(columns(column("A")), canPrev: false, canNext: false)
+        #expect(single[0] == roto(0x0A, 0x04, 0x00, 0x08))
+        #expect(single[1] == roto(0x0A, 0x05, 0x00, 0x00))
+        #expect(single[2][7...8] == [0x00, 0x00])
+
+        let head = encodeMixTrackBatch(columns(column("A")), canPrev: false, canNext: true)
+        #expect(head[0] == roto(0x0A, 0x04, 0x00, 0x10))
+        #expect(head[1] == roto(0x0A, 0x05, 0x00, 0x00))
+        #expect(head[2][7...8] == [0x00, 0x00])
+
+        let middle = encodeMixTrackBatch(columns(column("A")), canPrev: true, canNext: true)
+        #expect(middle[0] == roto(0x0A, 0x04, 0x00, 0x18))
+        #expect(middle[1] == roto(0x0A, 0x05, 0x00, 0x08))
+        #expect(middle[2][7...8] == [0x00, 0x08])
+        #expect(middle[9][7...8] == [0x00, 0x0F])
+
+        let tail = encodeMixTrackBatch(columns(column("A")), canPrev: true, canNext: false)
+        #expect(tail[0] == roto(0x0A, 0x04, 0x00, 0x10))
+        #expect(tail[1] == roto(0x0A, 0x05, 0x00, 0x08))
+        #expect(tail[2][7...8] == [0x00, 0x08])
+    }
 }
 
 @Suite("ROTO DAW/MIX — 握手と差分投影")
@@ -222,49 +246,75 @@ struct RotoMixProjectorTests {
         #expect(projector.isInitialized)
         #expect(project(&projector, columns(column("A"))).sysEx.count == 11)
     }
+
+    @Test("0A 0A（TRANSPORT 要求）には 0A 0B 8 byte で即答し、実機側の面を記録する")
+    func answersTransportAndTracksHardwareFace() {
+        var projector = RotoMixProjector()
+        #expect(projector.hardwareFace == .waiting)
+        _ = projector.handleInboundSysEx(roto(0x0C, 0x01, 0x00, 0x00, 0x00, 0x00))
+        #expect(projector.hardwareFace == .mixAll && !projector.hardwareFace.hidesVcmProjection)
+
+        _ = projector.handleInboundSysEx(roto(0x0C, 0x02, 0x00))
+        #expect(projector.hardwareFace == .mixTrackFocus && projector.hardwareFace.hidesVcmProjection)
+
+        let transport = projector.handleInboundSysEx(roto(0x0A, 0x0A))
+        #expect(transport.replies == [roto(0x0A, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0)])
+        #expect(projector.hardwareFace == .transport && projector.hardwareFace.hidesVcmProjection)
+
+        _ = projector.handleInboundSysEx(roto(0x0B, 0x01))
+        #expect(projector.hardwareFace == .plugin && projector.hardwareFace.hidesVcmProjection)
+    }
+
+    @Test("MIX 面の ◀ ▶（0A 06 SET_FIRST_TRACK）と ◀+▶ 同時押し（0C 05）を解釈して再投影する")
+    func mixArrowsAndChordFromSysEx() {
+        var projector = ready()
+        _ = projector.pendingProjection(
+            columns: columns(column("A")), transportLEDs: idle, canPrev: false, canNext: true, now: 0)
+
+        // 先頭（firstTrack = 0）から ▶ → 0A 06 00 08
+        let next = projector.handleInboundSysEx(roto(0x0A, 0x06, 0x00, 0x08))
+        #expect(next.event == .stepArrow(delta: 1))
+        // 見出し文字が同じでも、実機側の窓が動いたので必ず 11 通塗り直す
+        let middleOut = projector.pendingProjection(
+            columns: columns(column("A")), transportLEDs: idle, canPrev: true, canNext: true, now: 1)
+        #expect(middleOut.sysEx.count == 11)
+
+        // 中間（firstTrack = 8）から ◀ → 0A 06 00 00 / ▶ → 0A 06 00 10
+        #expect(projector.handleInboundSysEx(roto(0x0A, 0x06, 0x00, 0x00)).event == .stepArrow(delta: -1))
+        _ = projector.pendingProjection(
+            columns: columns(column("A")), transportLEDs: idle, canPrev: true, canNext: true, now: 2)
+        #expect(projector.handleInboundSysEx(roto(0x0A, 0x06, 0x00, 0x10)).event == .stepArrow(delta: 1))
+
+        // ◀ + ▶ 同時押し（0C 05）→ 階層巡回 + 再投影
+        let chord = projector.handleInboundSysEx(roto(0x0C, 0x05, 0x01))
+        #expect(chord.event == .cycleLevel)
+        #expect(projector.pendingProjection(
+            columns: columns(column("A")), transportLEDs: idle, canPrev: true, canNext: true, now: 3
+        ).sysEx.count == 11)
+    }
 }
 
 @Suite("PadGestureTracker")
 struct PadGestureTrackerTests {
-    @Test("Tap は離した瞬間、260ms 以内の 2 打目は DoubleTap")
-    func taps() {
+    @Test("実機 FW 3.3.0 と同じく押下（7F）単発で即 Tap、260ms 以内の 2 打目は DoubleTap（00 解放なしで詰まらない）")
+    func tapsOnPressWithoutRelease() {
         var pads = PadGestureTracker()
-        #expect(pads.onButton(slot: 2, pressed: true, now: 1) == nil)
-        #expect(pads.onButton(slot: 2, pressed: false, now: 1.09) == .tap)
-        _ = pads.onButton(slot: 2, pressed: true, now: 1.2)
-        #expect(pads.onButton(slot: 2, pressed: false, now: 1.09 + 0.26) == .doubleTap)
-        _ = pads.onButton(slot: 2, pressed: true, now: 1.4)
-        #expect(pads.onButton(slot: 2, pressed: false, now: 1.45) == .tap, "3 打目は数え直し")
-        _ = pads.onButton(slot: 2, pressed: true, now: 1.6)
-        #expect(pads.onButton(slot: 2, pressed: false, now: 1.72) == .tap, "260ms を超えた")
+        #expect(pads.onButton(slot: 2, pressed: true, now: 1.00) == .tap)
+        #expect(pads.onButton(slot: 2, pressed: true, now: 1.26) == .doubleTap)
+        #expect(pads.onButton(slot: 2, pressed: true, now: 1.40) == .tap, "3 打目は数え直し")
+        #expect(pads.onButton(slot: 2, pressed: true, now: 1.72) == .tap, "260ms を超えたら単独 Tap")
     }
 
-    @Test("Hold は 300ms で 1 回 — 離しても Tap は出ない")
-    func holds() {
+    @Test("離し（00）が届く環境でも二重発火しない・範囲外は無視する")
+    func ignoresReleaseAndOutOfRange() {
         var pads = PadGestureTracker()
-        #expect(pads.nextHoldDeadline == nil)
-        _ = pads.onButton(slot: 4, pressed: true, now: 1)
-        #expect(pads.nextHoldDeadline == 1 + 0.3)
-        #expect(pads.pollHolds(now: 1.299).isEmpty)
-        #expect(pads.pollHolds(now: pads.nextHoldDeadline!) == [4])
-        #expect(pads.pollHolds(now: 2).isEmpty)
-        #expect(pads.nextHoldDeadline == nil, "発火済みの長押しでは起きない")
-        #expect(pads.onButton(slot: 4, pressed: false, now: 2) == nil)
-    }
-
-    @Test("タイマーが遅れても離した時点で Hold になる")
-    func lateHold() {
-        var pads = PadGestureTracker()
-        _ = pads.onButton(slot: 0, pressed: true, now: 1)
-        #expect(pads.onButton(slot: 0, pressed: false, now: 1.5) == .hold)
-    }
-
-    @Test("範囲外と、押下の無い離しは無視する")
-    func ignoresStray() {
-        var pads = PadGestureTracker()
-        #expect(pads.onButton(slot: 8, pressed: true, now: 1) == nil)
-        #expect(pads.onButton(slot: -1, pressed: true, now: 1) == nil)
-        #expect(pads.onButton(slot: 3, pressed: false, now: 1) == nil)
+        #expect(pads.onButton(slot: 0, pressed: true, now: 1.0) == .tap)
+        #expect(pads.onButton(slot: 0, pressed: false, now: 1.05) == nil)
+        #expect(pads.onButton(slot: 0, pressed: true, now: 1.15) == .doubleTap)
+        #expect(pads.onButton(slot: 0, pressed: false, now: 1.20) == nil)
+        #expect(pads.onButton(slot: 8, pressed: true, now: 1.0) == nil)
+        #expect(pads.onButton(slot: -1, pressed: true, now: 1.0) == nil)
+        #expect(pads.onButton(slot: 3, pressed: false, now: 1.0) == nil)
     }
 }
 
@@ -322,24 +372,41 @@ struct RotoVcmMachineTests {
             == [.turn(ctrl: 9, norm: 0.25)])
     }
 
-    @Test("Hold → Pages → Tap でそのページへ飛んで Controls に戻る")
-    func holdOpensPages() {
+    @Test("◀+▶（cycleLevel）で Controls → Tracks → Pages → Controls、一覧の空枠・選択枠 1 押しでも Controls に帰還する")
+    func cycleLevelAndSingleEdgeReturn() {
         var vcm = RotoVcm()
         var surface = vcm.project(context())
-        _ = vcm.handle(.trackButton(slot: 0, pressed: true), on: surface, now: 0)
-        #expect(vcm.nextHoldDeadline == 0.3)
-        #expect(vcm.pollHolds(on: surface, now: 0.3).isEmpty)
+        #expect(surface.level == .controls)
+
+        // Controls → Tracks
+        #expect(vcm.handle(.cycleLevel, on: surface, now: 0).isEmpty)
+        surface = vcm.project(context())
+        #expect(surface.level == .tracks)
+
+        // Tracks → Pages
+        #expect(vcm.handle(.cycleLevel, on: surface, now: 0.1).isEmpty)
         surface = vcm.project(context())
         #expect(surface.level == .pages)
-        #expect(vcm.handle(.trackButton(slot: 0, pressed: false), on: surface, now: 0.6).isEmpty,
-                "長押しを離しても選択にならない")
         #expect(surface.columns.map(\.lcdAscii12).prefix(3) == ["P1", "P3", "P6"])
         #expect(surface.columns[0].motorNorm == 1 && surface.columns[0].buttonLit)
         #expect(surface.columns[1].motorNorm == 0 && !surface.columns[1].buttonLit)
         #expect(surface.columns[3] == .empty)
-        #expect(vcm.handle(.knobTurn(slot: 0, norm: 1), on: surface, now: 0.7).isEmpty)
-        #expect(press(&vcm, 5, on: surface, at: 1).isEmpty && vcm.level == .pages, "空枠では戻らない")
-        #expect(press(&vcm, 1, on: surface, at: 2) == [.goToPage(2)])
+        #expect(vcm.handle(.knobTurn(slot: 0, norm: 1), on: surface, now: 0.2).isEmpty)
+
+        // 空枠（slot 5）を押下（7F のみ、00 なし）しても迷子にならず Controls へ帰還する
+        #expect(vcm.handle(.trackButton(slot: 5, pressed: true), on: surface, now: 0.3).isEmpty)
+        #expect(vcm.level == .controls)
+
+        // 再び Pages へ入り、押下 7F 単発でページ選択 + Controls 帰還
+        vcm.enter(.pages)
+        surface = vcm.project(context())
+        #expect(vcm.handle(.trackButton(slot: 1, pressed: true), on: surface, now: 1.0) == [.goToPage(2)])
+        #expect(vcm.level == .controls)
+
+        // Pages → Controls（3 回目の cycleLevel）
+        vcm.enter(.pages)
+        surface = vcm.project(context())
+        #expect(vcm.handle(.cycleLevel, on: surface, now: 2.0).isEmpty)
         #expect(vcm.level == .controls)
     }
 
@@ -347,19 +414,20 @@ struct RotoVcmMachineTests {
     func doubleTapDoesNotLeakIntoControls() {
         var vcm = RotoVcm()
         vcm.enter(.pages)
-        #expect(press(&vcm, 1, on: vcm.project(context()), at: 0) == [.goToPage(2)])
+        #expect(vcm.handle(.trackButton(slot: 1, pressed: true), on: vcm.project(context()), now: 0) == [.goToPage(2)])
         let controls = vcm.project(context(page: 2))
-        #expect(press(&vcm, 1, on: controls, at: 0.1) == [.advance(ctrl: 17)])
+        #expect(vcm.handle(.trackButton(slot: 1, pressed: true), on: controls, now: 0.1) == [.advance(ctrl: 17)])
     }
 
-    @Test("押している間にページやトラックが替わったら、その操作は捨てる")
-    func contentChangeCancelsPress() {
+    @Test("1 打目の後にページやトラックが替わったら、2 打目が DoubleTap に化けない")
+    func contentChangeResetsDoubleTapWindow() {
         for changed in [context(page: 2), context(selected: 1)] {
             var vcm = RotoVcm()
             let before = vcm.project(context())
-            _ = vcm.handle(.trackButton(slot: 0, pressed: true), on: before, now: 0)
+            #expect(vcm.handle(.trackButton(slot: 1, pressed: true), on: before, now: 0) == [.advance(ctrl: 1)])
             let after = vcm.project(changed)
-            #expect(vcm.handle(.trackButton(slot: 0, pressed: false), on: after, now: 0.1).isEmpty)
+            let expectedCtrl = changed.page * 8 + 1
+            #expect(vcm.handle(.trackButton(slot: 1, pressed: true), on: after, now: 0.1) == [.advance(ctrl: expectedCtrl)])
         }
     }
 
@@ -551,16 +619,45 @@ struct RotoServiceVcmTests {
         #expect(Array(cells.suffix(8)[cells.count - 8][9..<14]) == Array("Drive".utf8))
     }
 
-    @Test("長押しはタイマーで成立する")
-    func holdFiresWithoutRelease() async throws {
+    @Test("実機の 7F 単発ボタン・MIX 矢印（0A 06）・◀+▶ 同時押し（0C 05）・TRANSPORT 応答・デバッグ状態が一貫して動く")
+    func physicalSingleEdgeMixNavigationAndDebugTelemetry() async throws {
+        rack.slots[0].knobMappings = [
+            .init(knob: 0, address: 0, name: "Cutoff"),
+            .init(knob: 8, address: 1, name: "Attack"),
+        ]
+        rack.slots[2].customName = "Bass"
         let service = connected()
-        service.receiveForTesting(roto(0x0C, 0x02))
-        service.receiveShortForTesting(0xBF, 20, 127)
+        var selected: [Int] = []
+        service.onSelectTrack = { selected.append($0) }
+
+        service.receiveForTesting(roto(0x0C, 0x01, 0x00, 0x00, 0x00, 0x00))
+        _ = try await sent()
+        #expect(service.vcmDebug.hardwareFace == .mixAll)
+
+        // Controls で 7F 単発（00 解放なし）を押しても 300ms 後に勝手に Pages へ飛ばない
+        service.receiveShortForTesting(0xBF, 25, 127)
+        try await Task.sleep(for: .milliseconds(360))
         #expect(service.vcmSnapshot.level == .controls)
-        for _ in 0..<100 where service.vcmSnapshot.level != .pages {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(service.vcmSnapshot.level == .pages)
+
+        // MIX 面の ▶（0A 06 00 08）で P1 → P2 へ直接進み、実機へ再投影する
+        service.receiveForTesting(roto(0x0A, 0x06, 0x00, 0x08))
+        #expect(service.smartPage == 1)
+        #expect(try await sent().filter(isTrackCell).count == 8)
+
+        // ◀ + ▶ 同時押し（0C 05 01）で Controls → Tracks へ入り、7F 単発（00 なし）で Bass を選んで即 Controls へ戻る
+        service.receiveForTesting(roto(0x0C, 0x05, 0x01))
+        #expect(service.vcmSnapshot.level == .tracks)
+        service.receiveShortForTesting(0xBF, 21, 127)
+        #expect(selected == [2] && service.vcmSnapshot.level == .controls)
+
+        // FUNC（0C 02）や TRANSPORT（0A 0A）もデバッグ状態に出し、0A 0A には 0A 0B を返す
+        service.receiveForTesting(roto(0x0C, 0x02, 0x00))
+        #expect(service.vcmDebug.hardwareFace == .mixTrackFocus)
+        _ = try await sent()
+        service.receiveForTesting(roto(0x0A, 0x0A))
+        #expect(service.vcmDebug.hardwareFace == .transport)
+        #expect(try await sent().contains(roto(0x0A, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0)))
+        #expect(service.vcmDebug.rxEventCount >= 6)
     }
 
     @Test("トラック一覧から選ぶと選択の経路を 1 回だけ通る")
@@ -770,7 +867,7 @@ struct RotoVcmParameterTests {
         let view = NSHostingView(rootView: RotoVirtualSurfaceView(roto: service)
             .padding(12).background(Color(nsColor: .windowBackgroundColor)))
         view.appearance = NSAppearance(named: .darkAqua)
-        view.frame = NSRect(x: 0, y: 0, width: 356, height: 260)
+        view.frame = NSRect(x: 0, y: 0, width: 380, height: 330)
         view.layoutSubtreeIfNeeded()
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)

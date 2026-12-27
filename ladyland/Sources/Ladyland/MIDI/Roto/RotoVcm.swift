@@ -120,8 +120,6 @@ struct RotoVcm {
     private var gestures = PadGestureTracker()
     private var gestureOwner: [Int] = []
 
-    var nextHoldDeadline: TimeInterval? { gestures.nextHoldDeadline }
-
     mutating func resetGestures() { gestures.reset() }
 
     // MARK: - 投影
@@ -184,6 +182,9 @@ struct RotoVcm {
         case .trackButton(let slot, let pressed):
             guard let gesture = gestures.onButton(slot: slot, pressed: pressed, now: now) else { return [] }
             return perform(gesture, slot: slot, on: surface)
+        case .cycleLevel:
+            cycleLevel()
+            return []
         case .transportPress(0):
             toggle(.pages)
             return []
@@ -199,18 +200,11 @@ struct RotoVcm {
         }
     }
 
-    mutating func pollHolds(on surface: RotoSurfaceSnapshot, now: TimeInterval) -> [RotoVcmAction] {
-        gestures.pollHolds(now: now).flatMap { perform(.hold, slot: $0, on: surface) }
-    }
-
     private mutating func perform(
         _ gesture: PadGesture, slot: Int, on surface: RotoSurfaceSnapshot
     ) -> [RotoVcmAction] {
-        guard level == .controls else { return gesture == .hold ? [] : activate(slot, on: surface) }
+        guard level == .controls else { return activate(slot, on: surface) }
         switch gesture {
-        case .hold:
-            enter(.pages)
-            return []
         case .tap:
             return surface.upper[slot].occupied ? [.advance(ctrl: surface.upper[slot].ctrl)] : []
         case .doubleTap:
@@ -218,9 +212,14 @@ struct RotoVcm {
         }
     }
 
-    /// 下段の 1 枠を選ぶ（一覧での Tap と、画面のパッドのクリック）
+    /// 下段の 1 枠を選ぶ（一覧での 1 押しと、画面のパッドのクリック）。
+    /// 一覧（`Pages / Tracks`）で空枠を押したときも迷子にせず `Controls` へ戻す。
     mutating func activate(_ slot: Int, on surface: RotoSurfaceSnapshot) -> [RotoVcmAction] {
-        guard surface.lower.indices.contains(slot), let target = surface.lower[slot].target else { return [] }
+        guard surface.lower.indices.contains(slot) else { return [] }
+        guard let target = surface.lower[slot].target else {
+            if level != .controls { enter(.controls) }
+            return []
+        }
         enter(.controls)
         switch target {
         case .page(let page): return [.goToPage(page)]
@@ -237,6 +236,15 @@ struct RotoVcm {
         case .tracks: trackWindow.index = index
         }
         return []
+    }
+
+    /// `◀ + ▶` 同時押し: `Controls → Tracks → Pages → Controls`
+    mutating func cycleLevel() {
+        switch level {
+        case .controls: enter(.tracks)
+        case .tracks: enter(.pages)
+        case .pages: enter(.controls)
+        }
     }
 
     mutating func toggle(_ target: RotoVcmLevel) { enter(level == target ? .controls : target) }
