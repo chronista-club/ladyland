@@ -655,7 +655,7 @@ struct RotoServiceVcmTests {
         let legacy = connected(usesVcm: false)
         _ = try await sent()
         legacy.receiveForTesting(roto(0x0A, 0x02))
-        #expect(try await sent() == [roto(0x0A, 0x03, 0x03), Roto.meterThreshold], "Logic を名乗る")
+        #expect(try await sent() == [roto(0x0A, 0x03, 0x03), roto(0x0C, 0x0B, 87, 113)], "Logic を名乗る")
         legacy.receiveShortForTesting(0xBF, 22, 127)
         #expect(legacy.smartPage == 2)
         #expect(try await sent().allSatisfy { !isTrackCell($0) })
@@ -702,14 +702,53 @@ struct RotoVcmParameterTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(service.vcmSnapshot.columns[0].motorNorm == 1, "観測で面も追従する")
-        service.resetVcmKnob(0)
-        #expect(red.value(.cutoff) == LadyRedParameter.cutoff.initial)
+        tap(0)
+        tap(0)
+        #expect(red.value(.cutoff) == LadyRedParameter.cutoff.initial, "実機の 2 連打")
 
         #expect(service.vcmSnapshot.transportLEDs[2])
         for expected in [1, 2, 3, 0] {
             service.receiveShortForTesting(0xBF, 30, 127)
             #expect(red.focusedSlot == expected)
         }
+    }
+
+    @Test("AUv2 の初期値は本体に聞く")
+    func readsAudioUnitDefault() async throws {
+        let rack = InstrumentRack()
+        let lowPass = try #require(rack.audioFXCatalog.first {
+            $0.description.componentSubType == kAudioUnitSubType_LowPassFilter
+        })
+        let slot = rack.slots[0]
+        try await rack.insertAudioFX(lowPass, into: slot)
+        let node = try #require(slot.audioFXNodes.first)
+        let param = try #require(slot.parameter(
+            at: AUParameterAddress(kLowPassParam_CutoffFrequency), nodeID: node.id))
+        let mapping = FaceKnobMapping(
+            knob: 0, address: param.address, name: "Cutoff", nodeID: node.id)
+        let initial = param.value
+        param.value = param.minValue
+        #expect(RotoVcmSource.defaultValue(of: mapping, in: slot) == initial)
+        #expect(RotoVcmSource.defaultValue(
+            of: .init(knob: 0, address: 9_999, name: "?", nodeID: node.id), in: slot) == nil)
+    }
+
+    @Test("内蔵シンセの初期値は定義から、分からなければ中央の段")
+    func readsBuiltinDefault() async throws {
+        let rack = InstrumentRack()
+        try await rack.load(
+            try #require(rack.catalog.first { $0.name == LadySynth.displayName }), into: rack.slots[0])
+        for id in SynthParameter.exposed(for: .analog) {
+            let mapping = FaceKnobMapping(knob: 0, address: UInt64(id.rawValue), name: "")
+            #expect(RotoVcmSource.defaultValue(of: mapping, in: rack.slots[0]) == id.spec.initial)
+        }
+        try await rack.load(
+            try #require(rack.catalog.first { $0.name == LadyMultiSampler.displayName }), into: rack.slots[1])
+        let cutoff = FaceKnobMapping(knob: 0, address: UInt64(MultiZone.Knob.cutoff.rawValue), name: "")
+        #expect(RotoVcmSource.defaultValue(of: cutoff, in: rack.slots[1]) == Float(MultiZone().cutoff))
+        #expect(RotoVcmSource.middle(min: 0, max: 1, unit: .generic) == 0.5)
+        #expect(RotoVcmSource.middle(min: 0, max: 1, unit: .boolean) == 0)
+        #expect(RotoVcmSource.middle(min: 0, max: 3, unit: .indexed) == 1)
     }
 
     // 見た目の確認用（既定では何もしない）。音声も MIDI も起動しない
@@ -760,6 +799,20 @@ struct AppStateVcmTests {
         #expect(!app.roto.vcmSnapshot.upper[0].occupied)
     }
 
+    @Test("順送りでトラックを移ったら、ノブも Drum から離れる")
+    func relativeSelectionLeavesDrum() throws {
+        let (app, directory) = try app()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        app.connectRotoCallbacks()
+        app.rack.drumSlot.knobMappings = [.init(knob: 0, address: 0, name: "Kick")]
+        for move in [{ app.selectNext() }, { app.selectPrevious() }, { app.selectOffset(8) }] {
+            app.focusDrumSlot()
+            #expect(app.roto.vcmSnapshot.upper[0].lcd == "Kick")
+            move()
+            #expect(!app.roto.vcmSnapshot.upper[0].occupied)
+        }
+    }
+
     @Test("トラックカラーは焼かずにその場で面へ出る")
     func colorsWithoutFlash() throws {
         let (app, directory) = try app()
@@ -768,6 +821,15 @@ struct AppStateVcmTests {
         app.rack.slots[0].knobMappings = [.init(knob: 0, address: 0, name: "Cutoff")]
         app.setTrackColor(app.rack.slots[0], to: 33)
         #expect(app.roto.vcmSnapshot.columns[0].colorIndex == 33)
-        #expect((app.rotoSetupSync.status == .idle) == RotoService.vcmEnabled, "自動焼き込みは退避路だけ")
+        #expect((app.rotoSetupSync.desired == nil) == RotoService.vcmEnabled, "自動焼き込みは退避路だけ")
+    }
+
+    @Test("取り下げた冊は、機材を掴み直しても焼かれない")
+    func withdrawForgetsSetups() {
+        let sync = RotoSetupSync(session: MIDIUseSession())
+        sync.submit([.init(setup: 0, content: .init(name: "BOOK"))])
+        #expect(sync.desired != nil)
+        sync.withdraw()
+        #expect(sync.desired == nil && sync.status == .idle)
     }
 }

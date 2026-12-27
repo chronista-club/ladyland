@@ -24,7 +24,8 @@
 //!
 //! ⭐ **いまの既定は VCM**（DAW/MIX `02 0A 07` の動的投影、`RotoVcm`）— 上の Logic 経路は
 //! `LADYLAND_ROTO_VCM=0` の退避路として残っている。接続中の VCM では `dialect` は使わず、
-//! 名乗り・ラベル・モーター・入力のすべてを `RotoMixProjector` が受け持つ。
+//! DAW 面の名乗り・ラベル・モーター・入力は `RotoMixProjector` が受け持つ。
+//! MIDI モードの冊（ch1 / ch2、`RotoMidiSync`）だけは VCM 中も従来どおり並走する。
 //!
 //! LedBus と同じ「アプリ内常駐オブジェクト」— 別プロセスの daemon ではない。
 //! CoreMIDI コールバック駆動なのでスレッドは回さない。
@@ -1900,7 +1901,7 @@ final class RotoService: ObservableObject {
             }
             case .reset(let ctrl): writeVcm(ctrl) { param, mapping in
                 self.vcmStrip.flatMap { RotoVcmSource.defaultValue(of: mapping, in: $0) }
-                    ?? (param.minValue + param.maxValue) / 2
+                    ?? RotoVcmSource.middle(min: param.minValue, max: param.maxValue, unit: param.unit)
             }
             case .goToPage(let page): goToSmartPage(page, why: "ROTO のページ一覧")
             case .stepPage(let delta): stepSmartPage(delta)

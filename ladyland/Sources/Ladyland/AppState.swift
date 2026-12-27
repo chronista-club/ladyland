@@ -807,6 +807,8 @@ final class AppState: ObservableObject {
             case "lpd8": self.ledBus.setDeviceAvailable(true)
             case "roto":
                 self.roto.acquireDevice()
+                // 前に手で焼いた冊を、掴み直しただけで焼き直さない
+                if RotoService.vcmEnabled { self.rotoSetupSync.withdraw() }
                 self.scheduleRotoLiveBurn()
             case "keystage": self.keystage.acquireDevice()
             case "xtouch":
@@ -1557,6 +1559,7 @@ final class AppState: ObservableObject {
         isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectNext()
+        drumSeatFocused = false
         updateRouting()
         flashSelectionLed()
         scheduleAutosave()  // [常時保存 2] 順送り（→ / VALUE エンコーダー）
@@ -1566,6 +1569,7 @@ final class AppState: ObservableObject {
         isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectPrevious()
+        drumSeatFocused = false
         updateRouting()
         flashSelectionLed()
         scheduleAutosave()  // [常時保存 3] 戻し（← / VALUE エンコーダー）
@@ -1576,6 +1580,7 @@ final class AppState: ObservableObject {
         isMasterStripFocused = false
         studioSelection.cancel()
         rack.selectOffset(delta)
+        drumSeatFocused = false
         updateRouting()
         flashSelectionLed()
         scheduleAutosave()  // [常時保存 15] カーソル移動（Cmd+矢印）

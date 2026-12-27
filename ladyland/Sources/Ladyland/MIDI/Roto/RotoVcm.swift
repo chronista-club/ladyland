@@ -1,7 +1,8 @@
 //! ROTO の Virtual Control Machine — 8 列の面に Controls / Pages / Tracks を載せ替える。
 //!
 //! 実機（MIX 面）と画面（`RotoVirtualSurfaceView`）は**同じ `RotoSurfaceSnapshot`** を描き、
-//! 操作も同じ関数を通る。ここは純粋な状態機械で、AU にも MIDI にも触らない —
+//! パッド・矢印・階層の操作も同じ関数を通る。画面のノブは常に上段が見えているので、
+//! 階層に関係なく効く。ここは純粋な状態機械で、AU にも MIDI にも触らない —
 //! 音に効くことは `RotoVcmAction` として返し、`RotoService` が実行する。
 
 import Foundation

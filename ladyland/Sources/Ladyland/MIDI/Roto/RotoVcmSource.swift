@@ -138,12 +138,25 @@ enum RotoVcmSource {
         return next > max ? min : next
     }
 
+    /// 初期値が分からないときの戻り先 = 中央。段つきは必ず段の上に置く
+    static func middle(min: AUValue, max: AUValue, unit: AudioUnitParameterUnit) -> AUValue {
+        let middle = (min + max) / 2
+        return isStepped(unit) ? middle.rounded(.down) : middle
+    }
+
     /// パラメータの初期値。AUv3 には問い合わせ口が無いので、分かるものだけ答える
     static func defaultValue(of mapping: FaceKnobMapping, in strip: any KnobControllableStrip) -> AUValue? {
         let nodeID = mapping.nodeID ?? strip.defaultMacroNodeID
         guard let node = strip.stackPluginNodes.first(where: { $0.id == nodeID }) else { return nil }
         if node.auAudioUnit is LadyRed {
             return Int(exactly: mapping.address).flatMap(LadyRedParameter.init(rawValue:))?.initial
+        }
+        if node.auAudioUnit is BuiltinSynthAU {
+            return Int(exactly: mapping.address).flatMap(SynthParameter.init(rawValue:))?.spec.initial
+        }
+        if node.auAudioUnit is LadyMultiSampler {
+            return Int(exactly: mapping.address).flatMap(MultiZone.Knob.init(rawValue:))
+                .map { AUValue(MultiZone().value($0)) }
         }
         let flags = AudioComponentFlags(rawValue: node.auAudioUnit.componentDescription.componentFlags)
         guard !flags.contains(.isV3AudioUnit), let unit = node.avAudioUnit?.audioUnit,
@@ -153,7 +166,10 @@ enum RotoVcmSource {
         guard AudioUnitGetProperty(
             unit, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id, &info, &size) == noErr
         else { return nil }
-        if info.flags.contains(.flag_CFNameRelease) { info.cfNameString?.release() }
+        if info.flags.contains(.flag_CFNameRelease) {
+            info.cfNameString?.release()
+            if info.unit == .customUnit { info.unitName?.release() }
+        }
         return info.defaultValue
     }
 
