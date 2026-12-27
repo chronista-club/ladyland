@@ -31,6 +31,7 @@ ESCAPE_HATCHES=(
     LADYLAND_FLOOR_BURST=0
     LADYLAND_FIELD=0
     LADYLAND_FGDP_LOCAL_OFF=0
+    LADYLAND_ROTO_VCM=0
 )
 
 echo "── モード 1/4: swift test（既定）──"

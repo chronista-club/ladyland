@@ -79,3 +79,46 @@ Field と `LnxClient` が使う Unison は同じ GitHub package（`club-unison` 
 通常終了でSDKのcloseが呼ばれず、再起動したLadylandが旧セッションのQUICタイムアウトまで約27秒待つ事象を確認。
 NSApplicationDelegateのterminateLaterでMIDIUseSession.stopを待ち、投影タスクとSDK接続が閉じてから終了を許可する。
 既存のwillTerminateによるラック保存は維持する。重複した終了要求でも切断処理は一度だけ。
+
+## ROTO: VCM × DAW/MIX 動的投影（2026-12-27）
+
+ROTO-CONTROL の 8 列へ、選択中の Track の面を演奏中に何度でも描き替える。
+MIDI モードの冊（4 SETUP）は中身を変えるたびに Serial Flash へ書くため実機が 1〜2 秒止まる。
+DAW/MIX モードの `02 0A 07` は表示だけを更新し、Flash に触らない（0-Flash）。
+
+バイト列の正本は creo-ui `packages/inspector/src/vcm.rs`（FW 3.3.0 で実機確認済み）。
+Ladyland 側の投影・操作は自動テストまでで、**実機での確認は未実施**。
+
+| 層 | 置き場 | 役割 |
+|---|---|---|
+| プロトコル | `RotoKit/RotoMixVcm.swift` | 握手、`04→05→07×8→08`、14bit CC、差分投影、Tap / DoubleTap / Hold |
+| 面 | `MIDI/Roto/RotoVcm.swift` | Controls / Pages / Tracks の状態機械 → `RotoSurfaceSnapshot` |
+| 材料 | `MIDI/Roto/RotoVcmSource.swift` | ラックの割当・色・名前・値を読む |
+| 接続 | `RotoService` | 受信、`RotoSendQueue` への送信、AU への書き込み |
+| 画面 | `RotoVirtualSurfaceView` | 同じ snapshot を 2 枚のカードで描く |
+
+### 握手
+
+`02 0A 01` を接続ごとに 1 回送る。`02 0A 02` には `02 0A 03 02`（DAW Type 2）と `02 0C 0B 2F 73`、
+`02 0A 0C` には `02 0A 0D` を返す。`02 0A 0E` / `02 0C 01` / `02 0C 02` で準備完了とし、
+送信済みの記録を捨てて全体を描き直す。2 秒たっても完了しなければ 1 回だけ投影を試みる。
+
+### 操作（すべて ch16）
+
+| 操作子 | CC | Controls | Pages / Tracks |
+|---|---|---|---|
+| ノブ | 12–19 + 44–51 | 割当パラメータ（14bit） | 効かない（選択中だけモーターが右端） |
+| 8 ボタン | 20–27 | Tap = 段つきの次の値、DoubleTap = 初期値、Hold 300 ms = Pages | Tap = 選んで Controls へ |
+| Transport 1 / 2 | 28 / 29 | Pages / Tracks を開く | もう一度押すと Controls へ |
+| Transport 3 | 30 | Lady Red の Slot A→B→C→D | 同左 |
+| ◀ ▶ | 36 / 37 | ページ送り | 8 枠の窓送り |
+
+- 連続値のパラメータは Tap で動かさない。演奏中に触れただけで音が飛ぶのを避ける。
+- 初期値は AUv2 の `ParameterInfo` か Lady Red の定義から引く。分からなければ中央。
+- 触れている間と、離して（または最後に回して）300 ms の間はモーターを動かさない。
+- 値の変化は 1/30 秒に 1 回へまとめる。長押しとモーター復帰の予約が無ければタイマーは張らない。
+
+### 退避路
+
+`LADYLAND_ROTO_VCM=0` で旧 Logic 方言（SMART）の経路と、割当変更ごとの自動焼き込みへ戻る。
+VCM では自動焼き込みを止めているので、MIDI モードの冊の名前と色は「全冊を焼く」を押すまで更新されない。

@@ -86,6 +86,10 @@ launchctl unsetenv LADYLAND_MAIN_LCD                       # 戻す（次回起�
 # 音が間延びする / 音程がおかしい → 44.1kHz で一貫させる（確実に鳴る）
 LADYLAND_BUS_FOLLOW=0 swift run -c release Ladyland
 
+# ROTO の表示・ノブ・ボタンが変 → VCM（DAW/MIX の動的投影）をやめ、旧 Logic SMART 経路 + 自動焼き込みへ戻す
+# ⚠️ 下の MAIN_LCD / FILL_EMPTY / PARK_EMPTY_KNOBS は旧経路だけに効く（VCM が on の間は無関係）
+LADYLAND_ROTO_VCM=0 swift run -c release Ladyland
+
 # ROTO の knob が死んだ / 面が殴られる → MAIN LCD の投影を止める
 LADYLAND_MAIN_LCD=0 swift run -c release Ladyland
 
@@ -129,6 +133,7 @@ LADYLAND_FGDP_LOCAL_OFF=0 swift run -c release Ladyland
 LADYLAND_BUS_FOLLOW=0 LADYLAND_MAIN_LCD=0 LADYLAND_FILL_EMPTY=0 LADYLAND_PARK_EMPTY_KNOBS=0 \
 LADYLAND_RENDER_STATS=0 LADYLAND_KEYSTAGE_CONNECT=0 LADYLAND_KEYSTAGE_ASSIGNABLE=0 \
 LADYLAND_KEYSTAGE_RELEASE=0 LADYLAND_FLOOR_BURST=0 LADYLAND_FIELD=0 LADYLAND_FGDP_LOCAL_OFF=0 \
+LADYLAND_ROTO_VCM=0 \
   swift run -c release Ladyland
 ```
 

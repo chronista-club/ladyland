@@ -22,6 +22,10 @@
 //! 種別 2（Bitwig）の経路も残してある（`dawType` を 2 に戻せば切り替わる）—
 //! PLUGIN 面 64 セル・8 ページが使える代わりに、LCD の名前は固定になる。
 //!
+//! ⭐ **いまの既定は VCM**（DAW/MIX `02 0A 07` の動的投影、`RotoVcm`）— 上の Logic 経路は
+//! `LADYLAND_ROTO_VCM=0` の退避路として残っている。接続中の VCM では `dialect` は使わず、
+//! 名乗り・ラベル・モーター・入力のすべてを `RotoMixProjector` が受け持つ。
+//!
 //! LedBus と同じ「アプリ内常駐オブジェクト」— 別プロセスの daemon ではない。
 //! CoreMIDI コールバック駆動なのでスレッドは回さない。
 
@@ -32,12 +36,12 @@ import Lpd8Kit
 import RotoKit
 
 @MainActor
-final class RotoService {
+final class RotoService: ObservableObject {
     // ── 接続 ──
     private var client: MIDIClientRef?
     private var inputPort = MIDIPortRef()
     private var destination: MIDIEndpointRef?
-    private(set) var connected = false
+    @Published private(set) var connected = false
 
     // ── 投影ソース（AppState が結線）──
     private weak var rack: InstrumentRack?
@@ -47,7 +51,9 @@ final class RotoService {
     var onStoryKnob: ((Int, Int, Float) -> Bool)?
     var storyKnobValues: [Double] = [] {
         didSet {
-            if oldValue != storyKnobValues { pushMotors(force: oldValue.isEmpty != storyKnobValues.isEmpty) }
+            guard oldValue != storyKnobValues else { return }
+            scheduleVcmSync()
+            pushMotors(force: oldValue.isEmpty != storyKnobValues.isEmpty)
         }
     }
 
@@ -71,8 +77,25 @@ final class RotoService {
             guard colors != oldValue else { return }
             invalidateLabels()
             projectFaces()
+            scheduleVcmSync()
         }
     }
+
+    // ── VCM（DAW/MIX の動的投影。`RotoVcm.swift`）──
+
+    /// VCM で動くか（`LADYLAND_ROTO_VCM=0` で旧 Logic 経路）。画面の盤面はどちらでも生きる
+    let usesVcm: Bool
+    /// 実機と画面の両方が描く、いまの面
+    @Published private(set) var vcmSnapshot = RotoSurfaceSnapshot()
+    private var vcm = RotoVcm()
+    private var vcmProjector = RotoMixProjector()
+    /// Drum 席が演奏先として選ばれているか（`activeKnobStrip` は Drum を指せない）
+    var isDrumSeatFocused: () -> Bool = { false }
+    private var vcmObserved: [(param: AUParameter, token: AUParameterObserverToken)] = []
+    private var vcmSyncTask: Task<Void, Never>?
+    /// 握手が返らないときの保険（接続ごとに 1 回）
+    private var vcmReadyTask: Task<Void, Never>?
+    private var vcmWake: (at: TimeInterval, task: Task<Void, Never>)?
 
     // ── 双方向の帳簿 ──
 
@@ -257,6 +280,8 @@ final class RotoService {
             "roto: SMART ページ %d へ（P%d-1〜P%d-8・%@）",
             moved + 1, moved + 1, moved + 1, why)
         onPageChanged?()
+        syncVcm()
+        guard !usesVcm else { return }
         pushPageLights()  // RK ライト = ページインジケータ（即時 — 手応え）
         shadow.invalidateSmartPage()  // 中身が総入れ替えになるので影を捨てる
         // ⚠️ **すぐ塗らない**（実測 2026-08-04「ページを繰ると LCD が消える」）。
@@ -286,7 +311,7 @@ final class RotoService {
     /// ⚠️ MIX 面では点灯枠の LCD 下段「MUTE」が反転して見えるが、これは
     /// 実機の家具（ページ跳躍裁定 2026-08-11 の織り込み済み）
     private func pushPageLights() {
-        guard !Self.quiet else { return }
+        guard !Self.quiet, !usesVcm else { return }
         guard connected, let destination else { return }
         sender.sendRaw(Roto.pageLights(current: smartPage), to: destination, gap: 1_000)
     }
@@ -357,6 +382,10 @@ final class RotoService {
     nonisolated let workGate = MIDIWorkGate()
     private lazy var sender = RotoSendQueue(gate: workGate)
 
+    init(usesVcm: Bool = RotoService.vcmEnabled) {
+        self.usesVcm = usesVcm
+    }
+
     /// I/O デバッグ環境（mako 依頼 2026-08-11）: 仮想ポート「Ladyland RotoInject」。
     /// ここへ届いた MIDI/SysEx を **RotoSendQueue 経由で** ROTO へ中継する —
     /// エージェント（Claude）がアプリを止めず・順序を壊さずに実機へ書ける口
@@ -364,6 +393,7 @@ final class RotoService {
 
     func attach(rack: InstrumentRack) {
         self.rack = rack
+        refreshVcm()
     }
 
     func start() { connect() }
@@ -382,6 +412,7 @@ final class RotoService {
         buttonHold = nil
         for (param, token) in observed { param.removeParameterObserver(token) }
         observed.removeAll()
+        resetVcmConnection()
         midiSyncTimer?.invalidate(); midiSyncTimer = nil
         midiRefreshTimer?.invalidate(); midiRefreshTimer = nil
         if inputPort != 0 { MIDIPortDispose(inputPort); inputPort = 0 }
@@ -405,6 +436,7 @@ final class RotoService {
         invalidateMappedCells()
         midiSync.reset()  // 差し直し = 実機側の値が信用できない。全席送り直し
         mixerSync.reset()
+        resetVcmConnection()
         connect()
     }
 
@@ -514,6 +546,7 @@ final class RotoService {
 
     /// 選択・ロード・割当が変わった（AppState.updateRouting から）
     func refresh() {
+        refreshVcm()
         guard connected else { return }
         projectFaces()
     }
@@ -633,6 +666,16 @@ final class RotoService {
         MIDIPortConnectSource(inputPort, source, nil)
         connected = true
         startMidiSync()
+        if usesVcm {
+            NSLog("roto: 接続 — VCM（DAW/MIX）で握手開始")
+            if let start = vcmProjector.pendingHandshakeStart() { send([start]) }
+            vcmReadyTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, self?.workGate.stamp == stamp else { return }
+                self?.assumeVcmReadyIfSilent()
+            }
+            return
+        }
         NSLog("roto: 接続 — 握手開始（DAW 種別 %d を名乗る）", Int(Self.dawType))
         send([Roto.dawStart])
         // 握手完了（firmware 通知）で projectAll が走る。保険として遅延投影も
@@ -772,6 +815,10 @@ final class RotoService {
             NSLog("roto: [受信SysEx] %@ (%d byte)",
                 frame.prefix(12).map { String(format: "%02X", $0) }.joined(separator: " "),
                 frame.count)
+        }
+        if usesVcm, connected {
+            handleVcmSysEx(frame)
+            return
         }
         // 0C 01（フラッシュロード）以外の受信は「実機が喋った」= settle の材料
         // （0C 01 自体はロードの開始なので除外 — anchor は 0C 01 側が張り直す）
@@ -960,6 +1007,11 @@ final class RotoService {
 
     private func handleShort(_ status: UInt8, _ data1: UInt8, _ data2: UInt8) {
         RotoIOTap.shared.log("in", [status, data1, data2])
+        // ch1 / ch2 は MIDI モードの冊（VCM でも生きている）。それ以外は VCM が受け持つ
+        if usesVcm, connected, status != 0xB0, status != 0xB1 {
+            handleVcmShort(status, data1, data2)
+            return
+        }
         noteDeviceActivity()  // 短メッセージも「実機が喋った」= settle の材料
         let route = RotoShortRoute.decode(
             status: status, data1: data1, data2: data2,
@@ -1135,6 +1187,14 @@ final class RotoService {
     static let parksEmptyKnobs =
         ProcessInfo.processInfo.environment["LADYLAND_PARK_EMPTY_KNOBS"] != "0"
 
+    /// **VCM（DAW/MIX `02 0A 07` の動的投影）で動かす**。`=0` は会場での退避路 —
+    /// 旧 Logic 方言の SMART 経路と、割当変更ごとの自動焼き込みへ戻る
+    nonisolated static let vcmEnabled = isVcmEnabled(in: ProcessInfo.processInfo.environment)
+
+    nonisolated static func isVcmEnabled(in environment: [String: String]) -> Bool {
+        environment["LADYLAND_ROTO_VCM"] != "0"
+    }
+
     /// **どのフラグで動いているかを起動時に 1 行**（`BusFollowing.describe` と同じ作法）。
     ///
     /// ⚠️ 会場でフラグを思い出す必要がある状況 = 何かが壊れている状況。
@@ -1143,6 +1203,7 @@ final class RotoService {
         func mark(_ on: Bool, _ name: String) -> String { "\(name)=\(on ? "on" : "off")" }
         return "roto flags: "
             + [
+                mark(vcmEnabled, "ROTO_VCM"),
                 mark(projectsMainLcd, "MAIN_LCD"),
                 mark(fillsEmptySmartCells, "FILL_EMPTY"),
                 mark(parksEmptyKnobs, "PARK_EMPTY_KNOBS"),
@@ -1215,12 +1276,13 @@ final class RotoService {
     /// 割当検索から setValue までの共通部（MIDI モード席 CC / DAW 方言の両経路）。
     /// ⚠️ **落ちた理由を言う**（mako 報告 2026-08-06「ノブを回しても音が変わらない」）。
     /// ガードのどれで弾かれても症状は同じ「無音」なので、1 秒に 1 行で理由を出す
-    private func applyToMapping(ctrl: Int, normalized: Double) {
-        guard let rack else {
+    private func applyToMapping(
+        ctrl: Int, normalized: Double, in target: (any KnobControllableStrip)? = nil
+    ) {
+        guard let strip = target ?? rack?.activeKnobStrip else {
             logKnobMiss("rack が繋がっていない")
             return
         }
-        let strip = rack.activeKnobStrip
         if case .track(let trackIndex) = strip.stripTarget, trackIndex >= 0,
            onStoryKnob?(trackIndex, ctrl, Float(normalized)) == true {
             return
@@ -1270,6 +1332,7 @@ final class RotoService {
     private var projectedThisPlug = false
 
     private func projectAll() {
+        guard !usesVcm else { return }
         guard !Self.quiet else { NSLog("roto: QUIET — projectAll を抑止"); return }
         guard connected else { return }
         projectedThisPlug = true
@@ -1439,7 +1502,7 @@ final class RotoService {
     }
 
     private func projectFaces() {
-        guard !Self.quiet, Self.fullProjection else { return }
+        guard !Self.quiet, !usesVcm, Self.fullProjection else { return }
         guard connected, let rack else { return }
         let strip = rack.activeKnobStrip
         var messages: [[UInt8]] = []
@@ -1626,7 +1689,7 @@ final class RotoService {
 
     /// 割当パラメータの現在値をモーターへ（差分のみ。force = 全送信）
     private func pushMotors(force: Bool = false) {
-        guard !Self.quiet else { return }
+        guard !Self.quiet, !usesVcm else { return }
         guard connected, let rack, let destination else {
             NSLog("roto: モーター送出を諦めた（connected=%@）", connected ? "yes" : "no")
             return
@@ -1702,6 +1765,202 @@ final class RotoService {
         if force { NSLog("roto: モーター送出 %d 通（force）", pairs.count) }
         sender.sendRaw(pairs, to: destination, gap: 1_000)
     }
+
+    // MARK: - VCM
+
+    /// 面が映すストリップ。Drum 席を選んでいる間は Drum
+    private var vcmStrip: (any KnobControllableStrip)? {
+        guard let rack else { return nil }
+        if isDrumSeatFocused(), case .track = rack.activeStrip { return rack.drumSlot }
+        return rack.activeKnobStrip
+    }
+
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// 面を組み直し、画面と実機へ同じものを流す
+    private func syncVcm() {
+        vcmSyncTask?.cancel()
+        vcmSyncTask = nil
+        guard let rack, let strip = vcmStrip else { return }
+        let next = vcm.project(RotoVcmSource.context(
+            rack: rack, strip: strip, page: smartPage, colors: colors, storyKnobs: storyKnobValues))
+        if next != vcmSnapshot { vcmSnapshot = next }
+        projectVcm()
+        armVcmWake()
+    }
+
+    /// 値の変化は 1/30 秒に 1 回へまとめる — オートメーションが送信キューを埋めないように
+    private func scheduleVcmSync() {
+        guard vcmSyncTask == nil else { return }
+        vcmSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(33))
+            guard !Task.isCancelled else { return }
+            self?.syncVcm()
+        }
+    }
+
+    /// 選択・割当・名前・色が変わった。値の観測も張り替える
+    func refreshVcm() {
+        for (param, token) in vcmObserved { param.removeParameterObserver(token) }
+        vcmObserved = []
+        if let strip = vcmStrip {
+            for mapping in strip.knobMappings {
+                guard let param = strip.parameter(for: mapping) else { continue }
+                let token = param.token(byAddingParameterObserver: { [weak self] _, _ in
+                    DispatchQueue.main.async { self?.scheduleVcmSync() }
+                })
+                vcmObserved.append((param, token))
+            }
+        }
+        syncVcm()
+    }
+
+    private func projectVcm() {
+        guard usesVcm, connected, !Self.quiet, let destination else { return }
+        let surface = vcmSnapshot
+        let pending = vcmProjector.pendingProjection(
+            columns: surface.columns, transportLEDs: surface.transportLEDs,
+            canPrev: surface.canPrev, canNext: surface.canNext, now: Self.uptime)
+        if !pending.sysEx.isEmpty { send(pending.sysEx) }
+        if !pending.rawMIDI.isEmpty { sender.sendRaw(pending.rawMIDI, to: destination, gap: 1_000) }
+    }
+
+    /// 長押しの成立と、手を離したモーターの復帰だけに起きる。どちらも無ければ何も張らない
+    private func armVcmWake() {
+        let deadlines = [vcm.nextHoldDeadline, vcmProjector.nextMotorRelease(after: Self.uptime)]
+        guard let deadline = deadlines.compactMap({ $0 }).min() else {
+            vcmWake?.task.cancel()
+            vcmWake = nil
+            return
+        }
+        // 回している間は期限が延び続ける。早い方の予約を残し、起きた時に張り直す
+        if let vcmWake, vcmWake.at <= deadline { return }
+        vcmWake?.task.cancel()
+        vcmWake = (deadline, Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, deadline - Self.uptime)))
+            guard !Task.isCancelled, let self else { return }
+            self.vcmWake = nil
+            self.run(self.vcm.pollHolds(on: self.vcmSnapshot, now: Self.uptime))
+            self.syncVcm()
+        })
+    }
+
+    private func resetVcmConnection() {
+        vcmReadyTask?.cancel()
+        vcmReadyTask = nil
+        vcmProjector.resetConnection()
+        vcm.resetGestures()
+        vcmWake?.task.cancel()
+        vcmWake = nil
+        syncVcm()
+    }
+
+    private func assumeVcmReadyIfSilent() {
+        startupSettled = true
+        guard connected, !vcmProjector.isInitialized else { return }
+        NSLog("roto: ⚠️ VCM の握手が返らないので保険の投影を走らせる")
+        vcmProjector.assumeReady()
+        syncVcm()
+    }
+
+    private func handleVcmSysEx(_ frame: [UInt8]) {
+        let (replies, event) = vcmProjector.handleInboundSysEx(frame)
+        if !replies.isEmpty { send(replies) }
+        if case .pluginFace = RotoSysExRoute.decode(frame) { confirmFace("PLUGIN") }
+        guard event == .modeReady else { return }
+        handshakeDone = true
+        startupSettled = true
+        confirmFace("MIX")
+        syncVcm()
+    }
+
+    private func handleVcmShort(_ status: UInt8, _ data1: UInt8, _ data2: UInt8) {
+        let now = Self.uptime
+        let event = vcmProjector.handleInboundShort(status: status, data1: data1, data2: data2, now: now)
+        guard let event else {
+            armVcmWake()  // MSB だけでも手は動いている
+            return
+        }
+        run(vcm.handle(event, on: vcmSnapshot, now: now))
+        switch event {
+        // 値は観測が拾う。CC ごとに面を組み直さない
+        case .knobTurn, .knobTouch: scheduleVcmSync()
+        default: syncVcm()
+        }
+        armVcmWake()
+    }
+
+    private func run(_ actions: [RotoVcmAction]) {
+        for action in actions {
+            switch action {
+            case .turn(let ctrl, let norm): applyToMapping(ctrl: ctrl, normalized: norm, in: vcmStrip)
+            case .advance(let ctrl): writeVcm(ctrl) { param, _ in
+                RotoVcmSource.nextStep(
+                    value: param.value, min: param.minValue, max: param.maxValue, unit: param.unit)
+            }
+            case .reset(let ctrl): writeVcm(ctrl) { param, mapping in
+                self.vcmStrip.flatMap { RotoVcmSource.defaultValue(of: mapping, in: $0) }
+                    ?? (param.minValue + param.maxValue) / 2
+            }
+            case .goToPage(let page): goToSmartPage(page, why: "ROTO のページ一覧")
+            case .stepPage(let delta): stepSmartPage(delta)
+            case .selectTrack(let index): onSelectTrack?(index)
+            case .shortcut:
+                guard let red = vcmStrip.flatMap(RotoVcmSource.ladyRed) else { continue }
+                red.setFocusedSlot((red.focusedSlot + 1) % LadyRed.slotCount)
+            }
+        }
+    }
+
+    /// ボタンからの書き込み。Story を彫っている席は AU のものではないので触らない
+    private func writeVcm(_ ctrl: Int, _ value: (AUParameter, FaceKnobMapping) -> AUValue?) {
+        guard let strip = vcmStrip, let mapping = strip.knobMappings.first(where: { $0.knob == ctrl }),
+              let param = strip.parameter(for: mapping) else { return }
+        if case .track = strip.stripTarget, let position = KnobPages.index(forCC: ctrl),
+           storyKnobValues.indices.contains(position) { return }
+        guard let next = value(param, mapping) else { return }
+        param.setValue(min(max(next, param.minValue), param.maxValue), originator: nil)
+        onParamChanged?()
+        scheduleVcmSync()
+    }
+
+    // ── 画面の盤面から（実機のボタンと同じ `RotoVcm` を通す）──
+
+    func setVcmLevel(_ level: RotoVcmLevel) {
+        vcm.enter(level)
+        syncVcm()
+    }
+
+    func stepVcm(_ delta: Int) {
+        run(vcm.step(delta, on: vcmSnapshot))
+        syncVcm()
+    }
+
+    func activateVcmPad(_ slot: Int) {
+        run(vcm.activate(slot, on: vcmSnapshot))
+        syncVcm()
+    }
+
+    func turnVcmKnob(_ slot: Int, norm: Double) {
+        guard vcmSnapshot.upper.indices.contains(slot), vcmSnapshot.upper[slot].occupied else { return }
+        run([.turn(ctrl: vcmSnapshot.upper[slot].ctrl, norm: norm)])
+        scheduleVcmSync()
+    }
+
+    func resetVcmKnob(_ slot: Int) {
+        guard vcmSnapshot.upper.indices.contains(slot), vcmSnapshot.upper[slot].occupied else { return }
+        run([.reset(ctrl: vcmSnapshot.upper[slot].ctrl)])
+    }
+
+    /// 実機なしで接続中の経路を通す（送信は渡された `RotoSendQueue` へ）
+    func connectVcmForTesting(sender: RotoSendQueue) {
+        self.sender = sender
+        destination = 0
+        connected = true
+        if let start = vcmProjector.pendingHandshakeStart() { send([start]) }
+    }
+
+    func expireVcmHandshakeForTesting() { assumeVcmReadyIfSilent() }
 
     // MARK: - 送信
 

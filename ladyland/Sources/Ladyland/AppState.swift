@@ -34,7 +34,9 @@ final class AppState: ObservableObject {
     private(set) var lastDrumTrackIndex: Int?
     /// Compose で Drum 席（64）のピルを選んでいる（Drum 席は `rack.selected` に乗らないのでここで覚える）。
     /// 通常トラックの選択（`select`）で解ける
-    @Published private(set) var drumSeatFocused = false
+    @Published private(set) var drumSeatFocused = false {
+        didSet { if drumSeatFocused != oldValue { roto.refreshVcm() } }
+    }
     private let storyAudio = StoryAudioOutput()
     private let automaticallyLoadsStarterSet: Bool
     private let starterKitDirectory: URL
@@ -581,7 +583,11 @@ final class AppState: ObservableObject {
     }
 
     /// 希望値を渡すだけ。デバウンス・排他・完了待ちはサービスへの窓口に集約する。
+    ///
+    /// VCM では走らせない — 名前も色も動的投影で出るので、Flash へ焼いて
+    /// 演奏中の実機を 1〜2 秒止める理由が無い。冊が要るときは「全冊を焼く」
     func scheduleRotoLiveBurn() {
+        guard !RotoService.vcmEnabled else { return }
         do { rotoSetupSync.submit(try rotoSetupPayloads()) }
         catch { rotoSetupSync.reject(error) }
     }
@@ -1160,6 +1166,12 @@ final class AppState: ObservableObject {
     }
 
     private func startRotoService() {
+        connectRotoCallbacks()
+        roto.start()
+    }
+
+    /// 接続はしない（テストは実機に触れずに配線だけを使う）
+    func connectRotoCallbacks() {
         // ROTO projector 常駐開始（push 型 — 接続できたら握手して投影。
         // 実機が無ければ何もしない。挿されたら onSetupChanged で再接続）
         roto.attach(rack: rack)
@@ -1175,9 +1187,13 @@ final class AppState: ObservableObject {
         roto.onSelectTrack = { [weak self] index in
             // MIXER 冊のボタン = Track の直接選択（mako 裁定 2026-08-13）。
             // select がルーティング / LED / 差分焼き / 保存まで運ぶ
-            self?.select(index)
+            guard let self else { return }
+            guard index == rack.drumSlot.index else { return select(index) }
+            // Drum 席は `rack.selected` に載らない。Bus を見ていたら Track 側へ戻してから移す
+            if case .bus = rack.activeStrip { select(rack.selected) }
+            focusDrumSlot()
         }
-        roto.start()
+        roto.isDrumSeatFocused = { [weak self] in self?.drumSeatFocused ?? false }
     }
 
     private func startKeystageService() {
@@ -1834,6 +1850,7 @@ final class AppState: ObservableObject {
     func setTrackColor(_ slot: InstrumentSlot, to color: UInt8?) {
         slot.rotoColor = color
         scheduleAutosave()  // [常時保存 26] トラックカラー
+        roto.refreshVcm()
         scheduleRotoLiveBurn()
     }
 
@@ -1863,6 +1880,7 @@ final class AppState: ObservableObject {
         bus.rotoColor = color
         objectWillChange.send()
         scheduleAutosave()
+        roto.refreshVcm()
         scheduleRotoLiveBurn()
     }
 
@@ -1871,6 +1889,7 @@ final class AppState: ObservableObject {
         bus.customName = (trimmed?.isEmpty ?? true) ? nil : trimmed
         objectWillChange.send()
         scheduleAutosave()
+        roto.refreshVcm()
         scheduleRotoLiveBurn()
     }
 
