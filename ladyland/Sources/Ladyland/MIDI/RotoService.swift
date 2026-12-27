@@ -36,6 +36,16 @@ import Foundation
 import Lpd8Kit
 import RotoKit
 
+/// 画面の仮想 ROTO 盤面へ出す VCM リアルタイム観測値（デバッグ・状態確認用）
+struct RotoVcmDebugState: Equatable, Sendable {
+    var hardwareFace: RotoHardwareFace = .waiting
+    var lastRxHex = "—"
+    var lastRxSummary = "—"
+    var lastTxSummary = "—"
+    var rxEventCount = 0
+    var txBatchCount = 0
+}
+
 @MainActor
 final class RotoService: ObservableObject {
     // ── 接続 ──
@@ -88,6 +98,9 @@ final class RotoService: ObservableObject {
     let usesVcm: Bool
     /// 実機と画面の両方が描く、いまの面
     @Published private(set) var vcmSnapshot = RotoSurfaceSnapshot()
+    /// 画面で実機 ⇄ VCM の状態をそのまま確かめる覗き窓
+    @Published private(set) var vcmDebug = RotoVcmDebugState()
+    private var pendingKnobDebug: (hex: String, summary: String)?
     private var vcm = RotoVcm()
     private var vcmProjector = RotoMixProjector()
     /// Drum 席が演奏先として選ばれているか（`activeKnobStrip` は Drum を指せない）
@@ -1782,6 +1795,14 @@ final class RotoService: ObservableObject {
     private func syncVcm() {
         vcmSyncTask?.cancel()
         vcmSyncTask = nil
+        if let knob = pendingKnobDebug {
+            pendingKnobDebug = nil
+            var nextDebug = vcmDebug
+            nextDebug.lastRxHex = knob.hex
+            nextDebug.lastRxSummary = knob.summary
+            nextDebug.rxEventCount += 1
+            vcmDebug = nextDebug
+        }
         guard let rack, let strip = vcmStrip else { return }
         let next = vcm.project(RotoVcmSource.context(
             rack: rack, strip: strip, page: smartPage, colors: colors, storyKnobs: storyKnobValues))
@@ -1824,12 +1845,19 @@ final class RotoService: ObservableObject {
             canPrev: surface.canPrev, canNext: surface.canNext, now: Self.uptime)
         if !pending.sysEx.isEmpty { send(pending.sysEx) }
         if !pending.rawMIDI.isEmpty { sender.sendRaw(pending.rawMIDI, to: destination, gap: 1_000) }
+        if !pending.sysEx.isEmpty || !pending.rawMIDI.isEmpty {
+            var nextDebug = vcmDebug
+            nextDebug.txBatchCount += 1
+            nextDebug.lastTxSummary = pending.sysEx.isEmpty
+                ? "CC×\(pending.rawMIDI.count)"
+                : "LCD×8 + CC×\(pending.rawMIDI.count) (\(surface.level))"
+            if nextDebug != vcmDebug { vcmDebug = nextDebug }
+        }
     }
 
-    /// 長押しの成立と、手を離したモーターの復帰だけに起きる。どちらも無ければ何も張らない
+    /// 手を離したモーターの復帰だけに起きる。無ければ何も張らない
     private func armVcmWake() {
-        let deadlines = [vcm.nextHoldDeadline, vcmProjector.nextMotorRelease(after: Self.uptime)]
-        guard let deadline = deadlines.compactMap({ $0 }).min() else {
+        guard let deadline = vcmProjector.nextMotorRelease(after: Self.uptime) else {
             vcmWake?.task.cancel()
             vcmWake = nil
             return
@@ -1841,7 +1869,6 @@ final class RotoService: ObservableObject {
             try? await Task.sleep(for: .seconds(max(0, deadline - Self.uptime)))
             guard !Task.isCancelled, let self else { return }
             self.vcmWake = nil
-            self.run(self.vcm.pollHolds(on: self.vcmSnapshot, now: Self.uptime))
             self.syncVcm()
         })
     }
@@ -1851,6 +1878,8 @@ final class RotoService: ObservableObject {
         vcmReadyTask = nil
         vcmProjector.resetConnection()
         vcm.resetGestures()
+        pendingKnobDebug = nil
+        vcmDebug = RotoVcmDebugState()
         vcmWake?.task.cancel()
         vcmWake = nil
         syncVcm()
@@ -1864,15 +1893,59 @@ final class RotoService: ObservableObject {
         syncVcm()
     }
 
+    private func recordVcmRx(hex: String, summary: String) {
+        var nextDebug = vcmDebug
+        nextDebug.hardwareFace = vcmProjector.hardwareFace
+        nextDebug.lastRxHex = hex
+        nextDebug.lastRxSummary = summary
+        nextDebug.rxEventCount += 1
+        vcmDebug = nextDebug
+    }
+
+    private static func shortHex(_ bytes: [UInt8], limit: Int = 10) -> String {
+        let head = bytes.prefix(limit).map { String(format: "%02X", $0) }.joined(separator: " ")
+        return bytes.count > limit ? "\(head)…" : head
+    }
+
+    private static func describeVcmEvent(_ event: RotoMixInputEvent) -> String {
+        switch event {
+        case .protocolHandshake: "Handshake"
+        case .modeReady: "MIX Ready"
+        case .cycleLevel: "◀+▶ Level Cycle"
+        case .knobTurn(let slot, let norm): "K\(slot + 1) \(Int((norm * 100).rounded()))%"
+        case .knobTouch(let slot, let pressed): "K\(slot + 1) \(pressed ? "touch" : "release")"
+        case .trackButton(let slot, let pressed): "RK\(slot + 1) \(pressed ? "press" : "up")"
+        case .transportPress(let index): "Transport \(index + 1)"
+        case .stepArrow(let delta): delta < 0 ? "◀ Prev" : "▶ Next"
+        }
+    }
+
     private func handleVcmSysEx(_ frame: [UInt8]) {
         let (replies, event) = vcmProjector.handleInboundSysEx(frame)
         if !replies.isEmpty { send(replies) }
         if case .pluginFace = RotoSysExRoute.decode(frame) { confirmFace("PLUGIN") }
-        guard event == .modeReady else { return }
-        handshakeDone = true
-        startupSettled = true
-        confirmFace("MIX")
-        syncVcm()
+        let isHello = RotoSysExRoute.isHello(frame)
+        if !isHello {
+            let summary = event.map(Self.describeVcmEvent) ?? vcmProjector.hardwareFace.rawValue
+            recordVcmRx(hex: Self.shortHex(frame), summary: summary)
+        } else if vcmDebug.hardwareFace != vcmProjector.hardwareFace {
+            vcmDebug.hardwareFace = vcmProjector.hardwareFace
+        }
+        guard let event else { return }
+        switch event {
+        case .protocolHandshake:
+            return
+        case .modeReady:
+            handshakeDone = true
+            startupSettled = true
+            confirmFace("MIX")
+            syncVcm()
+        case .cycleLevel, .stepArrow, .trackButton, .transportPress, .knobTurn, .knobTouch:
+            handshakeDone = true
+            startupSettled = true
+            run(vcm.handle(event, on: vcmSnapshot, now: Self.uptime))
+            syncVcm()
+        }
     }
 
     private func handleVcmShort(_ status: UInt8, _ data1: UInt8, _ data2: UInt8) {
@@ -1882,11 +1955,20 @@ final class RotoService: ObservableObject {
             armVcmWake()  // MSB だけでも手は動いている
             return
         }
+        let hex = Self.shortHex([status, data1, data2])
         run(vcm.handle(event, on: vcmSnapshot, now: now))
         switch event {
         // 値は観測が拾う。CC ごとに面を組み直さない
-        case .knobTurn, .knobTouch: scheduleVcmSync()
-        default: syncVcm()
+        case .knobTurn:
+            let suffix = vcmSnapshot.level == .controls ? "" : " [\(vcmSnapshot.level) 中は無効]"
+            pendingKnobDebug = (hex, Self.describeVcmEvent(event) + suffix)
+            scheduleVcmSync()
+        case .knobTouch:
+            recordVcmRx(hex: hex, summary: Self.describeVcmEvent(event))
+            scheduleVcmSync()
+        default:
+            recordVcmRx(hex: hex, summary: Self.describeVcmEvent(event))
+            syncVcm()
         }
         armVcmWake()
     }

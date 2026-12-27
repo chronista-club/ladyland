@@ -19,6 +19,7 @@ struct RotoVirtualSurfaceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             header
+            if roto.usesVcm { debugStrip }
             navigation
             card {
                 LazyVGrid(
@@ -60,6 +61,83 @@ struct RotoVirtualSurfaceView: View {
                 .background(theme.surfaceBgSubtle, in: Capsule())
         }
         .lineLimit(1)
+    }
+
+    private var debugStrip: some View {
+        let debug = roto.vcmDebug
+        return VStack(alignment: .leading, spacing: 4) {
+            if debug.hardwareFace.hidesVcmProjection {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(theme.semanticWarningText)
+                    Text(hardwareFaceWarning(debug.hardwareFace))
+                        .font(LadylandFont.deskCaption)
+                        .foregroundColor(theme.semanticWarningText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: CreoUITokens.spacingS) {
+                Text(verbatim: "HW: \(debug.hardwareFace.rawValue)")
+                    .foregroundColor(debug.hardwareFace.hidesVcmProjection ? theme.semanticWarningText : theme.textSecondary)
+                Text(verbatim: "VCM: \(levelCode(surface.level)) · \(surface.stripName.isEmpty ? "—" : surface.stripName)")
+                    .foregroundColor(surface.level == .controls ? theme.textSecondary : theme.brandPrimary)
+                Spacer(minLength: 0)
+                if surface.level != .controls {
+                    Button(language.text("Back to Controls", "ノブ面へ戻す", "Zurück zu Reglern")) {
+                        roto.setVcmLevel(.controls)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(LadylandFont.deskCaption)
+                    .foregroundColor(theme.brandPrimary)
+                }
+            }
+            .font(LadylandFont.logCompact)
+            .lineLimit(1)
+
+            HStack(spacing: CreoUITokens.spacingS) {
+                Text(verbatim: "RX#\(debug.rxEventCount) \(debug.lastRxSummary) [\(debug.lastRxHex)]")
+                Spacer(minLength: 0)
+                Text(verbatim: "TX#\(debug.txBatchCount) \(debug.lastTxSummary)")
+            }
+            .font(LadylandFont.logCompact.monospacedDigit())
+            .foregroundColor(theme.textTertiary)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            debug.hardwareFace.hidesVcmProjection ? theme.semanticWarningSubtle : theme.surfaceBgSubtle,
+            in: RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+    }
+
+    private func levelCode(_ level: RotoVcmLevel) -> String {
+        switch level {
+        case .controls: "Controls(P\(surface.page + 1))"
+        case .pages: "Pages(\(surface.windowIndex + 1)/\(surface.windowCount))"
+        case .tracks: "Tracks(\(surface.windowIndex + 1)/\(surface.windowCount))"
+        }
+    }
+
+    private func hardwareFaceWarning(_ face: RotoHardwareFace) -> String {
+        switch face {
+        case .mixTrackFocus:
+            language.text(
+                "ROTO is in Track Focus (VOLUME/PAN). Press FUNC on ROTO to return to MIX.",
+                "ROTO 本体が FUNC Focus（VOLUME/PAN）表示中です — 実機の FUNC をもう 1 回押すと MIX 面に戻ります。",
+                "ROTO zeigt Track Focus (VOLUME/PAN) — FUNC am Gerät drücken, um zu MIX zurückzukehren.")
+        case .transport:
+            language.text(
+                "ROTO is in TRANSPORT sub-mode. Press TRANSPORT on ROTO to return to MIX.",
+                "ROTO 本体が TRANSPORT 表示中です — 実機の ▶■ ボタンで MIX 面に戻ります。",
+                "ROTO zeigt TRANSPORT — Transport-Taste am Gerät drücken, um zu MIX zurückzukehren.")
+        case .plugin:
+            language.text(
+                "ROTO is in PLUGIN mode. Press MODE → MIX on ROTO to show VCM labels.",
+                "ROTO 本体が PLUGIN モードです — 実機の MODE → MIX で VCM 表示に戻ります。",
+                "ROTO ist im PLUGIN-Modus — MODE → MIX am Gerät wählen.")
+        case .waiting, .mixAll:
+            ""
+        }
     }
 
     private var navigation: some View {

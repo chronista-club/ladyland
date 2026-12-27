@@ -70,24 +70,53 @@ private func cc(_ number: UInt8, _ value: UInt8) -> [UInt8] {
     [RotoMixCC.dawMidiChannelStatus, number, value]
 }
 
-/// 常に 8 列へ揃える（余りは捨て、不足は空席）
+/// 항상 8 列へ揃える（余りは捨て、不足は空席）
 private func eightColumns(_ columns: [RotoMixColumnSpec]) -> [RotoMixColumnSpec] {
     (0..<RotoMixCC.columnCount).map { columns.indices.contains($0) ? columns[$0] : .empty }
 }
 
-/// 8 列ぶんの表示バッチ。`04`（列数）→ `05`（先頭）→ `07`×8 → `08`（確定）で 1 組
-public func encodeMixTrackBatch(_ columns: [RotoMixColumnSpec]) -> [[UInt8]] {
+/// 8 列ぶんの表示バッチ。`04`（仮想列数）→ `05`（仮想先頭）→ `07`×8 → `08`（確定）で 1 組。
+///
+/// 実機の MIX 面（`0C 01`）は `NUM_TRACKS == 8` だと「前後の窓が無い」とみなして物理 `◀ / ▶` を
+/// 沈黙させる。`canPrev / canNext` に応じて前後に 8 枠の仮想余白を宣言することで、MIX 面のまま
+/// `◀ / ▶` の押下（`02 0A 06 SET_FIRST_TRACK`）を受け取れる（ノブとボタンの CC 番号は常に物理 8 本固定）。
+public func encodeMixTrackBatch(
+    _ columns: [RotoMixColumnSpec], canPrev: Bool = false, canNext: Bool = false
+) -> [[UInt8]] {
+    let firstTrack = canPrev ? RotoMixCC.columnCount : 0
+    let numTracks = firstTrack + RotoMixCC.columnCount + (canNext ? RotoMixCC.columnCount : 0)
     var batch = [
-        Roto.frame(0x0A, 0x04, [0x00, UInt8(RotoMixCC.columnCount)]),
-        Roto.frame(0x0A, 0x05, [0x00, 0x00]),
+        Roto.frame(0x0A, 0x04, [0x00, UInt8(numTracks)]),
+        Roto.frame(0x0A, 0x05, [0x00, UInt8(firstTrack)]),
     ]
     for (index, column) in eightColumns(columns).enumerated() {
         let header = column.header
         batch.append(Roto.frame(
-            0x0A, 0x07, [0x00, UInt8(index)] + header.name13 + [header.colorIndex & 0x7F, 0x00]))
+            0x0A, 0x07, [0x00, UInt8(firstTrack + index)] + header.name13 + [header.colorIndex & 0x7F, 0x00]))
     }
     batch.append(Roto.frame(0x0A, 0x08))
     return batch
+}
+
+/// 実機本体がいま表示している面（`0A 07` の投影が見えているかどうかの診断用）
+public enum RotoHardwareFace: String, Equatable, Sendable {
+    case waiting = "Handshake…"
+    /// `0C 01`: 通常の MIX 面（VCM の 8 枚 LCD 投影が表示される）
+    case mixAll = "MIX (0C 01)"
+    /// `0C 02`: `FUNC` 押下による単一トラック Focus 面（本体が `VOLUME / PAN` を固定表示する）
+    case mixTrackFocus = "FUNC Focus (0C 02)"
+    /// `0A 0A`: `TRANSPORT` サブモード（本体が `PLAY / STOP` 等を表示する）
+    case transport = "TRANSPORT (0A 0A)"
+    /// `0B 01`: `PLUGIN` 面
+    case plugin = "PLUGIN (0B 01)"
+
+    /// ROTO 本体側の固定画面が `02 0A 07` の LCD 投影を覆い隠しているか
+    public var hidesVcmProjection: Bool {
+        switch self {
+        case .mixTrackFocus, .transport, .plugin: true
+        case .waiting, .mixAll: false
+        }
+    }
 }
 
 /// DAW/MIX モードの実機から届く操作
@@ -96,6 +125,8 @@ public enum RotoMixInputEvent: Equatable, Sendable {
     case protocolHandshake
     /// MIX 面に入った・入り直した（次の投影で全部塗り直す）
     case modeReady
+    /// `◀ + ▶` 同時押し（`02 0C 05`）— MIX 面のまま VCM 階層を巡回する
+    case cycleLevel
     case knobTurn(slot: Int, norm: Double)
     case knobTouch(slot: Int, pressed: Bool)
     case trackButton(slot: Int, pressed: Bool)
@@ -112,6 +143,14 @@ public struct RotoMixProjector: Sendable {
     private static let ping = Roto.frame(0x0A, 0x03, [0x02])
     /// hello に添える VU しきい値。⚠️ `Roto.meterThreshold`（Logic 経路）とは値が違う
     private static let meterThreshold = Roto.frame(0x0C, 0x0B, [0x2F, 0x73])
+    /// `0A 0A`（TRANSPORT 状態要求）への定型 8 byte 応答（未応答だと実機が応答待ちで詰まる）
+    private static let transportStatusIdle = Roto.frame(0x0A, 0x0B, [UInt8](repeating: 0, count: 8))
+
+    private struct BatchKey: Equatable {
+        let headers: [RotoMixHeader]
+        let canPrev: Bool
+        let canNext: Bool
+    }
 
     private static func perColumn<T>(_ value: T) -> [T] {
         Array(repeating: value, count: RotoMixCC.columnCount)
@@ -119,7 +158,9 @@ public struct RotoMixProjector: Sendable {
 
     private var handshakeSent = false
     public private(set) var isInitialized = false
-    private var lastHeaders: [RotoMixHeader]?
+    public private(set) var hardwareFace: RotoHardwareFace = .waiting
+    private var lastBatch: BatchKey?
+    private var lastFirstTrack = 0
     private var lastMotor14: [UInt16?] = perColumn(nil)
     private var lastTrackLEDs: [Bool?] = perColumn(nil)
     private var lastTransportLEDs: [Bool?] = perColumn(nil)
@@ -132,7 +173,7 @@ public struct RotoMixProjector: Sendable {
 
     /// 実機が表示を捨てたので、次は全部送り直す
     public mutating func invalidateProjectionCache() {
-        lastHeaders = nil
+        lastBatch = nil
         lastMotor14 = Self.perColumn(nil)
         lastTrackLEDs = Self.perColumn(nil)
         lastTransportLEDs = Self.perColumn(nil)
@@ -163,9 +204,37 @@ public struct RotoMixProjector: Sendable {
             return ([Self.ping, Self.meterThreshold], .protocolHandshake)
         case (0x0A, 0x0C):
             return ([Roto.inquiryReply], .protocolHandshake)
-        case (0x0A, 0x0E), (0x0C, 0x01), (0x0C, 0x02):
+        case (0x0A, 0x0A):
+            hardwareFace = .transport
+            return ([Self.transportStatusIdle], nil)
+        case (0x0A, 0x0E):
             assumeReady()
             return ([], .modeReady)
+        case (0x0C, 0x01):
+            hardwareFace = .mixAll
+            assumeReady()
+            return ([], .modeReady)
+        case (0x0C, 0x02):
+            hardwareFace = .mixTrackFocus
+            assumeReady()
+            return ([], .modeReady)
+        case (0x0B, 0x01):
+            hardwareFace = .plugin
+            return ([], nil)
+        case (0x0A, 0x06) where bytes.count >= 10:
+            let requested = Int(bytes[7] & 0x7F) << 7 | Int(bytes[8] & 0x7F)
+            let previous = lastFirstTrack
+            assumeReady()
+            guard requested != previous else { return ([], .modeReady) }
+            return ([], .stepArrow(delta: requested > previous ? 1 : -1))
+        case (0x0A, 0x14):
+            return ([], .stepArrow(delta: -1))
+        case (0x0A, 0x15):
+            return ([], .stepArrow(delta: 1))
+        case (0x0C, 0x05):
+            hardwareFace = .mixAll
+            assumeReady()
+            return ([], .cycleLevel)
         default:
             return ([], nil)
         }
@@ -226,10 +295,11 @@ public struct RotoMixProjector: Sendable {
         var sysEx: [[UInt8]] = []
         var raw: [[UInt8]] = []
 
-        let headers = columns.map(\.header)
-        if lastHeaders != headers {
-            sysEx = encodeMixTrackBatch(columns)
-            lastHeaders = headers
+        let batchKey = BatchKey(headers: columns.map(\.header), canPrev: canPrev, canNext: canNext)
+        if lastBatch != batchKey {
+            sysEx = encodeMixTrackBatch(columns, canPrev: canPrev, canNext: canNext)
+            lastBatch = batchKey
+            lastFirstTrack = canPrev ? RotoMixCC.columnCount : 0
             // 列の意味が変わった = 値が同じでも置き直す
             lastMotor14 = Self.perColumn(nil)
             lastTrackLEDs = Self.perColumn(nil)
@@ -272,58 +342,31 @@ public struct RotoMixProjector: Sendable {
 }
 
 public enum PadGesture: Equatable, Sendable {
-    case tap, doubleTap, hold
+    case tap, doubleTap
 }
 
-/// 8 ボタンの Tap / DoubleTap / Hold。Tap は 2 打目を待たずに離した瞬間に出す
+/// 8 ボタンの Tap / DoubleTap。
+///
+/// ⚠️ 実機 FW 3.3.0（DAW Type 2）の MIX 8 ボタン（`BF 14..1B`）は**押下時に `7F` を 1 通送るだけで、
+/// 離したときの `00` を一切送らない**（実測 2026-12-27、`roto-io.1.jsonl` 全 29 打鍵で確認）。
+/// `00` 待ちや長押しタイマーを置くと 1 打目で永久に詰まるため、押下エッジ（`pressed == true`）で即発火し、
+/// 260ms 以内の 2 打目を `DoubleTap` とする（`00` が届くテスト環境でも無視して同じ挙動になる）。
 public struct PadGestureTracker: Sendable {
-    public static let holdSeconds: TimeInterval = 0.3
     public static let doubleTapSeconds: TimeInterval = 0.26
 
-    private struct Slot {
-        var pressedAt: TimeInterval?
-        var holdEmitted = false
-        var lastTapAt: TimeInterval?
-    }
-    private var slots = [Slot](repeating: Slot(), count: RotoMixCC.columnCount)
+    private var lastTapAt: [TimeInterval?] = Array(repeating: nil, count: RotoMixCC.columnCount)
 
     public init() {}
 
     public mutating func reset() { self = Self() }
 
     public mutating func onButton(slot: Int, pressed: Bool, now: TimeInterval) -> PadGesture? {
-        guard slots.indices.contains(slot) else { return nil }
-        if pressed {
-            if slots[slot].pressedAt == nil {
-                slots[slot].pressedAt = now
-                slots[slot].holdEmitted = false
-            }
-            return nil
+        guard lastTapAt.indices.contains(slot), pressed else { return nil }
+        if let previous = lastTapAt[slot], now <= previous + Self.doubleTapSeconds {
+            lastTapAt[slot] = nil
+            return .doubleTap
         }
-        guard let pressedAt = slots[slot].pressedAt else { return nil }
-        slots[slot].pressedAt = nil
-        let lastTapAt = slots[slot].lastTapAt
-        slots[slot].lastTapAt = nil
-        if slots[slot].holdEmitted { return nil }
-        if now >= pressedAt + Self.holdSeconds { return .hold }
-        if let lastTapAt, now <= lastTapAt + Self.doubleTapSeconds { return .doubleTap }
-        slots[slot].lastTapAt = now
+        lastTapAt[slot] = now
         return .tap
-    }
-
-    /// 押し続けて Hold に達したボタン（1 回の押下で 1 度だけ）
-    public mutating func pollHolds(now: TimeInterval) -> [Int] {
-        slots.indices.filter { index in
-            guard let pressedAt = slots[index].pressedAt, !slots[index].holdEmitted,
-                  now >= pressedAt + Self.holdSeconds else { return false }
-            slots[index].holdEmitted = true
-            slots[index].lastTapAt = nil
-            return true
-        }
-    }
-
-    /// 次に Hold へ達する時刻。nil ならタイマー不要
-    public var nextHoldDeadline: TimeInterval? {
-        slots.compactMap { $0.holdEmitted ? nil : $0.pressedAt.map { $0 + Self.holdSeconds } }.min()
     }
 }
