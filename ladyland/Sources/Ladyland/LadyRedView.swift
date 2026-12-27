@@ -96,6 +96,25 @@ enum LadyRedKnobMath {
     }
 }
 
+/// SLOTS [●|A] の 2 ボタン操作（左 LED = 重ね発音トグル、右 文字 = 編集切替・再クリックで発音トグル）
+enum LadyRedSlotAction: Equatable {
+    case toggleLayer(Int)
+    case selectOrToggle(Int)
+
+    static func apply(_ action: Self, to synth: LadyRed) {
+        switch action {
+        case .toggleLayer(let slot):
+            synth.setSlotEnabled(slot, !synth.isSlotEnabled(slot))
+        case .selectOrToggle(let slot):
+            if synth.focusedSlot == slot {
+                synth.setSlotEnabled(slot, !synth.isSlotEnabled(slot))
+            } else {
+                synth.setFocusedSlot(slot)
+            }
+        }
+    }
+}
+
 struct LadyRedView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
@@ -103,12 +122,7 @@ struct LadyRedView: View {
     @State private var snap = LadyRedSnapshot()
     /// アーム中の Morph ソース。ノブのドラッグが Δ の編集になる
     @State private var armed: LadyRedMorphSource?
-    /// 文字を出すか。隠しても枠は残すので、ノブの位置は動かない
-    @AppStorage(LadyRedView.showLabelsStorageKey) private var showLabels = true
-    @State private var glow = LadyRedTouchGlow()
     private let poll = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
-
-    static let showLabelsStorageKey = "ladyland.ladyRed.showLabels"
 
     init(synth: LadyRed, armed: LadyRedMorphSource? = nil) {
         self.synth = synth
@@ -131,13 +145,8 @@ struct LadyRedView: View {
 
     private func refresh() {
         let next = LadyRedSnapshot(synth)
-        var lit = glow
-        lit.observe(from: snap, to: next, at: ProcessInfo.processInfo.systemUptime)
-        if lit != glow { glow = lit }
         if next != snap { snap = next }
     }
-    /// 常に出ている文字。隠すときも場所は空けておく
-    private func caption(_ text: some View) -> some View { text.opacity(showLabels ? 1 : 0) }
     private func edit(_ change: () -> Void) { change(); refresh() }
 
     private var panel: some View {
@@ -163,7 +172,7 @@ struct LadyRedView: View {
             Capsule().fill(RedInk.crimson).frame(width: 5, height: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text("LADY RED").font(.system(size: 17, weight: .heavy)).tracking(1.5).foregroundColor(theme.textPrimary)
-                caption(Text("4-SLOT ANALOG · FM · WAVETABLE").font(LadylandFont.chip).foregroundColor(theme.textTertiary))
+                Text("4-SLOT ANALOG · FM · WAVETABLE").font(LadylandFont.chip).foregroundColor(theme.textTertiary)
             }
             .fixedSize()
             Text(LadyRedPreset.factory[snap.preset].name).font(LadylandFont.deskCaption).lineLimit(1)
@@ -177,62 +186,86 @@ struct LadyRedView: View {
                         .action(preset.name, checked: index == snap.preset) { edit { synth.applyPreset(index) } }
                     }
                 }
-            caption(VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(String(format: "%.1f kHz", snap.rate / 1000))
                 Text(language.text("\(snap.live.activeVoices) voices", "\(snap.live.activeVoices) ボイス",
                                    "\(snap.live.activeVoices) Stimmen"))
-            })
+            }
             .font(LadylandFont.chip.monospacedDigit())
             .foregroundColor(theme.textSecondary)
             .frame(width: 58, alignment: .leading)
             Spacer(minLength: 0)
-            caption(Text("SLOTS").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary).fixedSize())
+            Text("SLOTS").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary).fixedSize()
             HStack(spacing: 5) { ForEach(0..<LadyRed.slotCount, id: \.self, content: slotButton) }
-            Toggle(isOn: $showLabels) {
-                Label(language.text("Text", "テキスト", "Text"), systemImage: "textformat")
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .fixedSize()
-            .help(language.text("Show / hide the panel text without shifting layout. Hidden, only the knob you touch shows its value",
-                                "パネルの文字を表示 / 非表示（要素の位置は変わりません）。隠すと、触ったノブの値だけが浮かびます",
-                                "Text ein- / ausblenden ohne Layout-Verschiebung. Ausgeblendet zeigt nur der berührte Regler seinen Wert"))
         }
         .frame(height: 36)
     }
 
     private func slotButton(_ slot: Int) -> some View {
         let focused = snap.focus == slot, on = snap.enabled[slot], name = Self.slotNames[slot]
+        let onlyActive = on && snap.enabled.filter { $0 }.count == 1
+        let shape = RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
         return HStack(spacing: 0) {
-            Button { edit { synth.setSlotEnabled(slot, !on) } } label: {
-                Circle()
-                    .fill(on ? RedInk.bright : .clear)
-                    .overlay(Circle().strokeBorder(on ? RedInk.bright : theme.textTertiary, lineWidth: 1))
-                    .shadow(color: on ? RedInk.bright.opacity(0.7) : .clear, radius: 3)
-                    .frame(width: 9, height: 9)
-                    .frame(width: 24, height: 30)
-                    .contentShape(Rectangle())
+            Button { edit { LadyRedSlotAction.apply(.toggleLayer(slot), to: synth) } } label: {
+                ZStack {
+                    focused && on ? RedInk.crimson.opacity(0.65) : theme.surfaceBgEmphasis
+                    Circle()
+                        .fill(on ? RedInk.bright : theme.surfaceBgBase)
+                        .overlay(Circle().strokeBorder(on ? .white.opacity(0.85) : theme.textTertiary, lineWidth: 1.2))
+                        .shadow(color: on ? RedInk.bright.opacity(0.75) : .clear, radius: 3)
+                        .frame(width: 10, height: 10)
+                }
+                .frame(width: 26, height: 30)
+                .contentShape(Rectangle())
             }
-            .help(language.text("Layer slot \(name) on / off (one slot always stays on)",
-                                "Slot \(name) を重ねる / 外す（最後の 1 枚は残る）",
-                                "Slot \(name) ein- / ausschalten (ein Slot bleibt immer an)"))
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .help(onlyActive
+                ? language.text("Slot \(name) stays on (turn on another slot first to mute it)",
+                                "Slot \(name) は最後の 1 枚のため ON 固定（他の Slot を ON にすると外せます）",
+                                "Slot \(name) bleibt aktiv (zuerst anderen Slot einschalten)")
+                : language.text("Layer slot \(name) on / off",
+                                "Slot \(name) の重ね発音 ON / OFF",
+                                "Slot \(name) Ebene ein / aus"))
             .accessibilityLabel(language.text("Slot \(name) layer", "Slot \(name) の発音", "Slot \(name) Ebene"))
             .accessibilityAddTraits(on ? .isSelected : [])
-            Button { edit { synth.setFocusedSlot(slot) } } label: {
-                Text(name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(focused ? .white : on ? theme.textPrimary : theme.textTertiary)
-                    .frame(width: 26, height: 30, alignment: .leading)
-                    .contentShape(Rectangle())
+
+            Rectangle()
+                .fill(focused ? RedInk.bright.opacity(0.45) : theme.surfaceBorderSubtle)
+                .frame(width: 1, height: 30)
+                .allowsHitTesting(false)
+
+            Button { edit { LadyRedSlotAction.apply(.selectOrToggle(slot), to: synth) } } label: {
+                ZStack {
+                    focused
+                        ? (on ? RedInk.crimson.opacity(0.9) : RedInk.crimson.opacity(0.22))
+                        : (on ? theme.surfaceSurface : theme.surfaceBgEmphasis)
+                    Text(name)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(focused ? .white : (on ? theme.textPrimary : theme.textTertiary))
+                }
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
             }
-            .help(language.text("Edit slot \(name): \(snap.labels[slot])", "Slot \(name) を編集: \(snap.labels[slot])",
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .help(focused
+                ? language.text("Slot \(name) (\(snap.labels[slot])) — click again to toggle layer on / off",
+                                "Slot \(name)（\(snap.labels[slot])）編集中 — もう一度押すと発音 ON / OFF",
+                                "Slot \(name) (\(snap.labels[slot])) — erneut klicken für Ebene ein / aus")
+                : language.text("Edit slot \(name): \(snap.labels[slot])",
+                                "Slot \(name) を編集: \(snap.labels[slot])",
                                 "Slot \(name) bearbeiten: \(snap.labels[slot])"))
             .accessibilityLabel(language.text("Edit slot \(name)", "Slot \(name) を編集", "Slot \(name) bearbeiten"))
             .accessibilityAddTraits(focused ? .isSelected : [])
         }
-        .buttonStyle(.plain)
-        .background(focused ? RedInk.crimson.opacity(0.85) : theme.surfaceBgEmphasis,
-                    in: RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                focused ? RedInk.bright : (on ? RedInk.crimson.opacity(0.5) : theme.surfaceBorderSubtle),
+                lineWidth: focused ? 1.5 : 1)
+                .allowsHitTesting(false)
+        )
     }
     private static let slotNames = ["A", "B", "C", "D"]
 
@@ -246,7 +279,7 @@ struct LadyRedView: View {
 
     private var morphBar: some View {
         HStack(spacing: 6) {
-            caption(Text("MORPH ASSIGN:").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary))
+            Text("MORPH ASSIGN:").font(LadylandFont.chipBold).foregroundColor(theme.textTertiary)
             ForEach(LadyRedMorphSource.allCases, id: \.self) { source in
                 let active = armed == source, ink = RedInk.source(source)
                 Button { armed = active ? nil : source } label: {
@@ -270,7 +303,7 @@ struct LadyRedView: View {
             } ?? "")
             .font(LadylandFont.chip).foregroundColor(theme.textSecondary).lineLimit(1)
             Spacer(minLength: 0)
-            caption(Text("Wheel").font(LadylandFont.chip).foregroundColor(theme.textSecondary))
+            Text("Wheel").font(LadylandFont.chip).foregroundColor(theme.textSecondary)
             Slider(value: Binding(get: { snap.live.wheel }, set: { value in edit { synth.setWheel(value) } }), in: 0...1)
                 .controlSize(.mini)
                 .tint(RedInk.source(.wheel))
@@ -398,7 +431,7 @@ struct LadyRedView: View {
             EnvelopeShape(a: snap.base(.aAttack), d: snap.base(.aDecay), s: snap.base(.aSustain), r: snap.base(.aRelease))
                 .stroke(RedInk.bright, lineWidth: 1.5).frame(height: 24)
             HStack(spacing: 6) {
-                caption(Text(language.text("OCTAVE", "オクターブ", "OKTAVE")).font(LadylandFont.chip).foregroundColor(theme.textTertiary))
+                Text(language.text("OCTAVE", "オクターブ", "OKTAVE")).font(LadylandFont.chip).foregroundColor(theme.textTertiary)
                 chips(.slotOctave, ["-2", "-1", "0", "+1", "+2"])
             }
         }
@@ -407,11 +440,11 @@ struct LadyRedView: View {
     private func module(_ title: String, trailing: String = "", width: CGFloat?,
                         @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            caption(HStack {
+            HStack {
                 Text(title).foregroundColor(theme.textSecondary)
                 Spacer(minLength: 4)
                 Text(trailing).foregroundColor(RedInk.bright)
-            })
+            }
             .font(LadylandFont.chipBold).lineLimit(1)
             content()
         }
@@ -426,8 +459,7 @@ struct LadyRedView: View {
     // MARK: - 部品
 
     private func knob(_ id: LadyRedParameter, _ title: String, size: CGFloat = 38) -> some View {
-        LadyRedKnob(id: id, title: title, size: size, snap: snap, armed: armed,
-                    showsText: showLabels || glow.isLit(id)) { value in
+        LadyRedKnob(id: id, title: title, size: size, snap: snap, armed: armed) { value in
             edit {
                 if let armed { synth.setMorph(armed, id, Float(value)) } else { synth.setValue(id, id.physical(value)) }
             }
@@ -493,14 +525,11 @@ private struct LadyRedKnob: View {
     let size: CGFloat
     let snap: LadyRedSnapshot
     let armed: LadyRedMorphSource?
-    /// 文字を常に出す設定か、いま動いたばかりか。false でも、触っている間は出る
-    let showsText: Bool
     /// 通常は正規化値（0…1）、アーム中は Δ（-1…+1）
     let change: (Double) -> Void
     let reset: () -> Void
     /// 掴んだ位置・そのときの値・そのときのアーム
     @State private var drag: (origin: CGPoint, start: Double)?
-    @State private var hovering = false
 
     private var current: Double { armed.map { snap.delta($0, id) } ?? snap.base(id) }
     private var range: ClosedRange<Double> { armed == nil ? 0...1 : -1...1 }
@@ -511,24 +540,19 @@ private struct LadyRedKnob: View {
     }
 
     var body: some View {
-        let visible = showsText || hovering || drag != nil
         VStack(spacing: 1) {
             HStack(spacing: 3) {
                 if id.isFace { Text("P1").font(.system(size: 7, weight: .bold)).foregroundColor(RedInk.bright.opacity(0.8)) }
                 Text(title).font(LadylandFont.chipHeading).foregroundColor(theme.textSecondary)
             }
             .lineLimit(1).fixedSize()
-            .opacity(visible ? 1 : 0)
             Canvas { context, area in draw(&context, area) }
                 .frame(width: size + 10, height: size + 6)
             Text(readout)
                 .font(LadylandFont.chip.monospacedDigit())
                 .foregroundColor(armed.map { snap.delta($0, id) == 0 ? theme.textTertiary : RedInk.source($0) } ?? theme.textPrimary)
                 .lineLimit(1).fixedSize()
-                .opacity(visible ? 1 : 0)
         }
-        .animation(.easeOut(duration: 0.15), value: visible)
-        .onHover { hovering = $0 }
         .frame(minWidth: 0, maxWidth: .infinity)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 1)

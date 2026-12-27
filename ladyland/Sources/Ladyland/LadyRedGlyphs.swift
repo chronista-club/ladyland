@@ -1,4 +1,4 @@
-//! Lady Red の線アイコン（波形・フィルター）と、文字を隠したときに浮かぶ表示の規則。
+//! Lady Red の線アイコン（波形・フィルター）。
 
 import SwiftUI
 
@@ -82,28 +82,5 @@ enum LadyRedGlyph: Shape, CaseIterable {
         case .bandpass: return curve { 0.05 + 0.9 * bump($0) }
         case .notch: return curve { 0.85 - 0.85 * bump($0) }
         }
-    }
-}
-
-/// 文字を隠した画面で、いま動いたノブの名前と値だけを浮かべる（純関数。時刻は呼び手が渡す）
-struct LadyRedTouchGlow: Equatable {
-    /// 最後に動いてから消えるまで（秒）
-    static let hold = 1.2
-    /// 1 コマでこれより多く動いたら、演奏ではなく音色の入れ替え（ROTO の 1 面 = 8 本）
-    static let handful = 8
-    private var movedAt: [LadyRedParameter: Double] = [:]
-
-    func isLit(_ id: LadyRedParameter) -> Bool { movedAt[id] != nil }
-
-    mutating func observe(from old: LadyRedSnapshot, to new: LadyRedSnapshot, at now: Double) {
-        movedAt = movedAt.filter { now - $0.value < Self.hold }
-        // Slot・プリセットの切替は全部の値が入れ替わるだけで、誰もノブを触っていない
-        guard old.focus == new.focus, old.preset == new.preset else { movedAt = [:]; return }
-        let moved = LadyRedParameter.allCases.filter { id in
-            !id.isDiscrete && (old.value(id) != new.value(id)
-                || LadyRedMorphSource.allCases.contains { old.delta($0, id) != new.delta($0, id) })
-        }
-        guard moved.count <= Self.handful else { return }
-        for id in moved { movedAt[id] = now }
     }
 }
