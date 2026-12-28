@@ -56,6 +56,13 @@ final class AppState: ObservableObject {
     /// Workspace の世代（切替・セッション復元のたびに進む）。`await` を挟むラック変更は開始時の世代を控え、
     /// 復帰時に変わっていたらラックにも保存にも触れずに戻る（Santa R1 F2）
     private(set) var workspaceGeneration: UInt64 = 0
+    /// Workspace 配下の Produce マルチセッション帳（`Session 1` / `Session 2` … — design/24）
+    @Published private(set) var produceSessions = ProduceSessionBook()
+    /// Produce ステージ中央の表示モード（X-Touch の Stems 直結バンク切替と連動）
+    @Published private(set) var produceCenterMode: ProduceCenterMode = .stems
+    private var pendingProduceSessionsBootstrap = false
+    /// `applyProduceSessionToLiveRack` が非同期マウント中のトラック集合（`×` 削除席と区別して温存するため）
+    private var pendingProduceMountTracks: Set<Int> = []
     /// `.lldata` の部分ロードを適用中（その間は Workspace を切り替えさせない — Santa R2-3）
     @Published private(set) var isApplyingSnapshot = false
     /// ユーザーが空席を明示的に選んだか。false の間、選択中の空席は Compose の演者 / 左リストに出さない
@@ -83,12 +90,27 @@ final class AppState: ObservableObject {
     let thumbnails = PluginThumbnailStore()
     let midiUse = MIDIUseSession()
     lazy var rotoSetupSync = RotoSetupSync(session: midiUse)
-    lazy var xtouch = XTouchController(
-        rack: rack,
-        onSelect: { [weak self] in self?.select($0) },
-        onSelectBus: { [weak self] in self?.selectBus($0) },
-        onChange: { [weak self] in self?.scheduleAutosave() }
-    )
+    lazy var xtouch: XTouchController = {
+        let controller = XTouchController(
+            rack: rack,
+            onSelect: { [weak self] in self?.select($0) },
+            onSelectBus: { [weak self] in self?.selectBus($0) },
+            onChange: { [weak self] in
+                self?.objectWillChange.send()
+                self?.scheduleAutosave()
+            }
+        )
+        controller.transportStateProvider = { [weak self] in
+            guard let self else { return (false, false) }
+            let playing = self.isTransportPlaying
+            let cycle = self.rack.stemTransport.loopEnabled && self.rack.stemTransport.loopRange != nil
+            return (playing, cycle)
+        }
+        controller.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        return controller
+    }()
     lazy var ledBus = LedBus(sender: LnxLedSender(session: midiUse))
     /// ROTO-CONTROL projector 常駐（push 型。docs/roto-control/protocol.md）
     let roto = RotoService()
@@ -675,6 +697,7 @@ final class AppState: ObservableObject {
         let enter = DispatchTime.now().uptimeNanoseconds
         lastSaveAttempt = Date()
         guard autosaveReady, let database else { return }
+        syncActiveProduceSessionFromLiveRack()
         switch refresh {
         case .none: break
         case .all: rack.refreshAllStateCaches()
@@ -699,6 +722,7 @@ final class AppState: ObservableObject {
         snapshot.tempoSync = tempoSyncEnabled
         snapshot.drumOrbits = drumOrbits.bank.persistedJSON
         snapshot.internalBPM = internalBPM
+        snapshot.produceSessions = produceSessions.persistedJSON
 
         let slotCount = snapshot.slots.count
         let start = enter
@@ -872,8 +896,7 @@ final class AppState: ObservableObject {
             let input = MIDIInput(router: router, access: midiUse.access)
             input.onXTouch = { [weak self] status, a, b in
                 guard let event = XTouchMCU.decode(status, a, b) else { return }
-                if case let .transport(action) = event { self?.transport(action) }
-                else { self?.xtouch.handle(event) }
+                self?.handleXTouch(event)
             }
             try input.start()
             midi = input
@@ -1286,6 +1309,7 @@ final class AppState: ObservableObject {
         let snapshot = try database.load()
         self.database = database
         workspaceGeneration &+= 1
+        pendingProduceMountTracks.removeAll()
         autosaveReady = false
         canLoadStarterSet = false
         // Workspace の置き場（Story / Bounces / Samples）をアクティブ Workspace へ向ける（design/22）
@@ -1304,6 +1328,7 @@ final class AppState: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 await rack.restore(from: snapshot, replacingAllSlots: true)
                 guard !Task.isCancelled else { return }
+                finalizeRestoredProduceSessions()
                 applyWorkspaceSamplerDirectories()
                 updateRouting()
                 // 復元が終わってから常時保存を解禁 — 復元途中の
@@ -1314,19 +1339,26 @@ final class AppState: ObservableObject {
                 hasExplicitEmptySelection = false
                 pruneComposeFocusTabs()
                 refreshFocusPane(afterDebounce: false)
+                refreshXTouchProduceFocus()
             }
             return restoreTask
         } else if automaticallyLoadsStarterSet {
+            produceSessions = ProduceSessionBook()
+            pendingProduceSessionsBootstrap = false
             isLoadingStarterSet = true
             restoreTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await applyStarterSet(replacingStory: false)
                 canLoadStarterSet = true
+                refreshXTouchProduceFocus()
             }
             return restoreTask
         } else {
+            produceSessions = ProduceSessionBook()
+            pendingProduceSessionsBootstrap = false
             autosaveReady = true
             canLoadStarterSet = true
+            refreshXTouchProduceFocus()
             return nil
         }
     }
@@ -1370,6 +1402,13 @@ final class AppState: ObservableObject {
         }
         tempoSyncEnabled = snapshot.tempoSync ?? true
         drumOrbits.restore(DrumOrbitBank.decode(json: snapshot.drumOrbits) ?? DrumOrbitBank())
+        if let restoredSessions = ProduceSessionBook.decode(json: snapshot.produceSessions) {
+            produceSessions = restoredSessions
+            pendingProduceSessionsBootstrap = false
+        } else {
+            produceSessions = ProduceSessionBook()
+            pendingProduceSessionsBootstrap = true
+        }
         // 鍵盤 2 / MiniLab / シンセ入力 1 の固定（nil = 選択に追従）
         secondKeyboardSlot = snapshot.secondKeyboardSlot
         miniLabSlot = snapshot.miniLabSlot
@@ -1682,6 +1721,7 @@ final class AppState: ObservableObject {
     /// 今の姿は draft として棚に残るので、タイルメニューから着せ直せる。
     /// 席の属性（色・名前・既定・席色）は席に残る
     func unload(_ slot: InstrumentSlot) {
+        pendingProduceMountTracks.remove(slot.index)
         guard !slot.allNodes.isEmpty else { return }
         // 差し替えと同じ作法: 死んだ view を残さない
         for node in slot.allNodes {
@@ -1721,12 +1761,15 @@ final class AppState: ObservableObject {
 
     /// トラックを空にしてリストから外す（スタックは棚に残る・パート指定と名前も外す）
     func clearTrack(_ slot: InstrumentSlot) {
+        pendingProduceMountTracks.remove(slot.index)
         unload(slot)
         slot.explicitPart = nil
         slot.customName = nil
         if lastDrumTrackIndex == slot.index { lastDrumTrackIndex = nil }
         moveFocus(awayFrom: slot)
         updateRouting()  // ドラムの演奏先・横取り集合を外した席から外す
+        syncActiveProduceSessionFromLiveRack()
+        refreshXTouchProduceFocus()
         objectWillChange.send()
         scheduleAutosave()
     }
@@ -1857,6 +1900,7 @@ final class AppState: ObservableObject {
     /// ROTO MIXER 冊のボタンからの変更は RotoService 側で保存まで走る）
     func toggleMute(_ slot: InstrumentSlot) {
         slot.mute.toggle()
+        xtouch.onChange()
         scheduleAutosave()  // [常時保存 25] ミュート（UI から）
     }
 
@@ -2423,17 +2467,23 @@ final class AppState: ObservableObject {
         scheduleAutosave()
     }
 
-    /// 複数音声 / 動画ファイル（またはフォルダ）を空きトラックへ `Lady Tape` として一括装填する（design/24）
+    /// 複数音声 / 動画ファイル（またはフォルダ）を空リール `Lady Tape` 卓席 → 空きトラックの順へ一括装填する（design/24）
     @discardableResult
     func importStems(urls: [URL]) async -> [Int] {
         let wsGen = workspaceGeneration
         let rackGen = rack.contentGeneration
         let collected = StemBulkImporter.collectSupportedURLs(from: urls)
         guard !collected.isEmpty else { return [] }
+        let reusableTapeIndices = rack.slots.compactMap { slot -> Int? in
+            guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { return nil }
+            let snap = tape.snapshot()
+            return (snap.sourceURL == nil && !snap.isLoading) ? slot.index : nil
+        }
         let occupied = Set(rack.slots.filter(Self.isActiveTrack).map(\.index))
         let assignments = StemBulkImporter.plan(
             urls: collected,
             occupiedTrackIndices: occupied,
+            reusableTapeTrackIndices: reusableTapeIndices,
             maxTracks: InstrumentRack.trackCount
         )
         guard !assignments.isEmpty else { return [] }
@@ -2444,7 +2494,10 @@ final class AppState: ObservableObject {
                 return loadedIndices
             }
             let slot = rack.slots[item.trackIndex]
-            guard await loadInstrument(LadyTape.catalogEntry, into: slot) else { continue }
+            let reusedExistingTape = (slot.audioUnit?.auAudioUnit is LadyTape)
+            if !reusedExistingTape {
+                guard await loadInstrument(LadyTape.catalogEntry, into: slot) else { continue }
+            }
             guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen,
                   let tape = slot.audioUnit?.auAudioUnit as? LadyTape
             else {
@@ -2462,7 +2515,11 @@ final class AppState: ObservableObject {
             } catch {
                 NSLog("tape: ⚠️ %@ の読み込みに失敗 — %@", item.url.lastPathComponent, error.localizedDescription)
                 if workspaceGeneration == wsGen, rack.contentGeneration == rackGen {
-                    clearTrack(slot)
+                    if reusedExistingTape {
+                        tape.unloadFile()
+                    } else {
+                        clearTrack(slot)
+                    }
                 }
             }
         }
@@ -2472,9 +2529,303 @@ final class AppState: ObservableObject {
         if let first = loadedIndices.first {
             select(first)
         }
+        syncActiveProduceSessionFromLiveRack()
+        refreshXTouchProduceFocus()
         objectWillChange.send()
         saveRack(refresh: .all)
         return loadedIndices
+    }
+
+    // MARK: - Produce マルチセッション & X-Touch 連動（design/24）
+
+    func setProduceCenterMode(_ mode: ProduceCenterMode) {
+        guard produceCenterMode != mode else {
+            refreshXTouchProduceFocus()
+            return
+        }
+        produceCenterMode = mode
+        refreshXTouchProduceFocus()
+    }
+
+    /// `Produce`（`Stems` 面）に居て装填済みステムが 1 本以上ある間、X-Touch の Ch 1〜8 をステム列へ 1:1 直結する
+    func refreshXTouchProduceFocus() {
+        let shouldFocus = windowPlacement.stageShell.workspaceTab == .produce
+            && produceCenterMode == .stems
+            && !rack.loadedStemSlots.isEmpty
+        xtouch.setProduceStemsActive(shouldFocus)
+    }
+
+    /// X-Touch（Mackie Control）からの受信イベントを統合処理する（Transport / Cycle / Jog / ミキサーストリップ）
+    func handleXTouch(_ event: XTouchMCU.Event) {
+        switch event {
+        case let .fader(ch, val):
+            debugLog.append(String(format: "xtouch: fader ch=%d val=%.2f", ch + 1, val), collapseKey: "xtouch.fader.\(ch)", kind: .midi)
+            xtouch.handle(event)
+        case let .pan(ch, delta):
+            debugLog.append("xtouch: pan ch=\(ch + 1) delta=\(delta)", collapseKey: "xtouch.pan.\(ch)", kind: .midi)
+            xtouch.handle(event)
+        case let .jog(delta):
+            debugLog.append("xtouch: jog delta=\(delta)", collapseKey: "xtouch.jog", kind: .midi)
+            let maxTimeline = max(30.0, rack.maxStemTimelineSeconds + 2.0)
+            let next = min(maxTimeline, max(0.0, rack.stemTransport.currentPositionSeconds + Double(delta) * 0.25))
+            rack.stemTransport.seek(to: next)
+            objectWillChange.send()
+            scheduleAutosave()
+        case .toggleCycle:
+            debugLog.append("xtouch: CYCLE toggle", kind: .midi)
+            if rack.stemTransport.loopRange == nil {
+                let end = max(4.0, rack.maxStemTimelineSeconds)
+                rack.stemTransport.setLoop(start: 0, end: end, enabled: true)
+            } else {
+                rack.stemTransport.setLoopEnabled(!rack.stemTransport.loopEnabled)
+            }
+            objectWillChange.send()
+            scheduleAutosave()
+        case let .transport(action):
+            debugLog.append("xtouch: transport \(action)", kind: .midi)
+            transport(action)
+        default:
+            debugLog.append("xtouch: \(event)", kind: .midi)
+            xtouch.handle(event)
+        }
+    }
+
+    /// 現在のラック上の `LadyTape` 席と `stemTransport` をアクティブ `ProduceSessionRecord` へ書き戻す
+    func syncActiveProduceSessionFromLiveRack() {
+        var record = produceSessions.activeSession
+        let previousByTrack = record.takesByTrack
+        var updatedTakes: [ProduceStemTake] = []
+        var visited: Set<Int> = []
+
+        for slot in rack.stemSlots {
+            guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { continue }
+            let snap = tape.snapshot()
+            visited.insert(slot.index)
+            updatedTakes.append(
+                ProduceStemTake(
+                    trackIndex: slot.index,
+                    filePath: snap.sourceURL?.path,
+                    customName: slot.customName,
+                    explicitPart: slot.explicitPart,
+                    startOffsetSeconds: snap.startOffsetSeconds,
+                    trimInSeconds: snap.trimInSeconds,
+                    trimOutSeconds: snap.trimOutSeconds,
+                    phaseInverted: snap.phaseInverted,
+                    gain: slot.gain,
+                    pan: slot.pan,
+                    mute: slot.mute,
+                    solo: slot.solo
+                )
+            )
+        }
+
+        // applyProduceSessionToLiveRack が現在非同期マウント中の席だけを温存する（× 削除や unload で空にした席を復活させない）
+        for (trackIndex, oldTake) in previousByTrack where !visited.contains(trackIndex) {
+            if pendingProduceMountTracks.contains(trackIndex), oldTake.filePath != nil {
+                updatedTakes.append(oldTake)
+            }
+        }
+
+        record.takes = updatedTakes.sorted { $0.trackIndex < $1.trackIndex }
+        record.playheadSeconds = rack.stemTransport.currentPositionSeconds
+        record.loopEnabled = rack.stemTransport.loopEnabled
+        if let range = rack.stemTransport.loopRange {
+            record.loopStartSeconds = range.start
+            record.loopEndSeconds = range.end
+        } else {
+            record.loopStartSeconds = nil
+            record.loopEndSeconds = nil
+        }
+        if produceSessions.activeSession != record {
+            produceSessions.activeSession = record
+        }
+    }
+
+    /// 指定した `ProduceSessionRecord` のリール・ミックス値・トランスポートを現在の卓へ即時適用する
+    private func applyProduceSessionToLiveRack(_ record: ProduceSessionRecord, pausePlayback: Bool = true) {
+        if pausePlayback {
+            rack.stemTransport.pause()
+        }
+        let byTrack = record.takesByTrack
+        for slot in rack.stemSlots {
+            guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { continue }
+            if let take = byTrack[slot.index] {
+                let fileURL = take.filePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+                tape.applyTake(
+                    url: fileURL,
+                    startOffsetSeconds: take.startOffsetSeconds,
+                    trimInSeconds: take.trimInSeconds,
+                    trimOutSeconds: take.trimOutSeconds,
+                    phaseInverted: take.phaseInverted
+                )
+                slot.customName = fileURL == nil ? nil : take.customName
+                if let part = take.explicitPart {
+                    slot.explicitPart = part
+                }
+                slot.gain = min(1.0, max(0.0, take.gain))
+                slot.pan = min(1.0, max(-1.0, take.pan))
+                slot.mute = take.mute
+                slot.solo = take.solo
+            } else {
+                tape.unloadFile()
+                slot.customName = nil
+                slot.mute = false
+                slot.solo = false
+            }
+            slot.instrumentNode?.refreshStateCache()
+        }
+
+        // 未マウント空席にファイル付きテイクがある場合のみ非同期マウントで補完する
+        let unmountedTakes = record.takes.filter { take in
+            guard let path = take.filePath, !path.isEmpty, rack.slots.indices.contains(take.trackIndex) else {
+                return false
+            }
+            let slot = rack.slots[take.trackIndex]
+            return !(slot.audioUnit?.auAudioUnit is LadyTape) && !Self.isActiveTrack(slot)
+        }
+        if !unmountedTakes.isEmpty {
+            let trackSet = Set(unmountedTakes.map(\.trackIndex))
+            pendingProduceMountTracks.formUnion(trackSet)
+            let wsGen = workspaceGeneration
+            let rackGen = rack.contentGeneration
+            let expectedSessionID = record.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.pendingProduceMountTracks.subtract(trackSet)
+                }
+                var mountedAny = false
+                for take in unmountedTakes {
+                    guard self.workspaceGeneration == wsGen,
+                          self.rack.contentGeneration == rackGen,
+                          self.produceSessions.activeSessionID == expectedSessionID,
+                          self.pendingProduceMountTracks.contains(take.trackIndex),
+                          let path = take.filePath
+                    else { continue }
+                    let slot = self.rack.slots[take.trackIndex]
+                    guard await self.loadInstrument(LadyTape.catalogEntry, into: slot),
+                          self.workspaceGeneration == wsGen,
+                          self.rack.contentGeneration == rackGen,
+                          self.produceSessions.activeSessionID == expectedSessionID,
+                          let tape = slot.audioUnit?.auAudioUnit as? LadyTape
+                    else { continue }
+                    tape.applyTake(
+                        url: URL(fileURLWithPath: path),
+                        startOffsetSeconds: take.startOffsetSeconds,
+                        trimInSeconds: take.trimInSeconds,
+                        trimOutSeconds: take.trimOutSeconds,
+                        phaseInverted: take.phaseInverted
+                    )
+                    slot.customName = take.customName
+                    slot.explicitPart = take.explicitPart
+                    slot.gain = min(1.0, max(0.0, take.gain))
+                    slot.pan = min(1.0, max(-1.0, take.pan))
+                    slot.mute = take.mute
+                    slot.solo = take.solo
+                    slot.instrumentNode?.refreshStateCache()
+                    mountedAny = true
+                }
+                guard self.workspaceGeneration == wsGen, self.rack.contentGeneration == rackGen else { return }
+                self.pendingProduceMountTracks.subtract(trackSet)
+                if mountedAny {
+                    self.syncActiveProduceSessionFromLiveRack()
+                    self.saveRack(refresh: .all)
+                }
+                self.refreshXTouchProduceFocus()
+                self.objectWillChange.send()
+            }
+        }
+
+        if let start = record.loopStartSeconds, let end = record.loopEndSeconds, end > start {
+            rack.stemTransport.setLoop(start: start, end: end, enabled: record.loopEnabled)
+        } else {
+            rack.stemTransport.clearLoop()
+        }
+        rack.stemTransport.seek(to: max(0, record.playheadSeconds))
+        refreshXTouchProduceFocus()
+    }
+
+    private func finalizeRestoredProduceSessions() {
+        if pendingProduceSessionsBootstrap {
+            pendingProduceSessionsBootstrap = false
+            syncActiveProduceSessionFromLiveRack()
+        } else {
+            applyProduceSessionToLiveRack(produceSessions.activeSession, pausePlayback: true)
+        }
+    }
+
+    /// 現セッションの状態を保存し、卓（FX・Bus Send・基準 Gain/Pan）を共有した空リールの新規セッションを作って切り替える
+    @discardableResult
+    func createProduceSession(named name: String? = nil) -> ProduceSessionRecord {
+        syncActiveProduceSessionFromLiveRack()
+        let created = produceSessions.appendBlankSession(named: name)
+        applyProduceSessionToLiveRack(created, pausePlayback: true)
+        objectWillChange.send()
+        saveRack(refresh: .all)
+        return created
+    }
+
+    /// 指定したセッションへ即座に切り替える（Audio FX / Bus Send 等の卓設定はそのまま共有）
+    func switchProduceSession(to id: UUID) {
+        guard produceSessions.sessions.contains(where: { $0.id == id }) else { return }
+        syncActiveProduceSessionFromLiveRack()
+        guard produceSessions.activeSessionID != id else { return }
+        produceSessions.activeSessionID = id
+        applyProduceSessionToLiveRack(produceSessions.activeSession, pausePlayback: true)
+        if let firstLoaded = rack.loadedStemSlots.first {
+            select(firstLoaded.index)
+        }
+        objectWillChange.send()
+        saveRack(refresh: .all)
+    }
+
+    /// 現セッションを複製して別ミックス案セッションを作り、そこへ切り替える
+    @discardableResult
+    func duplicateProduceSession(named name: String? = nil) -> ProduceSessionRecord {
+        syncActiveProduceSessionFromLiveRack()
+        let duplicated = produceSessions.duplicateActiveSession(named: name)
+        objectWillChange.send()
+        saveRack(refresh: .all)
+        return duplicated
+    }
+
+    func renameProduceSession(_ id: UUID, to name: String) {
+        produceSessions.renameSession(id, to: name)
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    /// 指定したセッションを削除する（2 件以上あるときのみ）
+    @discardableResult
+    func deleteProduceSession(_ id: UUID) -> Bool {
+        syncActiveProduceSessionFromLiveRack()
+        let previousActiveID = produceSessions.activeSessionID
+        guard produceSessions.deleteSession(id) else { return false }
+        if produceSessions.activeSessionID != previousActiveID {
+            applyProduceSessionToLiveRack(produceSessions.activeSession, pausePlayback: true)
+        }
+        objectWillChange.send()
+        saveRack(refresh: .all)
+        return true
+    }
+
+    /// Produce 行の `×` でステムを外す: 他セッションが同じ卓席を使っていればリールだけ外し、単独なら席ごとクリアする
+    func removeProduceStem(on slot: InstrumentSlot) {
+        if produceSessions.otherSessionsReferenceFile(on: slot.index),
+           let tape = slot.audioUnit?.auAudioUnit as? LadyTape
+        {
+            tape.unloadFile()
+            slot.customName = nil
+            slot.mute = false
+            slot.solo = false
+            slot.instrumentNode?.refreshStateCache()
+            syncActiveProduceSessionFromLiveRack()
+            refreshXTouchProduceFocus()
+            objectWillChange.send()
+            saveRack(refresh: .all)
+        } else {
+            clearTrack(slot)
+        }
     }
 
     /// INST 出口の Trim（dB）を設定する（Compose カード / チェーンバー / Track 面）
@@ -3214,6 +3565,7 @@ final class AppState: ObservableObject {
     /// いまの状態を KDL で書き出す。**AU から fullState を取り直してから**
     /// 書く（重い保存と同じ節目 — 書き出したのに音色が古い、を作らない）
     func exportSnapshot(to url: URL, includeBlobs: Bool = true) throws {
+        syncActiveProduceSessionFromLiveRack()
         rack.refreshAllStateCaches()
         var snapshot = rack.snapshot()
         snapshot.ledFeedback = ledBus.enabled
@@ -3232,6 +3584,7 @@ final class AppState: ObservableObject {
         snapshot.tempoSync = tempoSyncEnabled
         snapshot.drumOrbits = drumOrbits.bank.persistedJSON
         snapshot.internalBPM = internalBPM
+        snapshot.produceSessions = produceSessions.persistedJSON
         let text = LlDataSnapshot.export(snapshot, at: Date(), includeBlobs: includeBlobs)
         try text.write(to: url, atomically: true, encoding: .utf8)
         NSLog("lldata exported: %@ (%dKB)", url.lastPathComponent, text.utf8.count / 1024)
@@ -3314,7 +3667,16 @@ final class AppState: ObservableObject {
                     drumOrbits.restore(bank)
                     restoredOrbitsFromSnapshot = true
                 }
+                if let restoredSessions = ProduceSessionBook.decode(json: partial.produceSessions) {
+                    produceSessions = restoredSessions
+                    applyProduceSessionToLiveRack(restoredSessions.activeSession, pausePlayback: true)
+                } else {
+                    syncActiveProduceSessionFromLiveRack()
+                }
+            } else {
+                syncActiveProduceSessionFromLiveRack()
             }
+            refreshXTouchProduceFocus()
             updateRouting()
             // `.lldata` に Story は含まれないため Story は触らず、Orbits も `.lldata` から実際に復元したときだけ変換する
             let migratedLegacy = migrateLegacyPre113SamplerTracksIfNeeded(
@@ -3501,6 +3863,7 @@ final class AppState: ObservableObject {
                 incomingWorkspaceTab = tab
                 refreshFocusPane(afterDebounce: false)
                 incomingWorkspaceTab = nil
+                refreshXTouchProduceFocus()
             }
             .store(in: &cancellables)
     }
@@ -3834,10 +4197,11 @@ extension AppState {
             restoreTask = nil
         }
         transport(.stop)
-        rack.stemTransport.reset()
         if canSave {
             saveRack(refresh: .all, synchronous: true)
         }
+        pendingProduceMountTracks.removeAll()
+        rack.stemTransport.reset()
         autosaveReady = false
         closeAllPluginSurfaces()
     }
@@ -3860,6 +4224,7 @@ extension AppState {
         drumSeatFocused = false
         isMasterStripFocused = false
         surfaceGainPickup.reset()
+        pendingProduceMountTracks.removeAll()
         rack.stemTransport.reset()
         applyWorkspaceSettings(from: snapshot)
         // 出力デバイスは下で 1 度だけ切り替える（restore 内で切り替えると二度エンジンを止める）
@@ -3868,6 +4233,7 @@ extension AppState {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await rack.restore(from: restoring, replacingAllSlots: true)
+            finalizeRestoredProduceSessions()
             // 出力デバイス: 保存先へ切り替えられればそれ、未接続 / 未指定ならシステム既定へ（前の Workspace のを居座らせない）。
             // 未接続の UID は wanted に残す = 保存し直しても消えない・挿されたら切り替わる（Santa R2-5）
             if let uid = snapshot.outputDeviceUID, rack.switchOutput(toUID: uid) {
@@ -3886,6 +4252,7 @@ extension AppState {
             canLoadStarterSet = true
             pruneComposeFocusTabs()
             refreshFocusPane(afterDebounce: false)
+            refreshXTouchProduceFocus()
             objectWillChange.send()
         }
         restoreTask = task

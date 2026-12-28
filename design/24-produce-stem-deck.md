@@ -1,8 +1,8 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`
-> **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `ProduceStemDeckView.swift`, `Audio/InstrumentRack.swift`, `AppState.swift`, `ContentView.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`
+> **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
 
@@ -79,8 +79,21 @@ fileTime = t - startOffsetSeconds
 
 ## データモデルと永続化
 
-- `LadyTape` は `AUAudioUnit.fullState`（`"ladyTapeVersion": 1`, `"filePath"`, `"startOffsetSeconds"`, `"trimInSeconds"`, `"trimOutSeconds"`, `"phaseInverted"`）に全状態を保持する。
-- これにより SQLite スキーマ変更なしで既存の `blob`（SHA-256 内容アドレス保存）、マルチ Workspace（`hq` / `studio` / 曲別ミックス Workspace）、`.lldata` スナップショット、ドラフト棚のすべてと無損失で往復する。
+- **単体トラック状態 (`LadyTape.fullState`)**:
+  - `LadyTape` は `AUAudioUnit.fullState`（`"ladyTapeVersion": 1`, `"filePath"`, `"startOffsetSeconds"`, `"trimInSeconds"`, `"trimOutSeconds"`, `"phaseInverted"`）に状態を保持し、既存の `blob`・ドラフト棚と往復する。
+- **Workspace 配下マルチセッション (`ProduceSessionBook` / SQLite `v20-produce-sessions`)**:
+  - 同一バンド／同一編成で録音した複数セッション（`Session 1` / `Session 2` …）を **1 Workspace 内でミキサー卓（各トラックの Audio FX チェーン・INST Trim・出力先・Bus 1〜8 / Aux Send）を共有したまま切り替えられる**よう、`workspaceState.produceSessions`（および `.lldata` の `produceSessions` ノード）に `ProduceSessionBook` JSON を保持する。
+  - 各 `ProduceSessionRecord` はトラックごとの音声リール（`filePath`, `customName`, `explicitPart`, `startOffsetSeconds`, `trimInSeconds`, `trimOutSeconds`, `phaseInverted`）とミックスバランス（`gain`, `pan`, `mute`, `solo`）、および `playheadSeconds` / Loop 区間を持つ。
+  - **既存データのゼロロス自動引き継ぎ**: `produceSessions == NULL` の既存 Workspace を開いた際は、その時点で載っている `LadyTape` スロット群から自動的に `Session 1` を生成する。
+  - **卓共有と高速切替**: `+ 新規セッション` は `LadyTape.unloadFile()` で音声リールのみを外して `LadyTape` ノード・Audio FX・Bus Send・基準 Gain/Pan を卓に残し、次のファイル一括ドロップ（`StemBulkImporter`）では空リールの `LadyTape` 席を最優先で再利用する。デコード済み `MultiSourceBuffer` はプロセス内 LRU キャッシュ（`LadyTapeBufferCache`、上限 32 本 / 約 1.5 GB、`(path, rate, size, mtime)` キー）に保持され、`Session 1 ⇄ Session 2` を `< 1ms` で切り替える。
+
+### 5. X-Touch × `Produce` 双方向ミキサー連動
+
+- **`loadedStemSlots` への 1:1 直結バンク (`stemBankStart`)**:
+  - `T1〜T9` に既存のライブ用シンセが居て、インポートしたステムが `T10〜T21` に並んでいる Workspace でも、`Produce`（`Stems` 面）表示中は X-Touch の `Ch 1〜8` が自動的に **`rack.loadedStemSlots` の 1〜8 本目** へ直結する（9 本目以降は `FADER BANK ◀/▶` で `9〜16` ページへ移動、`BUSES (0x43)` で `Bus 1〜8` と 1-tap 往復）。
+  - 各波形レーン左ヘッダに現在割り当たっている **`XT1`〜`XT8`** バッジを表示し、実機フェーダーに触れている間はハイライトする。LCD 背景色は `rotoColor` 未設定時に `BandPart` アクセント色へ自動フォールバックする。
+- **双方向同期とトランスポート拡張**:
+  - 画面 ⇄ X-Touch 間でモーターフェーダー（タッチ中エコー抑止）・V-Pot Pan リング＆プッシュ中央リセット・Mute・Solo・Select・Master フェーダーに加え、`PLAY (0x5E)` / `STOP (0x5D)` / **`CYCLE (0x56)`（Loop トグル＋LED 連動）** / **`Jog Wheel (CC 0x3C)`（再生カーソル前後スクラブ）** が双方向に同期する。
 
 ## やってはいけない
 
@@ -91,8 +104,12 @@ fileTime = t - startOffsetSeconds
 - `AVAudioEngine.stop()`（FX 挿抜・トラック追加・サンプルレート追従）の際に `stemTransport.reanchorForEngineStop()` を呼ばずに `mSampleTime` のリセットを起こし、再生位置のスタッター固着やレート換算ずれを招くこと。
 - `loadFromAVAsset` の非同期デコードで Swift Concurrency 協調スレッドプール上から `DispatchSemaphore.wait()` で別 `Task` を同期ブロックすること。
 - 一括インポート時に既存のシンセや装填済みトラックを上書きして消すこと、または非同期インポート中に Workspace が切り替わった後に旧タスクが新 Workspace のスロットを書き換えること（`workspaceGeneration` / `contentGeneration` で打ち切る）。
+- `RackDatabase` の過去マイグレーション（`v18-workspaces` 等）内で現行スキーマの `PersistableRecord`（`WorkspaceStateRow.insert(db)` 等）を使い、後続マイグレーション（`v20-produce-sessions` 等）で追加される列を `ALTER TABLE` 前に `INSERT` して旧 DB 移行を壊すこと（マイグレーション内は必ずその版時点の列を明示した SQL で書く）。
+- Workspace 切替・複製の `settleCurrentWorkspace()` で `saveRack(refresh: .all, synchronous: true)` より先に `stemTransport.reset()` を呼び、保存時の `syncActiveProduceSessionFromLiveRack()` でアクティブセッションの `playheadSeconds` / Loop 区間を `0 / nil` で潰すこと（`transport(.stop)` で pause → `saveRack` 完了 → `stemTransport.reset()` の順を守る）。
+- `XTouchController` の `isUsingStemBank` 時に実機投影だけを `stemBankStart` に切り替え、下部 `Mini Mixer`（`BottomStageDockView`）や `XTouchSurfaceView` に旧 `bank` を読ませて画面のストリップ列と `move()` 操作先を乖離させること（`activeTrackIndices` / `canMoveBankBackward` / `canMoveBankForward` で 3 面すべてを単一バンク情報源に揃える）。
 
 ## Status log
 
 - 2026-12-28: Conception 合意（`Produce` 本籍・Phase 1「並べて同時再生しながらヴォリューム調整＋Air 頭合わせ」で GO、`mem_1CiSW2faGLtUneqfUTJT5x`）に基づき Draft 作成。
 - 2026-12-28: `StemTransportClock` / `LadyTape` / `ProduceStemDeckView` / [利用ガイド](../docs/guide/produce-stem-mix.md) を実装し、Moody Blues Round 2 `COMMIT READY` で Active 化。
+- 2026-12-28: Workspace 配下マルチセッション切替（`ProduceSessionBook` / SQLite `v20-produce-sessions` / `LadyTapeBufferCache`）および X-Touch × `Produce` 双方向ミキサー直結（`loadedStemSlots` 1:1 バンク・`XT1–XT8` バッジ・`CYCLE`・`Jog Wheel`）を追加（`mem_1CiTMcoSvyhK24JeLqGuis`）。

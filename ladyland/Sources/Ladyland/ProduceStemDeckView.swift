@@ -50,6 +50,12 @@ struct ProduceStageView<PluginStageContent: View>: View {
                 }
             }
         }
+        .onAppear {
+            appState.setProduceCenterMode(mode)
+        }
+        .onChange(of: mode) { _, next in
+            appState.setProduceCenterMode(next)
+        }
     }
 
     private var pluginModeTopBar: some View {
@@ -137,11 +143,13 @@ struct ProduceStemDeckView: View {
     @State private var playheadSeconds: Double = 0
     @State private var followingPlayhead = true
     @State private var rulerDragStartSeconds: Double?
+    @State private var renamingSessionID: UUID?
+    @State private var renameDraft: String = ""
 
     private var clock: StemTransportClock { appState.rack.stemTransport }
 
     private var stemSlots: [InstrumentSlot] {
-        appState.rack.stemSlots
+        appState.rack.loadedStemSlots
     }
 
     private var timelineDuration: Double {
@@ -213,8 +221,32 @@ struct ProduceStemDeckView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
+        .alert(
+            language.text("Rename Session", "セッション名を変更", "Session umbenennen"),
+            isPresented: Binding(
+                get: { renamingSessionID != nil },
+                set: { if !$0 { renamingSessionID = nil } }
+            )
+        ) {
+            TextField(language.text("Session Name", "セッション名", "Session-Name"), text: $renameDraft)
+            Button(language.text("Save", "変更", "Speichern")) {
+                if let id = renamingSessionID {
+                    appState.renameProduceSession(id, to: renameDraft)
+                }
+                renamingSessionID = nil
+            }
+            Button(language.text("Cancel", "キャンセル", "Abbrechen"), role: .cancel) {
+                renamingSessionID = nil
+            }
+        }
         .onAppear {
             playheadSeconds = clock.currentPositionSeconds
+            appState.refreshXTouchProduceFocus()
+        }
+        .onChange(of: appState.produceSessions.activeSessionID) { _, _ in
+            playheadSeconds = clock.currentPositionSeconds
+            customViewport = nil
+            followingPlayhead = true
         }
         .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
             let current = clock.currentPositionSeconds
@@ -241,6 +273,8 @@ struct ProduceStemDeckView: View {
     private func deckToolbar(viewport vp: ZoomViewport) -> some View {
         HStack(spacing: CreoUITokens.spacingS) {
             ProduceModeSwitcher(mode: $mode)
+
+            produceSessionSwitcher
 
             Divider().frame(height: 18)
 
@@ -427,6 +461,105 @@ struct ProduceStemDeckView: View {
     }
 
     @ViewBuilder
+    private var produceSessionSwitcher: some View {
+        let book = appState.produceSessions
+        let active = book.activeSession
+        let indexLabel = book.sessions.count > 1 ? " (\(book.activeSessionIndex + 1)/\(book.sessions.count))" : ""
+        HStack(spacing: 3) {
+            HStack(spacing: 5) {
+                Image(systemName: "recordingtape")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(theme.brandPrimary)
+                Text("\(active.name)\(indexLabel)")
+                    .font(LadylandFont.caption.bold())
+                    .foregroundColor(theme.textPrimary)
+                    .lineLimit(1)
+                PopUpMenuIndicator()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(theme.surfaceBgSubtle)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .strokeBorder(theme.surfaceBorder, lineWidth: 1)
+            )
+            .popUpMenu(help: language.text(
+                "Switch or Manage Recording Sessions in This Workspace (shares EQ/Comp/Bus console)",
+                "この Workspace 配下のセッション切替・管理（EQ / Comp / Bus 等の卓設定を共有）",
+                "Aufnahme-Sessions in diesem Workspace wechseln"
+            )) {
+                var items: [PopUpMenuItem] = book.sessions.map { session in
+                    let stemCount = session.id == active.id ? stemSlots.count : session.loadedStemCount
+                    let title = stemCount > 0 ? "\(session.name)  (\(stemCount) ch)" : session.name
+                    return .action(title, checked: session.id == active.id) {
+                        appState.switchProduceSession(to: session.id)
+                    }
+                }
+                items.append(.separator)
+                items.append(.action(language.text(
+                    "+ New Session (Share Console FX / Buses)",
+                    "＋ 新規セッション（卓の FX・Bus を共有）",
+                    "+ Neue Session (FX/Busse teilen)"
+                )) {
+                    _ = appState.createProduceSession()
+                })
+                items.append(.action(language.text(
+                    "Duplicate Current Session (Alternate Mix)",
+                    "現在のセッションを複製（別ミックス比較）",
+                    "Aktuelle Session duplizieren"
+                )) {
+                    _ = appState.duplicateProduceSession()
+                })
+                items.append(.action(language.text(
+                    "Rename Current Session…",
+                    "セッション名を変更…",
+                    "Session umbenennen …"
+                )) {
+                    renameDraft = active.name
+                    renamingSessionID = active.id
+                })
+                if book.sessions.count > 1 {
+                    items.append(.separator)
+                    items.append(.action(language.text(
+                        "Delete Current Session",
+                        "このセッションを削除",
+                        "Diese Session löschen"
+                    )) {
+                        _ = appState.deleteProduceSession(active.id)
+                    })
+                }
+                return items
+            }
+
+            Button {
+                _ = appState.createProduceSession()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(theme.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(theme.surfaceBgSubtle)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .strokeBorder(theme.surfaceBorderSubtle, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(language.text(
+                "Create a new session in this Workspace (e.g. Session 2) sharing the mixing console",
+                "この Workspace に新規セッション（Session 2 等）を追加（卓の FX / Bus 設定はそのまま共有）",
+                "Neue Session in diesem Workspace anlegen"
+            ))
+        }
+    }
+
+    @ViewBuilder
     private var workspaceSessionsMenu: some View {
         let slug = appState.activeWorkspace?.id ?? "hq"
         let sessions = SessionScanner.scan(WorkspacePaths.sessionsDirectory(slug: slug), limit: 40)
@@ -465,6 +598,8 @@ struct ProduceStemDeckView: View {
                 ))
                 .font(LadylandFont.caption.bold())
                 .foregroundColor(theme.textSecondary)
+
+                xtouchBankIndicator
 
                 Spacer()
 
@@ -517,6 +652,34 @@ struct ProduceStemDeckView: View {
         }
     }
 
+    @ViewBuilder
+    private var xtouchBankIndicator: some View {
+        if appState.xtouch.connected || stemSlots.count > 8 {
+            let isBusLayer = appState.xtouch.layer == .buses
+            let start = min(appState.xtouch.stemBankStart, XTouchController.maxStemBankStart(stemCount: stemSlots.count))
+            let end = min(start + 8, stemSlots.count)
+            let label: String = isBusLayer
+                ? "X-Touch: BUS 1–8"
+                : (start < end ? "X-Touch: \(start + 1)–\(end)" : "X-Touch")
+            HStack(spacing: 3) {
+                Circle()
+                    .fill(appState.xtouch.connected ? theme.semanticSuccessText : theme.textTertiary)
+                    .frame(width: 5, height: 5)
+                Text(label)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundColor(appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+            .help(language.text(
+                "X-Touch Ch 1–8 control these Produce stems directly (BANK ◀/▶ for 9+, BUSES for B1–B8)",
+                "X-Touch の Ch 1〜8 がこの波形列に直結します（9 本目以降は BANK ◀/▶、BUSES で B1〜B8）",
+                "X-Touch Kanäle 1–8 steuern diese Produce-Stems direkt"
+            ))
+        }
+    }
+
     // MARK: - 空状態（ドロップゾーン）
 
     private var emptyDropStage: some View {
@@ -529,12 +692,22 @@ struct ProduceStemDeckView: View {
                     .foregroundColor(theme.brandPrimary)
 
                 Text(language.text(
-                    "Drop Band Part Recordings Here to Line Up & Mix",
-                    "パート別録音ファイル（またはフォルダ）をここにドロップ",
-                    "Band-Aufnahmen (oder Ordner) hier ablegen"
+                    "Drop Band Part Recordings into “\(appState.produceSessions.activeSession.name)”",
+                    "「\(appState.produceSessions.activeSession.name)」のパート別録音ファイル（またはフォルダ）をここにドロップ",
+                    "Band-Aufnahmen in „\(appState.produceSessions.activeSession.name)“ ablegen"
                 ))
                 .font(LadylandFont.deskHeading)
                 .foregroundColor(theme.textPrimary)
+
+                if !appState.rack.stemSlots.isEmpty {
+                    Text(language.text(
+                        "Console channels (\(appState.rack.stemSlots.count) ch) with your Audio FX & Bus Sends are ready to be reused in order.",
+                        "この Workspace のミキサー卓（\(appState.rack.stemSlots.count) ch 分の Audio FX・Bus Send 配線）をそのまま引き継いで順番に装填します。",
+                        "Konsolenkanäle (\(appState.rack.stemSlots.count) Kanäle inkl. FX & Bus-Sends) werden übernommen."
+                    ))
+                    .font(LadylandFont.caption.bold())
+                    .foregroundColor(theme.brandPrimary)
+                }
 
                 Text(language.text(
                     "Supports WAV / AIFF / M4A / CAF / MOV (Air recordings). Auto-assigns tracks & BandPart colors, plays in 0-sample sync, and lets you align Air offsets & adjust volumes live.",
@@ -778,6 +951,19 @@ private struct ProduceStemTrackRow: View {
                             Text("T\(slot.index + 1)")
                                 .font(LadylandFont.captionNumber.bold())
                                 .foregroundColor(isSelected ? theme.brandPrimary : theme.textTertiary)
+                            if let xtChannel = appState.xtouch.assignedChannel(forSlotIndex: slot.index) {
+                                let touched = appState.xtouch.isChannelTouched(xtChannel)
+                                Text("XT\(xtChannel + 1)")
+                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(touched ? theme.surfaceBgBase : (appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary))
+                                    .padding(.horizontal, 3.5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .fill(touched ? theme.brandPrimary : theme.surfaceBgSubtle)
+                                    )
+                                    .help("X-Touch Ch \(xtChannel + 1)")
+                            }
                             Text(slot.customName ?? snap.fileName ?? "Track \(slot.index + 1)")
                                 .font(LadylandFont.caption.bold())
                                 .foregroundColor(theme.textPrimary)
@@ -808,7 +994,7 @@ private struct ProduceStemTrackRow: View {
                     ))
 
                     Button {
-                        appState.clearTrack(slot)
+                        appState.removeProduceStem(on: slot)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .semibold))

@@ -6,6 +6,8 @@ enum XTouchMCU {
         case fader(Int, Float), pan(Int, Int), mute(Int), solo(Int), select(Int)
         case move(Int), touch(Int, Bool), centerPan(Int)
         case toggleBuses
+        case toggleCycle
+        case jog(Int)
         case transport(TransportAction)
     }
     static func decode(_ status: UInt8, _ a: UInt8, _ b: UInt8) -> Event? {
@@ -13,9 +15,15 @@ enum XTouchMCU {
         if (0xe0...0xe8).contains(status) {
             return .fader(Int(status - 0xe0), Float(Int(b) << 7 | Int(a)) / 16383)
         }
-        if status == 0xb0, (0x10...0x17).contains(a) {
-            let delta = Int(b & 0x3f) * (b & 0x40 == 0 ? 1 : -1)
-            return delta == 0 ? nil : .pan(Int(a - 0x10), delta)
+        if status == 0xb0 {
+            if (0x10...0x17).contains(a) {
+                let delta = Int(b & 0x3f) * (b & 0x40 == 0 ? 1 : -1)
+                return delta == 0 ? nil : .pan(Int(a - 0x10), delta)
+            }
+            if a == 0x3c {
+                let delta = Int(b & 0x3f) * (b & 0x40 == 0 ? 1 : -1)
+                return delta == 0 ? nil : .jog(delta)
+            }
         }
         guard status == 0x90 || status == 0x80 else { return nil }
         let down = status == 0x90 && b != 0
@@ -32,6 +40,7 @@ enum XTouchMCU {
         case 0x30: return .move(-1)
         case 0x31: return .move(1)
         case 0x43: return .toggleBuses
+        case 0x56: return .toggleCycle
         default: return nil
         }
     }
