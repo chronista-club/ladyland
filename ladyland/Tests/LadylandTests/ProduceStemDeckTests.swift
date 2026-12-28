@@ -297,6 +297,176 @@ struct ProduceStemDeckTests {
         #expect(app.rack.stemTransport.loopRange == nil)
     }
 
+    @Test("24kHz / 32bit Float 長尺想定ステムを 96kHz エンジンでネイティブレート保持のまま高速読込・位相完全相殺再生し、レート変更で再デコードしない＆ディスクピークキャッシュが往復する")
+    @MainActor
+    func nativeRateFastLoadRateChangeZeroReloadAndWaveformPeakDiskCache() async throws {
+        // Action: 長尺 32bit / 24kHz〜48kHz ステム高速ロード & ピークキャッシュ検証
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-fast-stem-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = tempDir.appendingPathComponent("PeakCache", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 32-bit Float / 24kHz モノラル WAV を生成
+        let wav24k = tempDir.appendingPathComponent("LongStem_24k_F32.wav")
+        let sampleRate = 24_000.0
+        let durationSeconds = 4.0
+        let frameCount = AVAudioFrameCount(sampleRate * durationSeconds)
+        let format24k = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
+        )
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format24k, frameCapacity: frameCount))
+        pcm.frameLength = frameCount
+        let ch0 = try #require(pcm.floatChannelData?[0])
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            ch0[i] = 0.80 * Float(sin(2.0 * .pi * (220.0 * t + 45.0 * t * t)))
+        }
+        do {
+            let outFile = try AVAudioFile(
+                forWriting: wav24k,
+                settings: format24k.settings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+            try outFile.write(from: pcm)
+        }
+
+        let rack = InstrumentRack()
+        try rack.startOffline(sampleRate: 96_000, maximumFrames: 1024)
+        defer { rack.engine.stop() }
+
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[0])
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[1])
+        let tape0 = try #require(rack.slots[0].audioUnit?.auAudioUnit as? LadyTape)
+        let tape1 = try #require(rack.slots[1].audioUnit?.auAudioUnit as? LadyTape)
+
+        try tape0.loadFile(at: wav24k)
+        try tape1.loadFile(at: wav24k)
+        rack.slots[0].gain = AudioGainMath.unityFader
+        rack.slots[1].gain = AudioGainMath.unityFader
+
+        // 96kHz エンジン上でも 4倍膨張 (384,000 frames) させずネイティブ 24kHz (96,000 frames) のまま保持していること
+        #expect(tape0.loadedBufferSampleRate == 24_000)
+        #expect(tape0.loadedBufferFrameCount == Int(frameCount))
+
+        // EngineRateFollowing の silenceForRateChange() -> refreshEngineRate() が走ってもバッファを破棄・再デコードしないこと
+        let revBeforeRateRefresh = tape0.snapshot().revision
+        tape0.silenceForRateChange()
+        tape0.refreshEngineRate()
+        #expect(tape0.snapshot().isLoading == false)
+        #expect(tape0.loadedBufferFrameCount == Int(frameCount))
+        #expect(tape0.snapshot().revision == revBeforeRateRefresh)
+
+        // 96kHz エンジン上で 24kHz ステム 2 本（片方 Ø 位相反転）が Catmull-Rom 補間で完全相殺し、単体ではクリアに鳴ること
+        tape1.phaseInverted = true
+        rack.stemTransport.seek(to: 0.25)
+        rack.stemTransport.play()
+        let nullBlock = try rack.renderOffline(frames: 1024)
+        #expect(Self.peak(of: nullBlock) < 1e-4)
+
+        rack.slots[1].mute = true
+        _ = try rack.renderOffline(frames: 1024)
+        let soloBlock = try rack.renderOffline(frames: 1024)
+        #expect(Self.peak(of: soloBlock) > 0.5)
+
+        // WaveformPeakDiskCache が SourcePeakPyramid を正確にディスク保存・復元し、プレビュー波形と一致すること
+        let diskCache = WaveformPeakDiskCache(directory: cacheDir)
+        let key = try #require(LadyTapeBufferCache.makeKey(url: wav24k))
+        let originalPeaks = try #require(tape0.activePeakPyramidForTesting)
+        try diskCache.save(originalPeaks, frames: Int(frameCount), rate: sampleRate, for: key)
+        let reloaded = try #require(diskCache.load(for: key, expectedFrames: Int(frameCount), expectedRate: sampleRate))
+        #expect(reloaded.fine.lows == originalPeaks.fine.lows)
+        #expect(reloaded.fine.highs == originalPeaks.fine.highs)
+        #expect(reloaded.coarse.lows == originalPeaks.coarse.lows)
+        #expect(reloaded.coarse.highs == originalPeaks.coarse.highs)
+
+        let previewEnv = reloaded.previewEnvelope(
+            frames: Int(frameCount),
+            rate: sampleRate,
+            startSeconds: 0,
+            endSeconds: durationSeconds,
+            columns: 240
+        )
+        let fullEnv = tape0.waveformPeaks(timelineStart: 0, timelineEnd: durationSeconds, columns: 240)
+        #expect(previewEnv.highs.count == 240)
+        #expect(previewEnv.highs == fullEnv.highs)
+        #expect(previewEnv.lows == fullEnv.lows)
+
+        // 破損した .llpeaks（frames に対して fineCount / coarseCount が不整合だがファイル長だけ辻褄が合うケース）を拒否すること
+        let badSource = tempDir.appendingPathComponent("CorruptedPeaks.wav")
+        try FileManager.default.copyItem(at: wav24k, to: badSource)
+        let badKey = try #require(LadyTapeBufferCache.makeKey(url: badSource))
+        try diskCache.save(originalPeaks, frames: Int(frameCount), rate: sampleRate, for: badKey)
+        let cachedFiles = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "llpeaks" }
+        // 直近追加された badKey 用の .llpeaks ファイルを不正な fineCount=2, coarseCount=1 (計 56 bytes) に書き換える
+        for url in cachedFiles {
+            let data = try Data(contentsOf: url)
+            // badKey と key は SHA256 が異なるので key がまだ読める方を残すため、両方試さず badKey 側のみ特定する
+            var mutated = Data(count: 32 + (2 * 2 + 1 * 2) * MemoryLayout<Float>.size)
+            mutated.withUnsafeMutableBytes { dst in
+                _ = data.withUnsafeBytes { src in
+                    memcpy(dst.baseAddress!, src.baseAddress!, 24) // magic, frames, rate は正常値を維持
+                }
+                var badFine = Int32(2).littleEndian
+                var badCoarse = Int32(1).littleEndian
+                memcpy(dst.baseAddress!.advanced(by: 24), &badFine, 4)
+                memcpy(dst.baseAddress!.advanced(by: 28), &badCoarse, 4)
+            }
+            let backup = data
+            try mutated.write(to: url, options: .atomic)
+            if diskCache.load(for: key, expectedFrames: Int(frameCount), expectedRate: sampleRate) == nil {
+                // key 側だったので元に戻す
+                try backup.write(to: url, options: .atomic)
+            }
+        }
+        #expect(diskCache.loadWithMetadata(for: badKey) == nil)
+
+        // loadFileAsync で別ファイルへ差し替える際、開始時点で旧バッファと旧編集値（Offset / Phase）を即クリアし、
+        // ロード中にプレビュー波形上で行った Offset 編集は完了時に上書き消去せず保持すること
+        let wavB = tempDir.appendingPathComponent("Replacement_24k_F32.wav")
+        try FileManager.default.copyItem(at: wav24k, to: wavB)
+        tape0.startOffsetSeconds = 1.25
+        tape0.phaseInverted = true
+
+        var observedInFlight = false
+        var inFlightBufferFrames: Int? = -1
+        var inFlightInitialOffset: Double = -999
+        var inFlightInitialPhase = true
+        tape0.onStateChanged = { [weak tape0] in
+            guard let tape0, !observedInFlight, tape0.snapshot().isLoading else { return }
+            observedInFlight = true
+            inFlightBufferFrames = tape0.loadedBufferFrameCount
+            inFlightInitialOffset = tape0.startOffsetSeconds
+            inFlightInitialPhase = tape0.phaseInverted
+            tape0.startOffsetSeconds = 0.375
+        }
+        defer { tape0.onStateChanged = nil }
+
+        try await tape0.loadFileAsync(at: wavB)
+        #expect(observedInFlight == true)
+        #expect(inFlightBufferFrames == nil)
+        #expect(abs(inFlightInitialOffset - 0.0) < 1e-6)
+        #expect(inFlightInitialPhase == false)
+        #expect(abs(tape0.startOffsetSeconds - 0.375) < 1e-6)
+        #expect(tape0.phaseInverted == false)
+        #expect(tape0.loadedBufferFrameCount == Int(frameCount))
+
+        // AVAsset 非同期経路（動画コンテナ等）を CPU コア数超の 12 並列で同時実行しても協調スレッドプールが詰まらず完走すること
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    let buf = try await LadyTape.loadFromAVAssetAsync(url: wav24k, cacheKey: nil)
+                    return buf.frames
+                }
+            }
+            for try await decodedFrames in group {
+                #expect(decodedFrames == Int(frameCount))
+            }
+        }
+    }
+
     private static func peak(of buffer: AVAudioPCMBuffer) -> Float {
         guard let channels = buffer.floatChannelData else { return 0 }
         let n = Int(buffer.frameLength)

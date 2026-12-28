@@ -1218,7 +1218,7 @@ private struct ProduceStemTrackRow: View {
                         .allowsHitTesting(false)
                 }
 
-                if snap.isLoading {
+                if snap.isLoading, !snap.hasWaveform {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(language.text("Decoding audio…", "波形を展開中…", "Audio wird geladen …"))
