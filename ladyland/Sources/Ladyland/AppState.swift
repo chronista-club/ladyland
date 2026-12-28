@@ -2562,8 +2562,8 @@ final class AppState: ObservableObject {
     func handleXTouch(_ event: XTouchMCU.Event) {
         switch event {
         case let .fader(ch, val):
-            debugLog.append(String(format: "xtouch: fader ch=%d val=%.2f", ch + 1, val), collapseKey: "xtouch.fader.\(ch)", kind: .midi)
             xtouch.handle(event)
+            debugLog.append(String(format: "xtouch: fader ch=%d val=%.2f", ch + 1, val), collapseKey: "xtouch.fader.\(ch)", kind: .midi)
         case let .pan(ch, delta):
             debugLog.append("xtouch: pan ch=\(ch + 1) delta=\(delta)", collapseKey: "xtouch.pan.\(ch)", kind: .midi)
             xtouch.handle(event)

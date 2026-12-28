@@ -344,18 +344,70 @@ struct XTouchProduceBidirectionalTests {
             try await Task.sleep(for: .milliseconds(2))
         }
         #expect(sentFrames.contains(XTouchMCU.fader(0, 0.75)))
-        #expect(sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 75%")))
+        // 移動中 (< 120ms) は 3-byte フェーダー目標値エコーを最優先し、重い 15-byte LCD SysEx (% 更新) は送らない
+        #expect(!sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 75%")))
 
         // ハード起点のエコー返信はホスト抑止窓を発火させないため、直後の連続スライドも途切れず追従する
+        // さらに連続移動中 (2発目以降) は進行方向（下向き）へ微小先行アシスト (電動パワステ) を送り、停止後 120ms で実位置 0.52 & LCD 52% に収束する
         #expect(controller.isHostMotorSuppressed(0) == false)
+        sentFrames.removeAll()
         fakeNow += 0.01
         controller.handle(.fader(0, 0.52))
         #expect(abs(rack.slots[8].gain - 0.52) < 1e-5)
-        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(0, 0.52)) {
+        for _ in 0..<40 where !sentFrames.contains(where: { $0.first == 0xe0 }) {
             try await Task.sleep(for: .milliseconds(2))
+        }
+        let assistFrame = try #require(sentFrames.first { $0.first == 0xe0 })
+        let decodedAssist = try #require(XTouchMCU.decode(assistFrame[0], assistFrame[1], assistFrame[2]))
+        if case let .fader(0, assistTarget) = decodedAssist {
+            #expect(assistTarget < 0.52)
+            #expect(assistTarget >= 0.49)
+            // 万一モーター追従分の値が返っても先行目標を超えない限り再加速（自走）しないこと
+            let countBefore = sentFrames.filter { $0.first == 0xe0 }.count
+            fakeNow += 0.005
+            controller.handle(.fader(0, assistTarget + 0.005))
+            try await Task.sleep(for: .milliseconds(10))
+            #expect(sentFrames.filter { $0.first == 0xe0 }.count == countBefore)
+        } else {
+            Issue.record("Expected fader(0, assistTarget)")
+        }
+        // 実位置を 0.52 に合わせて停止
+        fakeNow += 0.005
+        controller.handle(.fader(0, 0.52))
+        #expect(!sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 52%")))
+
+        // 指が止まって 120ms 以上経過すると、先行オフセットが消えて実位置 0.52 と最終値の LCD % 表示が送信される（自己抑止も発火しない）
+        fakeNow += 0.15
+        for _ in 0..<80 where !sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 52%")) {
+            try await Task.sleep(for: .milliseconds(3))
         }
         #expect(sentFrames.contains(XTouchMCU.fader(0, 0.52)))
         #expect(sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 52%")))
+        #expect(!sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 75%")))
+        #expect(controller.isHostMotorSuppressed(0) == false)
+
+        // X-Touch 実機の 10-bit ADC 最小刻み (16 / 16383 ≈ 0.000977) でゆっくり連続スライドした際もエコーが凍結せず追従前進すること
+        sentFrames.removeAll()
+        let baseRaw = 8192
+        for step in 0...32 {
+            fakeNow += 0.012
+            let raw = min(16383, baseRaw + step * 16)
+            let event = try #require(XTouchMCU.decode(0xe0, UInt8(raw & 0x7f), UInt8((raw >> 7) & 0x7f)))
+            controller.handle(event)
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let sweepFaderFrames = sentFrames.filter { $0.first == 0xe0 }
+        #expect(sweepFaderFrames.count >= 3)
+        let lastSweepFrame = try #require(sweepFaderFrames.last)
+        if case let .fader(0, lastSweepTarget)? = XTouchMCU.decode(lastSweepFrame[0], lastSweepFrame[1], lastSweepFrame[2]) {
+            #expect(lastSweepTarget > 0.52)
+        } else {
+            Issue.record("Expected advancing fader target during 10-bit ADC sweep")
+        }
+        // スイープ停止後に settle させておく
+        fakeNow += 0.15
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(controller.isHostMotorSuppressed(0) == false)
 
         // 3) Master (ch 8) と Buses レイヤーでもタッチレスフェーダーが同様に追従・エコー返信される
         controller.handle(.fader(8, 0.65))
@@ -422,12 +474,12 @@ struct XTouchProduceBidirectionalTests {
         controller.setProduceStemsActive(true)
 
         var sentFrames: [[UInt8]] = []
-        var injectFollowupFaderOnNextLCDSend = false
+        var injectFollowupFaderOnNextFaderSend = false
         controller.start(ready: {}, greetingDuration: 0) { bytes in
             sentFrames.append(bytes)
-            // Issue #1: lcd.0.1 の非同期 IPC 送信中 (@MainActor サスペンド中) に次の .fader(0, 0.64) が到着する実機レースを再現
-            if injectFollowupFaderOnNextLCDSend, bytes == XTouchMCU.lcd(0, line: 1, text: " 52%") {
-                injectFollowupFaderOnNextLCDSend = false
+            // fader.0 (0.52) の非同期 IPC 送信中 (@MainActor サスペンド中) に次の .fader(0, 0.64) が到着する実機レースを再現
+            if injectFollowupFaderOnNextFaderSend, bytes == XTouchMCU.fader(0, 0.52) {
+                injectFollowupFaderOnNextFaderSend = false
                 await Task.yield()
                 controller.handle(.fader(0, 0.64))
             }
@@ -450,15 +502,21 @@ struct XTouchProduceBidirectionalTests {
         fakeNow += 0.25
         sentFrames.removeAll()
 
-        // Issue #1: lcd.0.1 送信サスペンド中に 0.52 → 0.64 へ動いても 200ms 自己抑止が誤発火せず、古い 0.52 ではなく最新 0.64 を送り、直後の 0.71 も通る
-        injectFollowupFaderOnNextLCDSend = true
+        // fader.0 (0.52) 送信サスペンド中に 0.52 → 0.64 へ動いても 200ms 自己抑止が誤発火せず、LCD SysEx を挟まずに上向き先行アシストが続き、直後の 0.71 も通る
+        injectFollowupFaderOnNextFaderSend = true
         controller.handle(.fader(0, 0.52))
-        for _ in 0..<60 where !sentFrames.contains(XTouchMCU.fader(0, 0.64)) {
+        for _ in 0..<60 where sentFrames.filter({ $0.first == 0xe0 }).count < 2 {
             try await Task.sleep(for: .milliseconds(2))
         }
         #expect(controller.isHostMotorSuppressed(0) == false)
-        #expect(!sentFrames.contains(XTouchMCU.fader(0, 0.52)))
-        #expect(sentFrames.contains(XTouchMCU.fader(0, 0.64)))
+        let secondFader = try #require(sentFrames.filter { $0.first == 0xe0 }.last)
+        if case let .fader(0, secondTarget)? = XTouchMCU.decode(secondFader[0], secondFader[1], secondFader[2]) {
+            #expect(secondTarget >= 0.64)
+        } else {
+            Issue.record("Expected upward power-assist fader frame")
+        }
+        #expect(!sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 52%")))
+        #expect(!sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 64%")))
 
         controller.handle(.fader(0, 0.71))
         #expect(abs(rack.slots[0].gain - 0.71) < 1e-5)

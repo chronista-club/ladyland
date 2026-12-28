@@ -1,7 +1,7 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`
 > **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
@@ -94,7 +94,7 @@ fileTime = t - startOffsetSeconds
   - 各波形レーン左ヘッダに現在割り当たっている **`XT1`〜`XT8`** バッジを表示し、実機フェーダー操作中（静電タッチ中およびタッチレス移動後 350ms 窓の `isChannelActive`）はハイライトする。LCD 背景色は `rotoColor` 未設定時に `BandPart` アクセント色へ自動フォールバックする。
 - **双方向同期・タッチレスフェーダー耐性・トランスポート拡張**:
   - 画面 ⇄ X-Touch 間でモーターフェーダー・V-Pot Pan リング＆プッシュ中央リセット・Mute・Solo・Select・Master フェーダーに加え、`PLAY (0x5E)` / `STOP (0x5D)` / **`CYCLE (0x56)`（Loop トグル＋LED 連動）** / **`Jog Wheel (CC 0x3C)`（再生カーソル前後スクラブ）** が双方向に同期する。
-  - Behringer X-Touch 実機では導電キャップ感度・接地・ESD 保護素子個体差により静電タッチ Note (`0x90 0x68..0x70`) が出ないまま 14-bit Pitch Bend (`0xE0..0xE8`) だけが届くチャンネル（および `touch` より数発先行する `.fader`）が存在する。そのため `XTouchController` は **ホスト起点モーター送信直後 `200ms`（`hostMotorEchoSuppressionWindow`）の間だけ未タッチ `.fader` を抑止**し、通常時はタッチ信号無しでも `.fader` を受理して送信ループを即時起床（`wakeSendLoop`）させ、`XTouchMCU.fader(ch, gain)` を即座にエコー返信することで X-Touch 内部のモーター目標レジスタを追従させて物理フェーダーの引き戻し（snap-back）を防ぐ。
+  - Behringer X-Touch 実機では導電キャップ感度・接地・ESD 保護素子個体差により静電タッチ Note (`0x90 0x68..0x70`) が出ないまま 14-bit Pitch Bend (`0xE0..0xE8`) だけが届くチャンネル（および `touch` より数発先行する `.fader`）が存在し、また本体ファームウェアはタッチ無し移動が約 0.5 秒続くと内部モーターサーボを強制 ON にする。そのため `XTouchController` は **ホスト起点モーター送信直後 `200ms`（`hostMotorEchoSuppressionWindow`）の間だけ未タッチ `.fader` を抑止**し、通常時のタッチレス移動では ① 15-byte `lcd.<ch>.1` SysEx 更新を `120ms` 保留して **3-byte `XTouchMCU.fader` エコーだけを最優先即送（`urgentFaderChannels`）** し、② 連続移動中（2 発目以降・前回目標追い越しまたは反転時のみ）はアプリ内音量を実位置に保ったままモーター目標値だけを進行方向へ `35ms` 予測分（`0.6%〜2.2%`）先行アシストさせ、停止 `120ms` 後に実位置と最終 LCD `%` へピタッと収束させることで、引き戻し・ブレーキ感・自走ループを同時に防ぐ。
 
 ## やってはいけない
 
@@ -117,3 +117,4 @@ fileTime = t - startOffsetSeconds
 - 2026-12-28: `StemTransportClock` / `LadyTape` / `ProduceStemDeckView` / [利用ガイド](../docs/guide/produce-stem-mix.md) を実装し、Moody Blues Round 2 `COMMIT READY` で Active 化。
 - 2026-12-28: Workspace 配下マルチセッション切替（`ProduceSessionBook` / SQLite `v20-produce-sessions` / `LadyTapeBufferCache`）および X-Touch × `Produce` 双方向ミキサー直結（`loadedStemSlots` 1:1 バンク・`XT1–XT8` バッジ・`CYCLE`・`Jog Wheel`）を追加（`mem_1CiTMcoSvyhK24JeLqGuis`）。
 - 2026-12-28: X-Touch 実機の静電タッチ未発火チャンネル（Ch 1〜3 等）でも引き戻しが起きないよう、タッチレス `.fader` 受理・即時モーター目標値エコー返信・ホスト起点モーター送信直後 200ms 逆流抑止・`isChannelActive` バッジ点灯を追加（`mem_1CiTV9zjmFV2bvw22EqMFN`）。
+- 2026-12-28: タッチレス連続移動時の 0.5 秒以降のサーボ抵抗を軽減するため、3-byte フェーダーエコー最優先送信（`urgentFaderChannels`）・移動中 120ms の `lcd.<ch>.1` SysEx 保留・自走防止ガード付き進行方向先行アシスト（電動パワステ補償）を追加（`mem_1CiTdw3pz8iYYkboGbHKC5`）。
