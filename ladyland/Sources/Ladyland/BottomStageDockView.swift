@@ -164,9 +164,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
     }
 
     private var bankStepper: some View {
-        let start = xtouch.bank.start
-        let end = min(start + 8, appState.rack.slots.count)
-        return HStack(spacing: 3) {
+        HStack(spacing: 3) {
             Button {
                 xtouch.move(-8)
             } label: {
@@ -176,9 +174,9 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(start == 0)
+            .disabled(!xtouch.canMoveBankBackward)
 
-            Text("T\(start + 1)–T\(end)")
+            Text(xtouch.compactBankRangeLabel)
                 .font(LadylandFont.captionNumber)
                 .foregroundColor(theme.textSecondary)
                 .monospacedDigit()
@@ -192,7 +190,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(end >= appState.rack.slots.count)
+            .disabled(!xtouch.canMoveBankForward)
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 1)
@@ -570,7 +568,7 @@ private struct MiniMixerSendsDockView: View {
                             )
                         }
                     } else {
-                        ForEach(xtouch.bank.indices(trackCount: rack.slots.count), id: \.self) { idx in
+                        ForEach(xtouch.activeTrackIndices, id: \.self) { idx in
                             MiniMixerTrackCard(
                                 slot: rack.slots[idx],
                                 isSelected: !appState.isMasterStripFocused && rack.activeStrip == .track(idx),

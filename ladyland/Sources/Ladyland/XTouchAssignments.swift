@@ -124,11 +124,29 @@ enum XTouchAssignments {
             .init(
                 id: "transport", control: "Transport",
                 action: language.text(
-                    "Story: bar navigation, Stop, Play and Record.",
-                    "Story の小節移動・停止・再生・録音",
-                    "Story: Taktposition, Stop, Play und Aufnahme."
+                    "Story & Produce Stems: Rewind, Fast-Forward, Stop, Play and Story Record.",
+                    "Story の小節移動・停止・再生・録音、および Produce ステムの同時再生・停止・シーク",
+                    "Story & Produce-Stems: Navigation, Stop, Play und Story-Aufnahme."
                 ),
                 notes: Transport.mackieNotes, assigned: true
+            ),
+            .init(
+                id: "cycle", control: "CYCLE",
+                action: language.text(
+                    "Toggle Loop playback for Produce Stems (creates a loop range if unset).",
+                    "Produce ステム再生の Loop ON/OFF を切替（未設定時は全体ループを作成）",
+                    "Loop-Wiedergabe für Produce-Stems umschalten."
+                ),
+                notes: 0x56...0x56, assigned: true
+            ),
+            .init(
+                id: "jog", control: language.text("Jog Wheel", "ジョグダイヤル", "Jog-Rad"),
+                action: language.text(
+                    "Scrub the Produce Stems playhead forward or backward.",
+                    "Produce ステムの再生カーソルを前後へスクラブ移動",
+                    "Playhead der Produce-Stems vor- oder zurückbewegen."
+                ),
+                notes: nil, assigned: true
             ),
             .init(
                 id: "assign", control: "ASSIGN / F1–F8",

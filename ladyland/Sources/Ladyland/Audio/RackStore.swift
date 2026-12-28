@@ -234,6 +234,9 @@ struct RackSnapshot: Codable {
 
     /// 内部 BPM（外部 Clock が無いときのテンポ。Workspace ごと — design/22。nil = 既定 120）
     var internalBPM: Double?
+
+    /// Workspace 配下の Produce マルチセッション帳（`ProduceSessionBook` の JSON — design/24。nil = 単一初期状態）
+    var produceSessions: String?
 }
 
 enum RackStore {

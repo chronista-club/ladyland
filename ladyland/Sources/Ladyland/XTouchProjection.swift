@@ -19,7 +19,9 @@ enum XTouchProjection {
         master: Float,
         touched: Set<Int>,
         greeting: Bool,
-        busesActive: Bool = false
+        busesActive: Bool = false,
+        transportPlaying: Bool = false,
+        cycleActive: Bool = false
     ) -> [XTouchFrame] {
         var frames: [XTouchFrame] = []
         func add(_ key: String, _ bytes: [UInt8]) { frames.append(XTouchFrame(key: key, bytes: bytes)) }
@@ -41,6 +43,9 @@ enum XTouchProjection {
         if !greeting {
             add("buses", XTouchMCU.led(0x43, on: busesActive))
             if !touched.contains(8) { add("fader.8", XTouchMCU.fader(8, master)) }
+            add("play", XTouchMCU.led(0x5e, on: transportPlaying))
+            add("stop", XTouchMCU.led(0x5d, on: !transportPlaying))
+            add("cycle", XTouchMCU.led(0x56, on: cycleActive))
         }
         return frames
     }

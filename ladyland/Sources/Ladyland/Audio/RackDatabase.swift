@@ -238,6 +238,13 @@ final class RackDatabase: @unchecked Sendable {
             }
         }
 
+        // Produce Workspace 配下マルチセッション（design/24。NULL = 既存の LadyTape 席を Session 1 として自動引き継ぎ）
+        migrator.registerMigration("v20-produce-sessions") { db in
+            try db.alter(table: "workspaceState") { t in
+                t.add(column: "produceSessions", .text)
+            }
+        }
+
         return migrator
     }
 
@@ -449,9 +456,15 @@ final class RackDatabase: @unchecked Sendable {
                     sql: "UPDATE workspaceState SET trackCount = ? WHERE workspaceID = ?",
                     arguments: [cleanTrackCount, archived])
             }
-            // hq / studio は 0 トラックのクリーン状態（行があるので load() は nil を返さない = スターター自動投入もしない）
+            // hq / studio は 0 トラックのクリーン状態（行があるので load() は nil を返さない = スターター自動投入もしない）。
+            // ⚠️ v18 時点の列だけを明示 SQL で入れる（後続 v20+ で増える WorkspaceStateRow の列を ALTER 前に参照しない）
             for id in [SeedWorkspace.hq, SeedWorkspace.studio] {
-                try WorkspaceStateRow.clean(workspaceID: id).insert(db)
+                try db.execute(
+                    sql: """
+                        INSERT INTO workspaceState (workspaceID, trackCount, selected, internalBPM)
+                        VALUES (?, ?, 0, ?)
+                        """,
+                    arguments: [id, cleanTrackCount, defaultBPM])
             }
         } else {
             // 空 DB: hq（アクティブ）と studio。状態行はまだ無い = load() は nil（初回起動のスターター投入の合図）
@@ -1043,6 +1056,7 @@ private struct WorkspaceStateRow: Codable, FetchableRecord, PersistableRecord {
     var miniLabSlot: Int?
     var lpd8KnobJack: String?
     var drumOrbits: String?
+    var produceSessions: String?
 
     static let legacyTrackCount = 8
 
@@ -1070,6 +1084,7 @@ private struct WorkspaceStateRow: Codable, FetchableRecord, PersistableRecord {
         miniLabSlot = snapshot.miniLabSlot
         lpd8KnobJack = snapshot.lpd8KnobJack
         drumOrbits = snapshot.drumOrbits
+        produceSessions = snapshot.produceSessions
     }
 
     func snapshot(
@@ -1092,6 +1107,7 @@ private struct WorkspaceStateRow: Codable, FetchableRecord, PersistableRecord {
         snapshot.tempoSync = tempoSync
         snapshot.lpd8KnobJack = lpd8KnobJack
         snapshot.drumOrbits = drumOrbits
+        snapshot.produceSessions = produceSessions
         return snapshot
     }
 }

@@ -68,16 +68,24 @@ enum StemBulkImporter {
         }
     }
 
-    /// 使用中トラックを飛ばし、空きトラックへ自然順で割り当てる
+    /// 空リール `LadyTape` トラック（卓共有チャンネル）を最優先で再利用し、残りを未使用の空きトラックへ自然順で割り当てる
     static func plan(
         urls: [URL],
         occupiedTrackIndices: Set<Int>,
+        reusableTapeTrackIndices: [Int] = [],
         maxTracks: Int
     ) -> [StemImportAssignment] {
         let sorted = urls.sorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
-        let available = (0..<maxTracks).filter { !occupiedTrackIndices.contains($0) }
+        var seen: Set<Int> = []
+        var available: [Int] = []
+        for idx in reusableTapeTrackIndices.sorted() where (0..<maxTracks).contains(idx) && seen.insert(idx).inserted {
+            available.append(idx)
+        }
+        for idx in 0..<maxTracks where !occupiedTrackIndices.contains(idx) && seen.insert(idx).inserted {
+            available.append(idx)
+        }
         return zip(sorted, available).map { url, trackIndex in
             let rawStem = url.deletingPathExtension().lastPathComponent
             let name = rawStem.isEmpty ? "Stem \(trackIndex + 1)" : rawStem
@@ -111,6 +119,71 @@ enum StemBulkImporter {
             return .bass
         }
         return .kbd
+    }
+}
+
+// MARK: - セッション間高速切替用 LRU デコードキャッシュ（非 RT スレッド専用）
+
+private final class LadyTapeBufferCache: @unchecked Sendable {
+    static let shared = LadyTapeBufferCache()
+
+    struct Key: Hashable {
+        let path: String
+        let rateBits: UInt64
+        let fileSize: Int64
+        let mtimeNanoseconds: Int64
+    }
+
+    private struct Entry {
+        let key: Key
+        let buffer: MultiSourceBuffer
+        let byteCost: Int
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+    private var totalBytes: Int = 0
+    private let maxEntries = 32
+    private let maxBytes = 1_536 * 1024 * 1024 // 約 1.5 GB 上限
+
+    static func makeKey(url: URL, rate: Double) -> Key? {
+        let std = url.standardizedFileURL
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: std.path) else {
+            return nil
+        }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let mtimeNs = Int64((mtime * 1_000_000_000).rounded())
+        return Key(path: std.path, rateBits: rate.bitPattern, fileSize: size, mtimeNanoseconds: mtimeNs)
+    }
+
+    func lookup(_ key: Key?) -> MultiSourceBuffer? {
+        guard let key else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let idx = entries.firstIndex(where: { $0.key == key }) else { return nil }
+        let hit = entries.remove(at: idx)
+        entries.append(hit)
+        return hit.buffer
+    }
+
+    func insert(_ buffer: MultiSourceBuffer, for key: Key?) {
+        guard let key else { return }
+        let channels = buffer.right == nil ? 1 : 2
+        let cost = max(4096, buffer.capacity * channels * MemoryLayout<Float>.size)
+        guard cost <= maxBytes else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if let existingIdx = entries.firstIndex(where: { $0.key == key }) {
+            totalBytes -= entries[existingIdx].byteCost
+            entries.remove(at: existingIdx)
+        }
+        entries.append(Entry(key: key, buffer: buffer, byteCost: cost))
+        totalBytes += cost
+        while entries.count > maxEntries || totalBytes > maxBytes, !entries.isEmpty {
+            let evicted = entries.removeFirst()
+            totalBytes -= evicted.byteCost
+        }
     }
 }
 
@@ -547,6 +620,118 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         startOffsetSeconds += ms / 1000.0
     }
 
+    /// 卓の `LadyTape` ノード・FX・Bus Send を維持したまま音声リールだけを空にする（マルチセッション切替用）
+    func unloadFile() {
+        lock.lock()
+        loadGeneration &+= 1
+        _sourceURL = nil
+        _fileDuration = 0
+        _startOffsetSeconds = 0
+        _trimInSeconds = 0
+        _trimOutSeconds = 0
+        _phaseInverted = false
+        _isLoading = false
+        _errorMessage = nil
+        rtBox.startOffsetBits.store(Double(0).bitPattern, ordering: .releasing)
+        rtBox.trimInBits.store(Double(0).bitPattern, ordering: .releasing)
+        rtBox.trimOutBits.store(Double(0).bitPattern, ordering: .releasing)
+        rtBox.phaseInverted.store(0, ordering: .releasing)
+        _uiRevision &+= 1
+        swapActiveBufferLocked(nil)
+        lock.unlock()
+        fireStateChangedNow()
+    }
+
+    /// セッション切替時に 1 トラック分のリールと編集値を一括適用する（LRU キャッシュヒット時は < 1ms）
+    func applyTake(
+        url: URL?,
+        startOffsetSeconds: Double,
+        trimInSeconds: Double,
+        trimOutSeconds: Double,
+        phaseInverted: Bool
+    ) {
+        guard let rawURL = url else {
+            unloadFile()
+            return
+        }
+        let stdURL = rawURL.standardizedFileURL
+        let rate = max(8_000, outputBus.format.sampleRate)
+        let cleanOffset = startOffsetSeconds.isFinite ? min(max(startOffsetSeconds, -3600), 3600) : 0
+
+        // 既に同一 URL が現エンジンレートで載っているならデコードもバッファ差し替えも不要
+        lock.lock()
+        if _sourceURL == stdURL, let existing = activeBuffer, existing.rate == rate {
+            let resolvedOut = (trimOutSeconds.isFinite && trimOutSeconds > 0 && trimOutSeconds <= existing.duration)
+                ? trimOutSeconds : existing.duration
+            let resolvedIn = trimInSeconds.isFinite
+                ? min(max(0, trimInSeconds), max(0, resolvedOut - 0.005)) : 0
+            _startOffsetSeconds = cleanOffset
+            _trimInSeconds = resolvedIn
+            _trimOutSeconds = resolvedOut
+            _phaseInverted = phaseInverted
+            _isLoading = false
+            _errorMessage = nil
+            rtBox.startOffsetBits.store(cleanOffset.bitPattern, ordering: .releasing)
+            rtBox.trimInBits.store(resolvedIn.bitPattern, ordering: .releasing)
+            rtBox.trimOutBits.store(resolvedOut.bitPattern, ordering: .releasing)
+            rtBox.phaseInverted.store(phaseInverted ? 1 : 0, ordering: .releasing)
+            _uiRevision &+= 1
+            lock.unlock()
+            fireStateChangedNow()
+            return
+        }
+        lock.unlock()
+
+        if FileManager.default.fileExists(atPath: stdURL.path),
+           let buffer = try? Self.decodeAudio(at: stdURL, rate: rate)
+        {
+            let resolvedOut = (trimOutSeconds.isFinite && trimOutSeconds > 0 && trimOutSeconds <= buffer.duration)
+                ? trimOutSeconds : buffer.duration
+            let resolvedIn = trimInSeconds.isFinite
+                ? min(max(0, trimInSeconds), max(0, resolvedOut - 0.005)) : 0
+            lock.lock()
+            loadGeneration &+= 1
+            currentEngineRate = rate
+            rtBox.engineRateBits.store(rate.bitPattern, ordering: .releasing)
+            _sourceURL = stdURL
+            _fileDuration = buffer.duration
+            _startOffsetSeconds = cleanOffset
+            _trimInSeconds = resolvedIn
+            _trimOutSeconds = resolvedOut
+            _phaseInverted = phaseInverted
+            _isLoading = false
+            _errorMessage = nil
+            rtBox.startOffsetBits.store(cleanOffset.bitPattern, ordering: .releasing)
+            rtBox.trimInBits.store(resolvedIn.bitPattern, ordering: .releasing)
+            rtBox.trimOutBits.store(resolvedOut.bitPattern, ordering: .releasing)
+            rtBox.phaseInverted.store(phaseInverted ? 1 : 0, ordering: .releasing)
+            _uiRevision &+= 1
+            swapActiveBufferLocked(buffer)
+            lock.unlock()
+        } else {
+            let cleanIn = trimInSeconds.isFinite ? max(0, trimInSeconds) : 0
+            let cleanOut = trimOutSeconds.isFinite ? max(0, trimOutSeconds) : 0
+            lock.lock()
+            loadGeneration &+= 1
+            _sourceURL = stdURL
+            _fileDuration = 0
+            _startOffsetSeconds = cleanOffset
+            _trimInSeconds = cleanIn
+            _trimOutSeconds = cleanOut
+            _phaseInverted = phaseInverted
+            _isLoading = false
+            _errorMessage = "ファイルが見つかりません: \(stdURL.lastPathComponent)"
+            rtBox.startOffsetBits.store(cleanOffset.bitPattern, ordering: .releasing)
+            rtBox.trimInBits.store(cleanIn.bitPattern, ordering: .releasing)
+            rtBox.trimOutBits.store(cleanOut.bitPattern, ordering: .releasing)
+            rtBox.phaseInverted.store(phaseInverted ? 1 : 0, ordering: .releasing)
+            _uiRevision &+= 1
+            swapActiveBufferLocked(nil)
+            lock.unlock()
+        }
+        fireStateChangedNow()
+    }
+
     /// 同期ファイルロード（テスト・小ファイル・復元用）
     func loadFile(at url: URL, preservingEdits: Bool = false) throws {
         let stdURL = url.standardizedFileURL
@@ -657,12 +842,17 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     // MARK: - 音声 / 動画デコード（WAV / AIFF / M4A / CAF / MOV / MP4）
 
     static func decodeAudioAsync(at url: URL, rate: Double) async throws -> MultiSourceBuffer {
+        let cacheKey = LadyTapeBufferCache.makeKey(url: url, rate: rate)
+        if let cached = LadyTapeBufferCache.shared.lookup(cacheKey) {
+            return cached
+        }
         let ext = url.pathExtension.lowercased()
         let isVideoContainer = ext == "mov" || ext == "mp4" || ext == "m4v"
         if !isVideoContainer {
             if let direct = try? await Task.detached(priority: .userInitiated, operation: {
                 try LadyMultiSampler.load(url: url, rate: rate)
             }).value {
+                LadyTapeBufferCache.shared.insert(direct, for: cacheKey)
                 return direct
             }
         }
@@ -674,20 +864,29 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         guard let audioTrack = tracks.first else {
             throw TapeError.unreadableAudioTrack(url.lastPathComponent)
         }
-        return try await Task.detached(priority: .userInitiated) {
+        let decoded = try await Task.detached(priority: .userInitiated) {
             try readPCMFromAssetTrack(asset: asset, audioTrack: audioTrack, durationSeconds: durationSeconds, rate: rate, fileName: url.lastPathComponent)
         }.value
+        LadyTapeBufferCache.shared.insert(decoded, for: cacheKey)
+        return decoded
     }
 
     static func decodeAudio(at url: URL, rate: Double) throws -> MultiSourceBuffer {
+        let cacheKey = LadyTapeBufferCache.makeKey(url: url, rate: rate)
+        if let cached = LadyTapeBufferCache.shared.lookup(cacheKey) {
+            return cached
+        }
         let ext = url.pathExtension.lowercased()
         let isVideoContainer = ext == "mov" || ext == "mp4" || ext == "m4v"
         if !isVideoContainer {
             if let direct = try? LadyMultiSampler.load(url: url, rate: rate) {
+                LadyTapeBufferCache.shared.insert(direct, for: cacheKey)
                 return direct
             }
         }
-        return try loadFromAVAssetSync(url: url, rate: rate)
+        let decoded = try loadFromAVAssetSync(url: url, rate: rate)
+        LadyTapeBufferCache.shared.insert(decoded, for: cacheKey)
+        return decoded
     }
 
     /// 同期フォールバック（専用 OS スレッドで分離し、Swift 協調スレッドプールの枯渇を起こさない）
@@ -971,6 +1170,14 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                     _uiRevision &+= 1
                     lock.unlock()
                 }
+            } else {
+                lock.lock()
+                _sourceURL = nil
+                _fileDuration = 0
+                _isLoading = false
+                _errorMessage = nil
+                swapActiveBufferLocked(nil)
+                lock.unlock()
             }
         }
     }

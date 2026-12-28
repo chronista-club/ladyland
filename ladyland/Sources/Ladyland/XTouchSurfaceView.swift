@@ -61,7 +61,9 @@ struct XTouchSurfaceView: View {
                     ))
                     Spacer()
                     Text(controller.layer == .tracks
-                        ? language.text("Tracks (8ch Bank) + Master", "Tracks (8ch バンク) + Master", "Tracks (8-Kanal-Bank) + Master")
+                        ? (controller.isUsingStemBank
+                            ? language.text("Produce Stems (8ch Bank) + Master", "Produce Stems (8ch 直結) + Master", "Produce-Stems (8-Kanal-Bank) + Master")
+                            : language.text("Tracks (8ch Bank) + Master", "Tracks (8ch バンク) + Master", "Tracks (8-Kanal-Bank) + Master"))
                         : language.text("Buses (B1–B8) + Master", "Buses (B1〜B8) + Master", "Busse (B1–B8) + Master")
                     )
                     .foregroundStyle(theme.textSecondary)
@@ -79,7 +81,7 @@ struct XTouchSurfaceView: View {
                         Text(error).font(LadylandFont.deskCaption).foregroundStyle(theme.semanticError)
                     }
                     mixerStrips
-                    if controller.bank.pending != 0 || controller.pendingLayer != nil {
+                    if controller.hasPendingBankMove || controller.pendingLayer != nil {
                         Text(language.text(
                             "Release the fader to switch its assigned channel.",
                             "フェーダーから手を離すと担当ストリップが切り替わります",
@@ -145,7 +147,7 @@ struct XTouchSurfaceView: View {
                     HStack(alignment: .top, spacing: 6) {
                         let stripWidth = max(92, (geometry.size.width - 42) / 8)
                         if controller.layer == .tracks {
-                            ForEach(controller.bank.indices(trackCount: rack.slots.count), id: \.self) { index in
+                            ForEach(controller.activeTrackIndices, id: \.self) { index in
                                 XTouchChannelStrip(
                                     slot: rack.slots[index],
                                     selected: !appState.isMasterStripFocused && rack.activeStrip == .track(index),
@@ -214,7 +216,7 @@ struct XTouchSurfaceView: View {
 
     private var navigation: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-            Text("T\(controller.bank.start + 1)–T\(min(controller.bank.start + 8, rack.slots.count)) / \(rack.slots.count) Tracks")
+            Text(controller.navigationHeaderLabel)
                 .font(LadylandFont.deskHeading)
                 .monospacedDigit()
             HStack(spacing: CreoUITokens.spacingM) {
@@ -233,9 +235,7 @@ struct XTouchSurfaceView: View {
 
     private func step(_ title: String, delta: Int) -> some View {
         Button(title) { controller.move(delta) }
-            .disabled(delta < 0
-                ? controller.bank.start + controller.bank.pending == 0
-                : controller.bank.start + controller.bank.pending >= rack.slots.count - 8)
+            .disabled(delta < 0 ? !controller.canMoveBankBackward : !controller.canMoveBankForward)
     }
 }
 

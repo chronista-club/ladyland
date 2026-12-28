@@ -971,13 +971,18 @@ final class InstrumentRack: ObservableObject {
     /// Produce マルチトラックステム同期再生クロック（design/24）
     let stemTransport = StemTransportClock()
 
-    /// `LadyTape` を積んでいる稼働スロット一覧（T1〜T64 順）
+    /// `LadyTape` を積んでいる稼働スロット一覧（空リール卓チャンネルを含む、T1〜T64 順）
     var stemSlots: [InstrumentSlot] {
         slots.filter { $0.audioUnit?.auAudioUnit is LadyTape }
     }
 
+    /// 音声リールが装填されている `LadyTape` スロット一覧（現セッションの可視・操作対象ステム列、T1〜T64 順）
+    var loadedStemSlots: [InstrumentSlot] {
+        slots.filter { ($0.audioUnit?.auAudioUnit as? LadyTape)?.sourceURL != nil }
+    }
+
     var hasLoadedStems: Bool {
-        slots.contains { ($0.audioUnit?.auAudioUnit as? LadyTape)?.sourceURL != nil }
+        !loadedStemSlots.isEmpty
     }
 
     var maxStemTimelineSeconds: Double {
