@@ -62,9 +62,10 @@ struct XTouchBusLayerTests {
         controller.handle(.move(8))
         #expect(controller.bank.start == 8)
 
-        // Bus 1〜8 への Fader（touch 必須）/ Pan / CenterPan / Mute / Solo / Select
+        // Bus 1〜8 への Fader（ホスト駆動直後 200ms は逆流無視、touch または通常時は入力受理）/ Pan / CenterPan / Mute / Solo / Select
         let originalTrack8Gain = rack.slots[8].gain
-        controller.handle(.fader(0, 0.25)) // touch 無し motor echo は無視
+        controller.noteHostMotorCommand(channel: 0)
+        controller.handle(.fader(0, 0.25)) // ホストモーター移動直後の逆流は無視
         #expect(rack.buses[0].gain == 0.8)
         controller.handle(.touch(0, true))
         controller.handle(.fader(0, 0.25))

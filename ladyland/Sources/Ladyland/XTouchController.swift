@@ -4,6 +4,11 @@ import RotoKit
 
 @MainActor
 final class XTouchController: ObservableObject {
+    /// ホスト起点（初期同期・Session/Bank/Layer切替・画面スライダー操作）でモーターを動かした直後の逆流抑止窓（秒）
+    static let hostMotorEchoSuppressionWindow: TimeInterval = 0.20
+    /// 静電タッチ未発火のフェーダー操作中に画面の `XT1〜XT8` バッジを点灯維持する時間窓（秒）
+    static let touchlessActivityWindow: TimeInterval = 0.35
+
     @Published private(set) var bank = XTouchBank()
     @Published private(set) var stemBankStart = 0
     @Published private(set) var stemBankPending = 0
@@ -17,27 +22,143 @@ final class XTouchController: ObservableObject {
     let onSelect: (Int) -> Void
     let onSelectBus: (Int) -> Void
     let onChange: () -> Void
+    let now: () -> TimeInterval
     var transportStateProvider: (() -> (playing: Bool, cycle: Bool))?
 
     init(
         rack: InstrumentRack,
         onSelect: @escaping (Int) -> Void,
         onSelectBus: ((Int) -> Void)? = nil,
-        onChange: @escaping () -> Void
+        onChange: @escaping () -> Void,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.rack = rack
         self.onSelect = onSelect
         self.onSelectBus = onSelectBus ?? { [weak rack] busIndex in rack?.selectBus(busIndex) }
         self.onChange = onChange
+        self.now = now
     }
 
     private var task: Task<Void, Never>?
+    private var sleepTask: Task<Void, Never>?
+    private var sendWakePending = false
     private var sent: [String: [UInt8]] = [:]
     private var stemTouched: Set<Int> = []
+    private var hostMotorSuppressedUntil: [Int: TimeInterval] = [:]
+    private var touchlessActiveUntil: [Int: TimeInterval] = [:]
+    private var touchlessExpiryTasks: [Int: Task<Void, Never>] = [:]
+    /// 実機フェーダー受信に由来する目標エコーバイト列（これが一致する送信はホスト起点モーター移動とみなさない）
+    private var hardwareDrivenFaderBytes: [Int: [UInt8]] = [:]
 
     /// 現在タッチされている物理フェーダー集合（0..<8 = Ch 1〜8, 8 = Master）
     var activeTouched: Set<Int> {
         bank.touched.union(stemTouched)
+    }
+
+    /// ホスト起点のモーター移動直後として記録し、200ms 間だけ未タッチ `.fader` の逆流を抑止する
+    func noteHostMotorCommand(channel: Int) {
+        guard (0...8).contains(channel) else { return }
+        hostMotorSuppressedUntil[channel] = now() + Self.hostMotorEchoSuppressionWindow
+    }
+
+    /// 指定チャンネルがホスト起点モーター移動直後の逆流抑止窓内にあるか
+    func isHostMotorSuppressed(_ channel: Int) -> Bool {
+        guard let deadline = hostMotorSuppressedUntil[channel] else { return false }
+        if now() < deadline {
+            return true
+        }
+        hostMotorSuppressedUntil.removeValue(forKey: channel)
+        return false
+    }
+
+    /// 静電タッチ中、または直近のタッチレスフェーダー移動中であれば `true`（`XT1〜XT8` バッジ等の表示用・副作用なし）
+    func isChannelActive(_ channel: Int) -> Bool {
+        if activeTouched.contains(channel) { return true }
+        guard let deadline = touchlessActiveUntil[channel] else { return false }
+        return now() < deadline
+    }
+
+    private func wakeSendLoop() {
+        sendWakePending = true
+        sleepTask?.cancel()
+        sleepTask = nil
+    }
+
+    private func waitNextSendCycle() async throws {
+        if sendWakePending {
+            sendWakePending = false
+            try Task.checkCancellation()
+            await Task.yield()
+            return
+        }
+        let sleeper = Task<Void, Never> {
+            _ = try? await Task.sleep(for: .milliseconds(50))
+        }
+        sleepTask = sleeper
+        await withTaskCancellationHandler {
+            await sleeper.value
+        } onCancel: {
+            sleeper.cancel()
+        }
+        sleepTask = nil
+        sendWakePending = false
+        try Task.checkCancellation()
+    }
+
+    private func scheduleTouchlessExpiry(for channel: Int) {
+        touchlessExpiryTasks[channel]?.cancel()
+        let delayMs = Int((Self.touchlessActivityWindow * 1000).rounded(.up)) + 15
+        touchlessExpiryTasks[channel] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            if let deadline = self.touchlessActiveUntil[channel], self.now() >= deadline {
+                self.touchlessActiveUntil.removeValue(forKey: channel)
+                self.touchlessExpiryTasks.removeValue(forKey: channel)
+                self.objectWillChange.send()
+            }
+        }
+    }
+
+    private func clearTouchlessActivity(for channel: Int) {
+        touchlessExpiryTasks[channel]?.cancel()
+        touchlessExpiryTasks.removeValue(forKey: channel)
+        touchlessActiveUntil.removeValue(forKey: channel)
+    }
+
+    private func recordHardwareFaderInput(channel: Int, clampedGain: Float) {
+        guard !activeTouched.contains(channel) else { return }
+        hardwareDrivenFaderBytes[channel] = XTouchMCU.fader(channel, clampedGain)
+        let wasActive = isChannelActive(channel)
+        touchlessActiveUntil[channel] = now() + Self.touchlessActivityWindow
+        scheduleTouchlessExpiry(for: channel)
+        // X-Touch 内部のモーター目標レジスタを即座に現在位置へ追従させ、物理フェーダーの引き戻しを防ぐ
+        sent.removeValue(forKey: "fader.\(channel)")
+        wakeSendLoop()
+        if !wasActive {
+            objectWillChange.send()
+        }
+    }
+
+    private func currentFaderBytes(for channel: Int) -> [UInt8] {
+        if channel == 8 {
+            return XTouchMCU.fader(8, rack.masterGain)
+        }
+        guard (0..<8).contains(channel) else { return [] }
+        let gain: Float
+        switch layer {
+        case .tracks:
+            if isUsingStemBank {
+                let loaded = rack.loadedStemSlots
+                let idx = clampedStemStart(stemCount: loaded.count) + channel
+                gain = loaded.indices.contains(idx) ? loaded[idx].gain : 0
+            } else {
+                let idx = bank.start + channel
+                gain = rack.slots.indices.contains(idx) ? rack.slots[idx].gain : 0
+            }
+        case .buses:
+            gain = rack.buses.indices.contains(channel) ? rack.buses[channel].gain : 0
+        }
+        return XTouchMCU.fader(channel, gain)
     }
 
     /// Produce Stems 直結バンクを使う状態か（ステムが 1 本以上装填済みかつ Produce Stems 表示中）
@@ -66,6 +187,7 @@ final class XTouchController: ObservableObject {
             if stemBankStart > maxStart {
                 stemBankStart = maxStart
                 stemBankPending = 0
+                invalidateFaderCacheForHostSwitch()
             }
             return
         }
@@ -75,10 +197,24 @@ final class XTouchController: ObservableObject {
             stemBankStart = maxStart
             stemBankPending = 0
         }
-        // フェーダー位置と LCD を即座に再投影させるため送信済みフェーダーキャッシュを無効化
-        for ch in 0..<8 {
+        invalidateFaderCacheForHostSwitch()
+    }
+
+    /// Session 切替・Bank/Layer 移動・Workspace 切替などホスト側の担当切替時に送信済みフェーダーキャッシュを無効化して即座に再投影させる
+    func invalidateFaderCacheForHostSwitch(includeMaster: Bool = false) {
+        let upper = includeMaster ? 8 : 7
+        for ch in 0...upper {
             sent.removeValue(forKey: "fader.\(ch)")
+            hardwareDrivenFaderBytes.removeValue(forKey: ch)
         }
+        wakeSendLoop()
+    }
+
+    /// 画面スライダー等ホスト側の音量変更を通知し、残存エコー印を消して送信ループを即時起床させる
+    func noteHostGainEdited(channel: Int) {
+        guard (0...8).contains(channel) else { return }
+        hardwareDrivenFaderBytes.removeValue(forKey: channel)
+        wakeSendLoop()
     }
 
     /// 指定した `slotIndex` が現在 X-Touch の Ch 1〜8 (`0..<8`) に割り当たっていればそのチャンネルを返す
@@ -156,6 +292,7 @@ final class XTouchController: ObservableObject {
             pendingLayer = nil
             if layer != target {
                 layer = target
+                invalidateFaderCacheForHostSwitch()
             }
         }
     }
@@ -167,6 +304,7 @@ final class XTouchController: ObservableObject {
 
     func move(_ delta: Int) {
         guard layer == .tracks else { return }
+        let before = activeBankIdentity
         if isUsingStemBank {
             let count = rack.loadedStemSlots.count
             let maxStart = Self.maxStemBankStart(stemCount: count)
@@ -182,16 +320,25 @@ final class XTouchController: ObservableObject {
         } else {
             bank.move(delta, trackCount: rack.slots.count)
         }
+        if before != activeBankIdentity {
+            invalidateFaderCacheForHostSwitch()
+        }
     }
 
     func select(_ index: Int) { onSelect(index) }
     func selectBus(_ busIndex: Int) { onSelectBus(busIndex) }
-    func setMaster(_ value: Float) { rack.masterGain = min(1, max(0, value)); onChange() }
+    func setMaster(_ value: Float) {
+        rack.masterGain = min(1, max(0, value))
+        onChange()
+        noteHostGainEdited(channel: 8)
+    }
 
     func handle(_ event: XTouchMCU.Event) {
         if case let .touch(index, down) = event {
             guard (0...8).contains(index) else { return }
             if down {
+                hostMotorSuppressedUntil.removeValue(forKey: index)
+                clearTouchlessActivity(for: index)
                 if isUsingStemBank {
                     stemTouched.insert(index)
                     objectWillChange.send()
@@ -199,6 +346,8 @@ final class XTouchController: ObservableObject {
                     bank.touch(index, down: true, trackCount: rack.slots.count)
                 }
             } else {
+                let bankBefore = activeBankIdentity
+                let layerBefore = layer
                 let removedStemTouch = stemTouched.remove(index) != nil
                 if bank.touched.contains(index) {
                     bank.touch(index, down: false, trackCount: rack.slots.count)
@@ -211,13 +360,17 @@ final class XTouchController: ObservableObject {
                 } else if removedStemTouch {
                     objectWillChange.send()
                 }
-            }
-            // release 後には現在値をもう一度送り、抑止期間中の値と揃える。
-            if !down {
-                sent.removeValue(forKey: "fader.\(index)")
                 if !hasChannelTouch, let next = pendingLayer {
                     pendingLayer = nil
                     layer = next
+                }
+                // release 後には現在値を即座にもう一度送り、抑止期間中の値と揃える。
+                if bankBefore != activeBankIdentity || layerBefore != layer {
+                    invalidateFaderCacheForHostSwitch()
+                } else {
+                    hardwareDrivenFaderBytes[index] = currentFaderBytes(for: index)
+                    sent.removeValue(forKey: "fader.\(index)")
+                    wakeSendLoop()
                 }
             }
             return
@@ -226,7 +379,11 @@ final class XTouchController: ObservableObject {
         if case .toggleBuses = event { toggleLayer(); return }
         if case let .move(delta) = event { move(delta); return }
         if case let .fader(8, gain) = event {
-            if activeTouched.contains(8) { setMaster(gain) }
+            guard activeTouched.contains(8) || !isHostMotorSuppressed(8) else { return }
+            let clamped = min(1, max(0, gain))
+            rack.masterGain = clamped
+            recordHardwareFaderInput(channel: 8, clampedGain: clamped)
+            onChange()
             return
         }
         let channel: Int
@@ -245,7 +402,13 @@ final class XTouchController: ObservableObject {
             if isUsingStemBank {
                 let loaded = rack.loadedStemSlots
                 let stemIdx = clampedStemStart(stemCount: loaded.count) + channel
-                guard loaded.indices.contains(stemIdx) else { return }
+                guard loaded.indices.contains(stemIdx) else {
+                    if case .fader = event, !activeTouched.contains(channel), !isHostMotorSuppressed(channel) {
+                        sent.removeValue(forKey: "fader.\(channel)")
+                        wakeSendLoop()
+                    }
+                    return
+                }
                 slot = loaded[stemIdx]
                 targetSlotIndex = slot.index
             } else {
@@ -256,8 +419,10 @@ final class XTouchController: ObservableObject {
             }
             switch event {
             case let .fader(_, gain):
-                guard activeTouched.contains(channel) else { return } // motor echo はgainへ戻さない
-                slot.gain = min(1, max(0, gain))
+                guard activeTouched.contains(channel) || !isHostMotorSuppressed(channel) else { return }
+                let clamped = min(1, max(0, gain))
+                slot.gain = clamped
+                recordHardwareFaderInput(channel: channel, clampedGain: clamped)
             case let .pan(_, delta): slot.pan = min(1, max(-1, slot.pan + Float(delta) * 0.02))
             case .centerPan: slot.pan = 0
             case .mute: slot.mute.toggle()
@@ -270,8 +435,10 @@ final class XTouchController: ObservableObject {
             let bus = rack.buses[channel]
             switch event {
             case let .fader(_, gain):
-                guard activeTouched.contains(channel) else { return }
-                bus.gain = min(1, max(0, gain))
+                guard activeTouched.contains(channel) || !isHostMotorSuppressed(channel) else { return }
+                let clamped = min(1, max(0, gain))
+                bus.gain = clamped
+                recordHardwareFaderInput(channel: channel, clampedGain: clamped)
             case let .pan(_, delta): bus.pan = min(1, max(-1, bus.pan + Float(delta) * 0.02))
             case .centerPan: bus.pan = 0
             case .mute: bus.mute.toggle()
@@ -356,6 +523,9 @@ final class XTouchController: ObservableObject {
                send: @escaping @MainActor ([UInt8]) async throws -> Void) {
         guard task == nil else { return }
         connected = true; greeting = true; error = nil; sent = [:]
+        sendWakePending = false
+        hostMotorSuppressedUntil.removeAll()
+        hardwareDrivenFaderBytes.removeAll()
         task = Task { [weak self] in
             await ready()
             guard let self, !Task.isCancelled else { return }
@@ -381,14 +551,38 @@ final class XTouchController: ObservableObject {
                     for frame in frames {
                         try Task.checkCancellation()
                         guard bankIdentity == activeBankIdentity, currentLayer == layer else { break }
-                        if frame.key.hasPrefix("fader."), let i = Int(frame.key.dropFirst(6)), activeTouched.contains(i) { continue }
-                        guard sent[frame.key] != frame.bytes else { continue }
-                        try await send(frame.bytes)
+                        let faderChannel: Int? = frame.key.hasPrefix("fader.") ? Int(frame.key.dropFirst(6)) : nil
+                        if let faderChannel, activeTouched.contains(faderChannel) { continue }
+                        let payloadBytes = faderChannel.map { self.currentFaderBytes(for: $0) } ?? frame.bytes
+                        guard sent[frame.key] != payloadBytes else {
+                            if let faderChannel, self.hardwareDrivenFaderBytes[faderChannel] == payloadBytes {
+                                self.hardwareDrivenFaderBytes.removeValue(forKey: faderChannel)
+                            }
+                            continue
+                        }
+                        let isHardwareEcho: Bool
+                        if let faderChannel {
+                            isHardwareEcho = (self.hardwareDrivenFaderBytes[faderChannel] == payloadBytes)
+                            if !isHardwareEcho {
+                                self.hardwareDrivenFaderBytes.removeValue(forKey: faderChannel)
+                            }
+                        } else {
+                            isHardwareEcho = false
+                        }
+                        try await send(payloadBytes)
                         try Task.checkCancellation()
-                        sent[frame.key] = frame.bytes
+                        sent[frame.key] = payloadBytes
+                        if let faderChannel {
+                            if self.hardwareDrivenFaderBytes[faderChannel] == payloadBytes {
+                                self.hardwareDrivenFaderBytes.removeValue(forKey: faderChannel)
+                            }
+                            if !isHardwareEcho {
+                                noteHostMotorCommand(channel: faderChannel)
+                            }
+                        }
                     }
                     error = nil
-                    try await Task.sleep(for: .milliseconds(50))
+                    try await waitNextSendCycle()
                 } catch {
                     if Task.isCancelled { break }
                     self.error = "X-Touch送信: \(error.localizedDescription)"
@@ -400,6 +594,16 @@ final class XTouchController: ObservableObject {
 
     func stop() async {
         connected = false; greeting = false
+        sleepTask?.cancel()
+        sleepTask = nil
+        sendWakePending = false
+        for expiryTask in touchlessExpiryTasks.values {
+            expiryTask.cancel()
+        }
+        touchlessExpiryTasks.removeAll()
+        touchlessActiveUntil.removeAll()
+        hostMotorSuppressedUntil.removeAll()
+        hardwareDrivenFaderBytes.removeAll()
         task?.cancel()
         await task?.value
         task = nil; sent = [:]; pendingLayer = nil

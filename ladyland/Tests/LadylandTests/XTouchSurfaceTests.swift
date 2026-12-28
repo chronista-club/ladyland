@@ -153,10 +153,11 @@ struct XTouchControllerTests {
         }
     }
 
-    @Test("64 Trackを移動してもMasterは独立。echoは無視しtouch中だけ入力")
+    @Test("64 Trackを移動してもMasterは独立。ホスト駆動直後は逆流無視・通常時はタッチレスも入力可")
     func fadersAndBank() async {
         let rack = InstrumentRack()
         let controller = XTouchController(rack: rack, onSelect: { rack.select($0) }, onChange: {})
+        controller.noteHostMotorCommand(channel: 0)
         controller.handle(.fader(0, 0.2))
         #expect(rack.slots[0].gain == 0.8)
         controller.move(8)
