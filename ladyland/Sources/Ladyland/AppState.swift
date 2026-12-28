@@ -2491,10 +2491,16 @@ final class AppState: ObservableObject {
         )
         guard !assignments.isEmpty else { return [] }
 
-        var loadedIndices: [Int] = []
+        struct MountedStemTarget {
+            let item: StemImportAssignment
+            let tape: LadyTape
+            let reusedExistingTape: Bool
+        }
+
+        var mountedTargets: [MountedStemTarget] = []
         for item in assignments {
             guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
-                return loadedIndices
+                return []
             }
             let slot = rack.slots[item.trackIndex]
             let reusedExistingTape = (slot.audioUnit?.auAudioUnit is LadyTape)
@@ -2504,30 +2510,57 @@ final class AppState: ObservableObject {
             guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen,
                   let tape = slot.audioUnit?.auAudioUnit as? LadyTape
             else {
-                return loadedIndices
+                return []
             }
-            do {
-                try await tape.loadFileAsync(at: item.url)
-                guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
-                    return loadedIndices
-                }
-                slot.customName = item.trackName
-                slot.explicitPart = item.part
-                slot.instrumentNode?.refreshStateCache()
-                loadedIndices.append(item.trackIndex)
-            } catch {
-                NSLog("tape: ⚠️ %@ の読み込みに失敗 — %@", item.url.lastPathComponent, error.localizedDescription)
-                if workspaceGeneration == wsGen, rack.contentGeneration == rackGen {
-                    if reusedExistingTape {
-                        tape.unloadFile()
-                    } else {
-                        clearTrack(slot)
+            slot.customName = item.trackName
+            slot.explicitPart = item.part
+            mountedTargets.append(
+                MountedStemTarget(item: item, tape: tape, reusedExistingTape: reusedExistingTape)
+            )
+        }
+        guard !mountedTargets.isEmpty else { return [] }
+
+        // 全トラックの音声読み込みと波形ピーク集計を並列実行する
+        let decodeOutcomes = await withTaskGroup(of: (Int, Bool).self, returning: [Int: Bool].self) { group in
+            for target in mountedTargets {
+                let trackIdx = target.item.trackIndex
+                let url = target.item.url
+                let tape = target.tape
+                group.addTask {
+                    do {
+                        try await tape.loadFileAsync(at: url)
+                        return (trackIdx, true)
+                    } catch {
+                        NSLog("tape: ⚠️ %@ の読み込みに失敗 — %@", url.lastPathComponent, error.localizedDescription)
+                        return (trackIdx, false)
                     }
                 }
             }
+            var map: [Int: Bool] = [:]
+            for await (trackIdx, succeeded) in group {
+                map[trackIdx] = succeeded
+            }
+            return map
         }
+
         guard workspaceGeneration == wsGen, rack.contentGeneration == rackGen else {
-            return loadedIndices
+            return []
+        }
+
+        var loadedIndices: [Int] = []
+        for target in mountedTargets {
+            let slot = rack.slots[target.item.trackIndex]
+            if decodeOutcomes[target.item.trackIndex] == true {
+                slot.customName = target.item.trackName
+                slot.explicitPart = target.item.part
+                slot.instrumentNode?.refreshStateCache()
+                loadedIndices.append(target.item.trackIndex)
+            } else if target.reusedExistingTape {
+                target.tape.unloadFile()
+                slot.customName = nil
+            } else {
+                clearTrack(slot)
+            }
         }
         if let first = loadedIndices.first {
             select(first)

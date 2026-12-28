@@ -56,20 +56,46 @@ final class MultiSourceBuffer: @unchecked Sendable {
         descriptor.initialize(to: LLMSSource(left: left, right: right ?? left, frames: 0))
     }
 
+    /// 長尺ストリーム読み込み用（全領域の事前ゼロ埋めを省略し、`commit` 時に末尾余剰分のみゼロ埋めする）
+    init(uninitializedCapacity: Int, stereo: Bool, rate: Double) {
+        self.capacity = max(1, uninitializedCapacity)
+        left = .allocate(capacity: self.capacity)
+        right = stereo ? .allocate(capacity: self.capacity) : nil
+        frames = 0
+        self.rate = rate
+        descriptor = .allocate(capacity: 1)
+        descriptor.initialize(to: LLMSSource(left: left, right: right ?? left, frames: 0))
+    }
+
     convenience init(left: [Float], right: [Float]?, rate: Double) {
-        self.init(capacity: left.count, stereo: right != nil, rate: rate)
-        left.withUnsafeBufferPointer { self.left.update(from: $0.baseAddress!, count: $0.count) }
+        self.init(uninitializedCapacity: left.count, stereo: right != nil, rate: rate)
+        if !left.isEmpty {
+            left.withUnsafeBufferPointer { self.left.initialize(from: $0.baseAddress!, count: $0.count) }
+        }
         if let right, let target = self.right {
-            right.withUnsafeBufferPointer { target.update(from: $0.baseAddress!, count: min($0.count, left.count)) }
+            let copyCount = min(right.count, left.count)
+            if copyCount > 0 {
+                right.withUnsafeBufferPointer { target.initialize(from: $0.baseAddress!, count: copyCount) }
+            }
+            if copyCount < left.count {
+                (target + copyCount).initialize(repeating: 0, count: left.count - copyCount)
+            }
         }
         commit(frames: left.count)
     }
 
-    /// 書き終えた長さを確定する（核へ渡す前に 1 回だけ）
-    func commit(frames: Int) {
-        self.frames = min(frames, capacity)
+    /// 書き終えた長さを確定する（核へ渡す前に 1 回だけ。ディスクキャッシュ済みのピーク段があれば再スキャンを省略）
+    func commit(frames: Int, precomputedPeaks: SourcePeakPyramid? = nil) {
+        let clamped = min(max(0, frames), capacity)
+        if clamped < capacity {
+            (left + clamped).initialize(repeating: 0, count: capacity - clamped)
+            if let right {
+                (right + clamped).initialize(repeating: 0, count: capacity - clamped)
+            }
+        }
+        self.frames = clamped
         descriptor.pointee.frames = Int64(self.frames)
-        peakPyramid = SourcePeakPyramid(left: left, right: right, frames: self.frames)
+        peakPyramid = precomputedPeaks ?? SourcePeakPyramid(left: left, right: right, frames: self.frames)
     }
 
     var isStereo: Bool { right != nil }

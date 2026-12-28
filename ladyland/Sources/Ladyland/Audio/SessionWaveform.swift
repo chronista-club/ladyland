@@ -30,24 +30,142 @@ struct SourcePeakPyramid {
     let fine: Level
     let coarse: Level
 
+    init(fine: Level, coarse: Level) {
+        self.fine = fine
+        self.coarse = coarse
+    }
+
     init(left: UnsafePointer<Float>, right: UnsafePointer<Float>?, frames: Int) {
-        let fine = Self.fold(count: frames, block: Self.fineBlock) { start, count in
-            var range = Self.range(left + start, left + start, count)
-            if let right {
-                let other = Self.range(right + start, right + start, count)
-                range = (min(range.low, other.low), max(range.high, other.high))
+        let fineBlocks = frames > 0 ? (frames + Self.fineBlock - 1) / Self.fineBlock : 0
+        var fineLows = [Float](repeating: 0, count: fineBlocks)
+        var fineHighs = [Float](repeating: 0, count: fineBlocks)
+
+        if fineBlocks > 0 {
+            fineLows.withUnsafeMutableBufferPointer { lowsBuf in
+                fineHighs.withUnsafeMutableBufferPointer { highsBuf in
+                    let lowsBase = UInt(bitPattern: lowsBuf.baseAddress!)
+                    let highsBase = UInt(bitPattern: highsBuf.baseAddress!)
+                    let leftBase = UInt(bitPattern: left)
+                    let rightBase = right.map { UInt(bitPattern: $0) } ?? 0
+                    let block = Self.fineBlock
+
+                    // 長尺音源（約 10 秒超）はマルチコアで分割集計する（各ワーカーは排他的な index 範囲のみ書く）
+                    if fineBlocks >= 8_192 {
+                        let workers = min(8, max(2, fineBlocks / 4_096))
+                        let chunk = (fineBlocks + workers - 1) / workers
+                        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                            let firstBlock = worker * chunk
+                            let lastBlock = min(fineBlocks, firstBlock + chunk)
+                            guard firstBlock < lastBlock else { return }
+                            let lOut = UnsafeMutablePointer<Float>(bitPattern: lowsBase)!
+                            let hOut = UnsafeMutablePointer<Float>(bitPattern: highsBase)!
+                            let lIn = UnsafePointer<Float>(bitPattern: leftBase)!
+                            let rIn = rightBase != 0 ? UnsafePointer<Float>(bitPattern: rightBase) : nil
+                            for index in firstBlock..<lastBlock {
+                                let start = index * block
+                                let cnt = min(block, frames - start)
+                                var r = Self.range(lIn + start, lIn + start, cnt)
+                                if let rIn {
+                                    let other = Self.range(rIn + start, rIn + start, cnt)
+                                    r = (min(r.low, other.low), max(r.high, other.high))
+                                }
+                                lOut[index] = r.low
+                                hOut[index] = r.high
+                            }
+                        }
+                    } else {
+                        let lOut = lowsBuf.baseAddress!
+                        let hOut = highsBuf.baseAddress!
+                        for index in 0..<fineBlocks {
+                            let start = index * block
+                            let cnt = min(block, frames - start)
+                            var r = Self.range(left + start, left + start, cnt)
+                            if let right {
+                                let other = Self.range(right + start, right + start, cnt)
+                                r = (min(r.low, other.low), max(r.high, other.high))
+                            }
+                            lOut[index] = r.low
+                            hOut[index] = r.high
+                        }
+                    }
+                }
             }
-            return range
         }
-        let coarse = fine.lows.withUnsafeBufferPointer { lows in
-            fine.highs.withUnsafeBufferPointer { highs in
+
+        let coarse = fineLows.withUnsafeBufferPointer { lows in
+            fineHighs.withUnsafeBufferPointer { highs in
                 Self.fold(count: lows.count, block: Self.coarseRatio) { start, count in
                     Self.range(lows.baseAddress! + start, highs.baseAddress! + start, count)
                 }
             }
         }
-        self.fine = Level(block: Self.fineBlock, lows: fine.lows, highs: fine.highs)
+        self.fine = Level(block: Self.fineBlock, lows: fineLows, highs: fineHighs)
         self.coarse = Level(block: Self.fineBlock * Self.coarseRatio, lows: coarse.lows, highs: coarse.highs)
+    }
+
+    /// 生 PCM バッファの読み込み完了前でもディスクキャッシュ済みピラミッドだけで波形ピーク列を即座に生成する
+    func previewEnvelope(
+        frames: Int,
+        rate: Double,
+        startSeconds: Double,
+        endSeconds: Double,
+        columns: Int
+    ) -> LadySampler.PeakEnvelope {
+        let first = startSeconds * rate
+        let perColumn = (endSeconds - startSeconds) * rate / Double(max(1, columns))
+        guard columns > 0, frames > 0, rate > 0, first.isFinite, perColumn.isFinite, perColumn > 0, !fine.lows.isEmpty else {
+            return LadySampler.PeakEnvelope(lows: [], highs: [])
+        }
+        var lows = [Float](repeating: 0, count: columns), highs = lows
+        let limit = Double(frames)
+        let selectedLevel = level(framesPerColumn: perColumn)
+
+        func frame(_ column: Int) -> Int {
+            var position = first + Double(column) * perColumn
+            if let selectedLevel, column > 0, column < columns {
+                position = (position / Double(selectedLevel.block)).rounded() * Double(selectedLevel.block)
+            }
+            return Int(min(max(0, position.rounded(.down)), limit))
+        }
+
+        func rangeFromPyramid(_ start: Int, _ end: Int, level curLevel: Level?) -> (low: Float, high: Float) {
+            guard start < end else { return (0, 0) }
+            if let curLevel, curLevel.block > fine.block {
+                let from = (start + curLevel.block - 1) / curLevel.block
+                let to = end / curLevel.block
+                guard from < to else { return rangeFromPyramid(start, end, level: fine) }
+                let body = curLevel.lows.withUnsafeBufferPointer { lPtr in
+                    curLevel.highs.withUnsafeBufferPointer { hPtr in
+                        Self.range(lPtr.baseAddress! + from, hPtr.baseAddress! + from, to - from)
+                    }
+                }
+                let head = rangeFromPyramid(start, from * curLevel.block, level: fine)
+                let tail = rangeFromPyramid(to * curLevel.block, end, level: fine)
+                return (min(body.low, head.low, tail.low), max(body.high, head.high, tail.high))
+            }
+            // fine 段（64 サンプル単位）で集計する（最終端ブロックも fine の末尾要素がそのまま保持している）
+            let maxIdx = fine.lows.count - 1
+            let firstFine = min(maxIdx, max(0, start / fine.block))
+            let lastFine = min(maxIdx, max(firstFine, (end - 1) / fine.block))
+            let count = lastFine - firstFine + 1
+            return fine.lows.withUnsafeBufferPointer { lPtr in
+                fine.highs.withUnsafeBufferPointer { hPtr in
+                    Self.range(lPtr.baseAddress! + firstFine, hPtr.baseAddress! + firstFine, count)
+                }
+            }
+        }
+
+        for column in 0..<columns {
+            let position = first + Double(column) * perColumn
+            guard position < limit, position + perColumn > 0 else { continue }
+            let start = frame(column)
+            let end = min(frames, max(start + 1, frame(column + 1)))
+            guard start < end else { continue }
+            let r = rangeFromPyramid(start, end, level: selectedLevel)
+            lows[column] = min(0, r.low)
+            highs[column] = max(0, r.high)
+        }
+        return LadySampler.PeakEnvelope(lows: lows, highs: highs)
     }
 
     /// この密度（1 列あたりのフレーム数）で読む段。nil = 生サンプルを全部読む
