@@ -952,15 +952,15 @@ private struct ProduceStemTrackRow: View {
                                 .font(LadylandFont.captionNumber.bold())
                                 .foregroundColor(isSelected ? theme.brandPrimary : theme.textTertiary)
                             if let xtChannel = appState.xtouch.assignedChannel(forSlotIndex: slot.index) {
-                                let touched = appState.xtouch.isChannelTouched(xtChannel)
+                                let active = appState.xtouch.isChannelActive(xtChannel)
                                 Text("XT\(xtChannel + 1)")
                                     .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                    .foregroundColor(touched ? theme.surfaceBgBase : (appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary))
+                                    .foregroundColor(active ? theme.surfaceBgBase : (appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary))
                                     .padding(.horizontal, 3.5)
                                     .padding(.vertical, 1)
                                     .background(
                                         RoundedRectangle(cornerRadius: 3)
-                                            .fill(touched ? theme.brandPrimary : theme.surfaceBgSubtle)
+                                            .fill(active ? theme.brandPrimary : theme.surfaceBgSubtle)
                                     )
                                     .help("X-Touch Ch \(xtChannel + 1)")
                             }

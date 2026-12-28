@@ -266,4 +266,246 @@ struct XTouchProduceBidirectionalTests {
         #expect(XTouchMCU.decode(0xb0, 0x3c, 0x03) == .jog(3))
         #expect(XTouchMCU.decode(0xb0, 0x3c, 0x42) == .jog(-2))
     }
+
+    @Test("静電タッチ未発火のフェーダー移動でも音量・LCD・モーター目標値エコーが即時追従し、ホスト起点モーター移動直後 200ms のみ逆流を抑止する")
+    @MainActor
+    func touchlessFaderUpdatesGainEchoesImmediatelyAndSuppressesHostMotorTravel() async throws {
+        // Action: mem_1CiTV9zjmFV2bvw22EqMFN
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-xt-touchless-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let wav = tempDir.appendingPathComponent("Stem.wav")
+        let format = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+        )
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        pcm.frameLength = 2400
+        let file = try AVAudioFile(forWriting: wav, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: pcm)
+
+        let rack = InstrumentRack()
+        for idx in 8..<10 {
+            try await rack.load(LadyTape.catalogEntry, into: rack.slots[idx])
+            rack.slots[idx].customName = "Stem\(idx - 7)"
+            let tape = try #require(rack.slots[idx].audioUnit?.auAudioUnit as? LadyTape)
+            try tape.loadFile(at: wav)
+        }
+
+        var fakeNow: TimeInterval = 100.0
+        let controller = XTouchController(
+            rack: rack,
+            onSelect: { rack.select($0) },
+            onSelectBus: { rack.selectBus($0) },
+            onChange: {},
+            now: { fakeNow }
+        )
+        controller.setProduceStemsActive(true)
+
+        var sentFrames: [[UInt8]] = []
+        controller.start(ready: {}, greetingDuration: 0) { bytes in
+            sentFrames.append(bytes)
+        }
+
+        // 初期同期フレームが送信されるまで待機（ホスト起点のモーター移動なので 200ms 抑止窓に入る）
+        for _ in 0..<100 where !sentFrames.contains(XTouchMCU.fader(0, 0.8)) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.isHostMotorSuppressed(0) == true)
+
+        // 1) ホスト起点モーター移動から 50ms 以内のタッチ無し .fader トランジェントは抑止される
+        fakeNow += 0.05
+        controller.handle(.fader(0, 0.12))
+        #expect(abs(rack.slots[8].gain - 0.8) < 1e-5)
+
+        // ただし同じ抑止窓内でも明示的な静電タッチ .touch(1, true) があれば人間操作として即優先される
+        sentFrames.removeAll()
+        controller.handle(.touch(1, true))
+        controller.handle(.fader(1, 0.42))
+        #expect(abs(rack.slots[9].gain - 0.42) < 1e-5)
+        controller.handle(.touch(1, false))
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(1, 0.42)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(sentFrames.contains(XTouchMCU.fader(1, 0.42)))
+
+        // 2) 200ms 経過後: X-Touch Ch 1 (touch 未発火) の連続フェーダー操作を受理し、即時エコーで引き戻しを防ぐ
+        fakeNow += 0.25
+        #expect(controller.isHostMotorSuppressed(0) == false)
+        sentFrames.removeAll()
+
+        controller.handle(.fader(0, 0.75))
+        #expect(abs(rack.slots[8].gain - 0.75) < 1e-5)
+        #expect(controller.isChannelTouched(0) == false)
+        #expect(controller.isChannelActive(0) == true)
+
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(0, 0.75)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(sentFrames.contains(XTouchMCU.fader(0, 0.75)))
+        #expect(sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 75%")))
+
+        // ハード起点のエコー返信はホスト抑止窓を発火させないため、直後の連続スライドも途切れず追従する
+        #expect(controller.isHostMotorSuppressed(0) == false)
+        fakeNow += 0.01
+        controller.handle(.fader(0, 0.52))
+        #expect(abs(rack.slots[8].gain - 0.52) < 1e-5)
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(0, 0.52)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(sentFrames.contains(XTouchMCU.fader(0, 0.52)))
+        #expect(sentFrames.contains(XTouchMCU.lcd(0, line: 1, text: " 52%")))
+
+        // 3) Master (ch 8) と Buses レイヤーでもタッチレスフェーダーが同様に追従・エコー返信される
+        controller.handle(.fader(8, 0.65))
+        #expect(abs(rack.masterGain - 0.65) < 1e-5)
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(8, 0.65)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(sentFrames.contains(XTouchMCU.fader(8, 0.65)))
+
+        controller.handle(.toggleBuses)
+        // レイヤー切替でホストが Bus 初期フェーダーを送った後の時刻へ進める
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.led(0x43, on: true)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        fakeNow += 0.25
+        sentFrames.removeAll()
+        controller.handle(.fader(0, 0.30))
+        #expect(abs(rack.buses[0].gain - 0.30) < 1e-5)
+        for _ in 0..<40 where !sentFrames.contains(XTouchMCU.fader(0, 0.30)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(sentFrames.contains(XTouchMCU.fader(0, 0.30)))
+
+        // 4) タッチレス操作停止から 350ms 超でアクティブバッジ状態が解除される
+        fakeNow += 0.40
+        #expect(controller.isChannelActive(0) == false)
+
+        await controller.stop()
+    }
+
+    @Test("非同期 IPC 送信のサスペンド中に後続フェーダー値が届いても自己抑止せず最新値を送り、空席パーク逆流抑止・Session切替再同期・350ms満了通知が正しく動く")
+    @MainActor
+    func asyncSendRaceUnassignedParkingAndSessionSwitchResync() async throws {
+        // Moody Blues Round 1 回帰検証 (Issues #1, #2, #3, #4)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-xt-race-\(UUID().uuidString)", isDirectory: true)
+        let supportDir = tempDir.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let wav = tempDir.appendingPathComponent("StemA.wav")
+        let format = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+        )
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        pcm.frameLength = 2400
+        let file = try AVAudioFile(forWriting: wav, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: pcm)
+
+        let rack = InstrumentRack()
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[0])
+        rack.slots[0].customName = "StemA"
+        let tape = try #require(rack.slots[0].audioUnit?.auAudioUnit as? LadyTape)
+        try tape.loadFile(at: wav)
+
+        var fakeNow: TimeInterval = 200.0
+        let controller = XTouchController(
+            rack: rack,
+            onSelect: { rack.select($0) },
+            onSelectBus: { rack.selectBus($0) },
+            onChange: {},
+            now: { fakeNow }
+        )
+        controller.setProduceStemsActive(true)
+
+        var sentFrames: [[UInt8]] = []
+        var injectFollowupFaderOnNextLCDSend = false
+        controller.start(ready: {}, greetingDuration: 0) { bytes in
+            sentFrames.append(bytes)
+            // Issue #1: lcd.0.1 の非同期 IPC 送信中 (@MainActor サスペンド中) に次の .fader(0, 0.64) が到着する実機レースを再現
+            if injectFollowupFaderOnNextLCDSend, bytes == XTouchMCU.lcd(0, line: 1, text: " 52%") {
+                injectFollowupFaderOnNextLCDSend = false
+                await Task.yield()
+                controller.handle(.fader(0, 0.64))
+            }
+        }
+
+        // 初期同期完了待ち（Ch 0 = 0.8、未割当の Ch 1..7 = 0 パークで全員 200ms 抑止窓に入る）
+        for _ in 0..<100 where !sentFrames.contains(XTouchMCU.fader(1, 0)) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Issue #2: 未割当チャンネル (Ch 1) のモーターが 0 へ移動中 (50ms 時点 = 抑止窓内) に逆流 .fader が来ても再送信ループを起こさない
+        fakeNow += 0.05
+        #expect(controller.isHostMotorSuppressed(1) == true)
+        sentFrames.removeAll()
+        controller.handle(.fader(1, 0.15))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(!sentFrames.contains(XTouchMCU.fader(1, 0)))
+
+        // 200ms 抑止窓明け
+        fakeNow += 0.25
+        sentFrames.removeAll()
+
+        // Issue #1: lcd.0.1 送信サスペンド中に 0.52 → 0.64 へ動いても 200ms 自己抑止が誤発火せず、古い 0.52 ではなく最新 0.64 を送り、直後の 0.71 も通る
+        injectFollowupFaderOnNextLCDSend = true
+        controller.handle(.fader(0, 0.52))
+        for _ in 0..<60 where !sentFrames.contains(XTouchMCU.fader(0, 0.64)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(controller.isHostMotorSuppressed(0) == false)
+        #expect(!sentFrames.contains(XTouchMCU.fader(0, 0.52)))
+        #expect(sentFrames.contains(XTouchMCU.fader(0, 0.64)))
+
+        controller.handle(.fader(0, 0.71))
+        #expect(abs(rack.slots[0].gain - 0.71) < 1e-5)
+
+        // Issue #4: [350ms, 365ms) の間に View.body 等から isChannelActive(0) が読まれても副作用で消さず、満了 Task が objectWillChange を発火する
+        var changeCount = 0
+        let cancellable = controller.objectWillChange.sink { _ in changeCount += 1 }
+        _ = cancellable
+        fakeNow += 0.355
+        #expect(controller.isChannelActive(0) == false)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(changeCount >= 1)
+
+        await controller.stop()
+
+        // Issue #3: Produce 表示中 (produceStemsActive == true) のまま Session 1 ⇄ Session 2 を切り替えた際も fader キャッシュが無効化され再送される
+        let database = try RackDatabase.inMemory()
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: supportDir)
+        await (try app.restoreSession(from: database))?.value
+        app.windowPlacement.workspaceTab = .produce
+        _ = await app.importStems(urls: [wav])
+        app.refreshXTouchProduceFocus()
+        #expect(app.xtouch.produceStemsActive == true)
+
+        var appSent: [[UInt8]] = []
+        app.xtouch.start(ready: {}, greetingDuration: 0) { bytes in
+            appSent.append(bytes)
+        }
+        for _ in 0..<100 where !appSent.contains(XTouchMCU.fader(0, 0.8)) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let s1ID = app.produceSessions.activeSession.id
+        _ = app.createProduceSession(named: "Session 2")
+        _ = await app.importStems(urls: [wav])
+        // Session 2 の初期同期が完了するのを待ってから記録をクリアし、produceStemsActive == true のまま Session 1 へ切り替える
+        appSent.removeAll()
+        for _ in 0..<60 where !appSent.contains(XTouchMCU.fader(0, 0.8)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(app.xtouch.produceStemsActive == true)
+        appSent.removeAll()
+        // 両セッションとも gain == 0.8 で produceStemsActive == true のままだが、Session 切替時にキャッシュ無効化＋再投影が走って fader.0 が再送されること
+        app.switchProduceSession(to: s1ID)
+        for _ in 0..<60 where !appSent.contains(XTouchMCU.fader(0, 0.8)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(appSent.contains(XTouchMCU.fader(0, 0.8)))
+        await app.xtouch.stop()
+    }
 }

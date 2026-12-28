@@ -2451,6 +2451,9 @@ final class AppState: ObservableObject {
     /// トラックの gain を直接設定する（Track 面のスライダー）
     func setGain(_ slot: InstrumentSlot, to value: Float) {
         slot.gain = min(1.0, max(0.0, value))
+        if let ch = xtouch.assignedChannel(forSlotIndex: slot.index) {
+            xtouch.noteHostGainEdited(channel: ch)
+        }
         xtouch.onChange()
         scheduleAutosave()  // [常時保存 28] 音量（ドラッグはデバウンスが畳む）
     }
@@ -2732,6 +2735,7 @@ final class AppState: ObservableObject {
                     self.saveRack(refresh: .all)
                 }
                 self.refreshXTouchProduceFocus()
+                self.xtouch.invalidateFaderCacheForHostSwitch()
                 self.objectWillChange.send()
             }
         }
@@ -2743,6 +2747,7 @@ final class AppState: ObservableObject {
         }
         rack.stemTransport.seek(to: max(0, record.playheadSeconds))
         refreshXTouchProduceFocus()
+        xtouch.invalidateFaderCacheForHostSwitch()
     }
 
     private func finalizeRestoredProduceSessions() {
@@ -2752,6 +2757,7 @@ final class AppState: ObservableObject {
         } else {
             applyProduceSessionToLiveRack(produceSessions.activeSession, pausePlayback: true)
         }
+        xtouch.invalidateFaderCacheForHostSwitch(includeMaster: true)
     }
 
     /// 現セッションの状態を保存し、卓（FX・Bus Send・基準 Gain/Pan）を共有した空リールの新規セッションを作って切り替える
