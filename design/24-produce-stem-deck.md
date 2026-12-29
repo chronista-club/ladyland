@@ -1,7 +1,7 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`、`mem_1CiWBmjYPEDpPZZrWVEqo1`
 > **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
@@ -62,6 +62,9 @@ fileTime = t - startOffsetSeconds
   - タイムライン上の可視クリップ区間は `[startOffsetSeconds + trimInSeconds, startOffsetSeconds + trimOutSeconds]` となる。
 - **`phaseInverted`（位相反転 `Ø`）**:
   - 出力サンプルに `-1.0` を掛ける。Air マイクとライン／近接マイクの位相干渉解消に使う。
+- **`clipGainDB`（非破壊素材ゲイン `-60…+36 dB` ＆ ワンクリック Normalize `-6.0 dBFS`）**:
+  - 32-bit Float レコーダーの `+0 dBFS` 超え記録（例: `+20〜+40 dBFS`）や小音量 Air 録り（`-30 dBFS` 等）を、元ファイル不変かつダイナミクス圧縮（音潰れ）ゼロの単一定数倍率 `clipGainLinear` として Audio FX・フェーダー・メーターの最前段で適用する（波形描画 `LadyTape.waveformPeaks` も同倍率に連動）。
+  - `SourcePeakPyramid.maxAbsPeak`（`coarse` 段の `vDSP` 集計、30 分超でも `< 0.05ms`）から素材ピークを即座に求め、新規読込時に `> 0 dBFS` の 32-bit Float 素材は自動で `-6.0 dBFS` へ初期設定するほか、個別 `Norm` ボタンおよび上部 `適正音量 (-6dB)` メニューで既存セッションも一括正規化（＋フェーダー `0.0 dB` 基準リセット）できる。
 
 ### 4. `Produce` マルチトラック波形デッキ UI（`ProduceStemDeckView`）
 
@@ -80,10 +83,10 @@ fileTime = t - startOffsetSeconds
 ## データモデルと永続化
 
 - **単体トラック状態 (`LadyTape.fullState`)**:
-  - `LadyTape` は `AUAudioUnit.fullState`（`"ladyTapeVersion": 1`, `"filePath"`, `"startOffsetSeconds"`, `"trimInSeconds"`, `"trimOutSeconds"`, `"phaseInverted"`）に状態を保持し、既存の `blob`・ドラフト棚と往復する。
+  - `LadyTape` は `AUAudioUnit.fullState`（`"ladyTapeVersion": 1`, `"filePath"`, `"startOffsetSeconds"`, `"trimInSeconds"`, `"trimOutSeconds"`, `"phaseInverted"`, `"clipGainDB"`）に状態を保持し、既存の `blob`・ドラフト棚と往復する。
 - **Workspace 配下マルチセッション (`ProduceSessionBook` / SQLite `v20-produce-sessions`)**:
   - 同一バンド／同一編成で録音した複数セッション（`Session 1` / `Session 2` …）を **1 Workspace 内でミキサー卓（各トラックの Audio FX チェーン・INST Trim・出力先・Bus 1〜8 / Aux Send）を共有したまま切り替えられる**よう、`workspaceState.produceSessions`（および `.lldata` の `produceSessions` ノード）に `ProduceSessionBook` JSON を保持する。
-  - 各 `ProduceSessionRecord` はトラックごとの音声リール（`filePath`, `customName`, `explicitPart`, `startOffsetSeconds`, `trimInSeconds`, `trimOutSeconds`, `phaseInverted`）とミックスバランス（`gain`, `pan`, `mute`, `solo`）、および `playheadSeconds` / Loop 区間を持つ。
+  - 各 `ProduceSessionRecord` はトラックごとの音声リール（`filePath`, `customName`, `explicitPart`, `startOffsetSeconds`, `trimInSeconds`, `trimOutSeconds`, `phaseInverted`, `clipGainDB`）とミックスバランス（`gain`, `pan`, `mute`, `solo`）、および `playheadSeconds` / Loop 区間を持つ（旧フォーマット JSON で `clipGainDB` が欠落している場合は `0.0 dB` で後方互換復元する）。
   - **既存データのゼロロス自動引き継ぎ**: `produceSessions == NULL` の既存 Workspace を開いた際は、その時点で載っている `LadyTape` スロット群から自動的に `Session 1` を生成する。
   - **卓共有と高速切替**: `+ 新規セッション` は `LadyTape.unloadFile()` で音声リールのみを外して `LadyTape` ノード・Audio FX・Bus Send・基準 Gain/Pan を卓に残し、次のファイル一括ドロップ（`StemBulkImporter`）では空リールの `LadyTape` 席を最優先で再利用する。デコード済み `MultiSourceBuffer` はプロセス内 LRU キャッシュ（`LadyTapeBufferCache`、上限 32 本 / 約 2.5 GB、レート非依存の `(path, size, mtime)` キー）に保持され、`Session 1 ⇄ Session 2` を `< 1ms` で切り替える。
 
@@ -124,3 +127,4 @@ fileTime = t - startOffsetSeconds
 - 2026-12-28: タッチレス連続移動時の 0.5 秒以降のサーボ抵抗を軽減するため、3-byte フェーダーエコー最優先送信（`urgentFaderChannels`）・移動中 120ms の `lcd.<ch>.1` SysEx 保留・自走防止ガード付き進行方向先行アシスト（電動パワステ補償）を追加（`mem_1CiTdw3pz8iYYkboGbHKC5`）。
 - 2026-12-28: 30 分超の長尺ステム群のロード高速化として、ネイティブサンプルレート保持＋RT 4点エルミート補間（オフライン 96kHz リサンプリングとレート変更時再デコードの撤廃）、マルチコア `vDSP` ピーク構築＋ディスクピークキャッシュ（`WaveformPeakDiskCache` `.llpeaks`）、全トラック並列インポート＆16MB超非同期 single-flight 復元を追加（`mem_1CiThM3aNeFUND5qxdG7fS`）。
 - 2026-12-29: X-Touch 実機の特定フェーダー不調時に曲データを汚さず退避できるよう、`Ch 1`〜`Ch 8` のチャンネル個別スキップ（Mac ローカル `UserDefaults` 保存、OFF チャンネルの `-∞` パーク＆入力無視、有効チャンネルへの詰め割り当て＆有効本数単位の `FADER BANK` ページ送り）を追加（`mem_1CiW9YXFrmLngW4g3DEEsm`）。
+- 2026-12-29: 32-bit Float の `+0 dBFS` 超え録音や小音量 Air 録音を音潰れゼロ（等倍スケーリング）でフェーダー `0.0 dB` 基準に整えられるよう、`LadyTape` 非破壊 `clipGainDB`（`-60…+36 dB`）・波形描画連動・`SourcePeakPyramid` 瞬時ピーク算出による単体/一括 `Normalize (-6.0 dBFS)`・旧 JSON 互換セッション永続化を追加（`mem_1CiWBmjYPEDpPZZrWVEqo1`）。

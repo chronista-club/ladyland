@@ -2653,6 +2653,7 @@ final class AppState: ObservableObject {
                     trimInSeconds: snap.trimInSeconds,
                     trimOutSeconds: snap.trimOutSeconds,
                     phaseInverted: snap.phaseInverted,
+                    clipGainDB: snap.clipGainDB,
                     gain: slot.gain,
                     pan: slot.pan,
                     mute: slot.mute,
@@ -2698,7 +2699,8 @@ final class AppState: ObservableObject {
                     startOffsetSeconds: take.startOffsetSeconds,
                     trimInSeconds: take.trimInSeconds,
                     trimOutSeconds: take.trimOutSeconds,
-                    phaseInverted: take.phaseInverted
+                    phaseInverted: take.phaseInverted,
+                    clipGainDB: take.clipGainDB
                 )
                 slot.customName = fileURL == nil ? nil : take.customName
                 if let part = take.explicitPart {
@@ -2756,7 +2758,8 @@ final class AppState: ObservableObject {
                         startOffsetSeconds: take.startOffsetSeconds,
                         trimInSeconds: take.trimInSeconds,
                         trimOutSeconds: take.trimOutSeconds,
-                        phaseInverted: take.phaseInverted
+                        phaseInverted: take.phaseInverted,
+                        clipGainDB: take.clipGainDB
                     )
                     slot.customName = take.customName
                     slot.explicitPart = take.explicitPart
@@ -2854,7 +2857,46 @@ final class AppState: ObservableObject {
         return true
     }
 
-    /// Produce 行の `×` でステムを外す: 他セッションが同じ卓席を使っていればリールだけ外し、単独なら席ごとクリアする
+    /// 装填済みの全 Produce ステムの非破壊 Clip Gain を一括 Normalize（既定 `-6.0 dBFS`、等倍スケーリングで音潰れなし）し、任意でフェーダーも `0.0 dB` 基準へ揃える
+    func normalizeAllProduceStems(
+        targetPeakDB: Float = LadyTape.defaultNormalizeTargetPeakDB,
+        resetFadersToUnity: Bool = true
+    ) {
+        var didResetAnyFader = false
+        for slot in rack.loadedStemSlots {
+            guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { continue }
+            let outcome = tape.requestNormalizeClipGain(targetPeakDB: targetPeakDB)
+            switch outcome {
+            case .applied, .deferredUntilLoaded:
+                if resetFadersToUnity {
+                    slot.gain = AudioGainMath.unityFader
+                    didResetAnyFader = true
+                }
+                slot.instrumentNode?.refreshStateCache()
+            case .unavailable:
+                break
+            }
+        }
+        syncActiveProduceSessionFromLiveRack()
+        if didResetAnyFader {
+            xtouch.invalidateFaderCacheForHostSwitch()
+        }
+        objectWillChange.send()
+        saveRack(refresh: .all)
+    }
+
+    func resetAllProduceClipGains() {
+        for slot in rack.loadedStemSlots {
+            if let tape = slot.audioUnit?.auAudioUnit as? LadyTape {
+                tape.clipGainDB = 0
+            }
+            slot.instrumentNode?.refreshStateCache()
+        }
+        syncActiveProduceSessionFromLiveRack()
+        objectWillChange.send()
+        saveRack(refresh: .all)
+    }
+
     func removeProduceStem(on slot: InstrumentSlot) {
         if produceSessions.otherSessionsReferenceFile(on: slot.index),
            let tape = slot.audioUnit?.auAudioUnit as? LadyTape
