@@ -1,8 +1,10 @@
 // Action: mem_1CiSW2faGLtUneqfUTJT5x（Design: design/24-produce-stem-deck.md）
 // Produce マルチトラック波形デッキ & 内蔵ステム音源 Lady Tape の単体・結合テスト
 
+import AppKit
 import AVFoundation
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ladyland
 
@@ -622,6 +624,111 @@ struct ProduceStemDeckTests {
         app.setGain(app.rack.slots[0], to: 0.088)
         app.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: true)
         #expect(abs(app.rack.slots[0].gain - 0.088) < 1e-5)
+    }
+
+    @Test("ProduceStemDeckView が再生中でも一括適正化 (-6dB) と同一フレームで Clip dB 表示を即時更新し、ツールバー1行表示とフル桁トラック名幅を維持する")
+    @MainActor
+    func produceDeckLiveClipReadoutSyncsImmediatelyDuringPlayback() async throws {
+        // Action: mem_1CiWF7Vpnnqh1hkKDSRTnx
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-deck-ui-\(UUID().uuidString)", isDirectory: true)
+        let supportDir = tempDir.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fmt = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)
+        )
+        let hotURL = tempDir.appendingPathComponent("TRACK07_ST_01.wav")
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 12_000))
+        pcm.frameLength = 12_000
+        let ch = try #require(pcm.floatChannelData?[0])
+        for i in 0..<12_000 { ch[i] = 16.0 * Float(sin(Double(i) * 0.05)) }
+        ch[500] = 32.0 // +30.103 dBFS -> Normalize -6.0 dBFS で -36.1 dB
+        do {
+            let out = try AVAudioFile(forWriting: hotURL, settings: fmt.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try out.write(from: pcm)
+        }
+
+        let database = try RackDatabase.inMemory()
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: supportDir)
+        await (try app.restoreSession(from: database))?.value
+        _ = await app.importStems(urls: [hotURL])
+        let tape = try #require(app.rack.slots[0].audioUnit?.auAudioUnit as? LadyTape)
+        tape.clipGainDB = 0
+
+        var measuredToolbarHeight: CGFloat = 0
+        let root = ThemedRoot {
+            ProduceStemDeckView(
+                mode: .constant(.stems),
+                onToolbarHeightChange: { measuredToolbarHeight = $0 }
+            )
+            .environment(\.appLanguage, .ja)
+            .environmentObject(app)
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 1080, height: 640)
+        window.contentView = hosting
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        hosting.layoutSubtreeIfNeeded()
+
+        // 時刻テキスト（ツールバー）や再生ヘッド線（右波形レーン）を含まない、1行目トラックの左ヘッダ領域だけを厳密に描画比較
+        func renderTrackRowHeaderPNG() throws -> Data {
+            hosting.layoutSubtreeIfNeeded()
+            let yOrigin: CGFloat = hosting.isFlipped ? 70 : (640 - 70 - ProduceStemDeckView.rowHeight)
+            let headerRect = NSRect(
+                x: 0,
+                y: yOrigin,
+                width: ProduceStemDeckView.leftHeaderWidth - 8,
+                height: ProduceStemDeckView.rowHeight
+            )
+            let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: headerRect))
+            hosting.cacheDisplay(in: headerRect, to: rep)
+            return try #require(rep.representation(using: .png, properties: [:]))
+        }
+
+        let headerAtZeroDB = try renderTrackRowHeaderPNG()
+
+        // 1. 再生中 (30fps playhead 更新稼働中) に Clip Gain のみ一括適正化 (-6.0 dBFS, フェーダー固定) を実行し、
+        //    タイマー待ち無し（同一フレーム 0ms）で左ヘッダ（Clip スライダー＆ "-36.1 dB"）が即時更新され、リセットで元画像と完全一致すること
+        app.rack.stemTransport.play()
+        defer { app.rack.stemTransport.pause() }
+        try await Task.sleep(for: .milliseconds(80))
+
+        app.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: false)
+        let headerAfterNormalize = try renderTrackRowHeaderPNG()
+        #expect(headerAfterNormalize != headerAtZeroDB, "再生中でも一括適正化の同一フレームで左ヘッダの Clip dB 表示が更新されること")
+
+        app.resetAllProduceClipGains()
+        let headerAfterReset = try renderTrackRowHeaderPNG()
+        #expect(headerAfterReset == headerAtZeroDB, "再生中でも Clip Gain リセットの同一フレームで 0.0 dB 表示へ戻ること")
+
+        // 2. 日本語 UI・長尺タイムカウンタ（36分超）でも上部ツールバーが縦折り返しを起こさず 1 行（<= 44pt）に収まること
+        app.rack.stemTransport.seek(to: 2200.8)
+        try await Task.sleep(for: .milliseconds(50))
+        for testWidth: CGFloat in [960, 1080] {
+            window.setContentSize(NSSize(width: testWidth, height: 640))
+            hosting.frame = NSRect(x: 0, y: 0, width: testWidth, height: 640)
+            hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(
+                measuredToolbarHeight > 20 && measuredToolbarHeight <= 44,
+                "幅 \(testWidth)pt で上部ツールバーが縦折り返しせず 1 行に収まること (実測 \(measuredToolbarHeight)pt)"
+            )
+        }
+
+        // 3. TRACK01_01 〜 TRACK07_ST_01 が TR..._01 に潰れない十分な左ヘッダ幅（>= 344pt）を持つこと
+        #expect(ProduceStemDeckView.leftHeaderWidth >= 344)
     }
 
     private static func peak(of buffer: AVAudioPCMBuffer) -> Float {

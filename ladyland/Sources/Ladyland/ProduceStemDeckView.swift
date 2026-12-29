@@ -13,9 +13,9 @@ enum ProduceCenterMode: String, CaseIterable {
     func title(in language: AppLanguage) -> String {
         switch self {
         case .stems:
-            return language.text("Multitrack Stems", "マルチトラック波形", "Mehrspur-Stems")
+            return language.text("Stems", "波形デッキ", "Stems")
         case .plugin:
-            return language.text("Plug-in View", "プラグイン画面", "Plug-in-Ansicht")
+            return language.text("Plug-in", "プラグイン", "Plug-in")
         }
     }
 
@@ -73,8 +73,10 @@ struct ProduceStageView<PluginStageContent: View>: View {
                         systemImage: appState.rack.stemTransport.isPlaying ? "pause.fill" : "play.fill"
                     )
                     .font(LadylandFont.caption.bold())
+                    .lineLimit(1)
                 }
                 .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, CreoUITokens.spacingM)
@@ -83,10 +85,16 @@ struct ProduceStageView<PluginStageContent: View>: View {
     }
 }
 
+private enum ProduceDeckTimers {
+    // View 再評価・再初期化のたびに TimerPublisher インスタンスが張り直されて購読が餓死するのを防ぐ共有クロック
+    static let playhead30Hz = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
+}
+
 private struct ProduceModeSwitcher: View {
     @Environment(\.creoTheme) private var theme
     @Environment(\.appLanguage) private var language
     @Binding var mode: ProduceCenterMode
+    var onToolbarHeightChange: ((CGFloat) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 2) {
@@ -100,6 +108,7 @@ private struct ProduceModeSwitcher: View {
                             .font(.system(size: 10, weight: .semibold))
                         Text(item.title(in: language))
                             .font(LadylandFont.caption.bold())
+                            .lineLimit(1)
                     }
                     .foregroundColor(selected ? theme.brandPrimary : theme.textSecondary)
                     .padding(.horizontal, 8)
@@ -113,6 +122,7 @@ private struct ProduceModeSwitcher: View {
                 .buttonStyle(.plain)
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(2)
         .background(
             RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
@@ -133,14 +143,16 @@ struct ProduceStemDeckView: View {
     @EnvironmentObject private var appState: AppState
 
     @Binding var mode: ProduceCenterMode
+    var onToolbarHeightChange: ((CGFloat) -> Void)? = nil
 
-    static let leftHeaderWidth: CGFloat = 288
+    static let leftHeaderWidth: CGFloat = 348
     static let rowHeight: CGFloat = 118
 
     @State private var customViewport: ZoomViewport?
     @State private var isDropTargeted = false
     @State private var isImporting = false
     @State private var playheadSeconds: Double = 0
+    @State private var deckTapeRevision: UInt64 = 0
     @State private var followingPlayhead = true
     @State private var rulerDragStartSeconds: Double?
     @State private var renamingSessionID: UUID?
@@ -151,6 +163,16 @@ struct ProduceStemDeckView: View {
 
     private var stemSlots: [InstrumentSlot] {
         appState.rack.loadedStemSlots
+    }
+
+    private func computeDeckTapeRevision() -> UInt64 {
+        var acc: UInt64 = UInt64(stemSlots.count)
+        for slot in stemSlots {
+            if let tape = slot.audioUnit?.auAudioUnit as? LadyTape {
+                acc = (acc &* 1099511628211) ^ (UInt64(slot.index) &<< 32) ^ tape.snapshot().revision
+            }
+        }
+        return acc
     }
 
     private var timelineDuration: Double {
@@ -190,6 +212,7 @@ struct ProduceStemDeckView: View {
                                 ProduceStemTrackRow(
                                     slot: slot,
                                     tape: tape,
+                                    deckTapeRevision: deckTapeRevision,
                                     viewport: vp,
                                     playheadSeconds: playheadSeconds,
                                     loopRange: clock.loopEnabled ? clock.loopRange : nil,
@@ -242,14 +265,16 @@ struct ProduceStemDeckView: View {
         }
         .onAppear {
             playheadSeconds = clock.currentPositionSeconds
+            deckTapeRevision = computeDeckTapeRevision()
             appState.refreshXTouchProduceFocus()
         }
         .onChange(of: appState.produceSessions.activeSessionID) { _, _ in
             playheadSeconds = clock.currentPositionSeconds
+            deckTapeRevision = computeDeckTapeRevision()
             customViewport = nil
             followingPlayhead = true
         }
-        .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(ProduceDeckTimers.playhead30Hz) { _ in
             let current = clock.currentPositionSeconds
             if abs(current - playheadSeconds) > 1e-4 {
                 playheadSeconds = current
@@ -260,6 +285,10 @@ struct ProduceStemDeckView: View {
                     }
                 }
             }
+            let latestRevision = computeDeckTapeRevision()
+            if latestRevision != deckTapeRevision {
+                deckTapeRevision = latestRevision
+            }
             // ループ無効で全ステムの末尾を超えたら自動一時停止
             let maxEnd = appState.rack.maxStemTimelineSeconds
             if clock.isPlaying, !clock.loopEnabled, maxEnd > 0.05, current >= maxEnd + 0.15 {
@@ -269,10 +298,28 @@ struct ProduceStemDeckView: View {
         }
     }
 
-    // MARK: - 上部ツールバー
+    // MARK: - 上部ツールバー（常時 1 行・縦折り返し禁止）
 
     private func deckToolbar(viewport vp: ZoomViewport) -> some View {
-        HStack(spacing: CreoUITokens.spacingS) {
+        ViewThatFits(in: .horizontal) {
+            deckToolbarRow(viewport: vp, flexibleSpacer: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                deckToolbarRow(viewport: vp, flexibleSpacer: false)
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, 6)
+        .background(theme.surfaceSurface)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            onToolbarHeightChange?(newHeight)
+        }
+    }
+
+    private func deckToolbarRow(viewport vp: ZoomViewport, flexibleSpacer: Bool) -> some View {
+        let _ = deckTapeRevision
+        return HStack(spacing: 6) {
             ProduceModeSwitcher(mode: $mode)
 
             produceSessionSwitcher
@@ -303,32 +350,40 @@ struct ProduceStemDeckView: View {
                     clock.togglePlayPause()
                     playheadSeconds = clock.currentPositionSeconds
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: clock.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 11, weight: .bold))
                         Text(clock.isPlaying
                             ? language.text("Pause", "一時停止", "Pause")
-                            : language.text("Play", "同時再生", "Abspielen"))
+                            : language.text("Play", "再生", "Play"))
                             .font(LadylandFont.caption.bold())
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(theme.brandPrimary)
                 .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(stemSlots.isEmpty)
 
                 Text("\(SessionTimeFormat.clock(playheadSeconds)) / \(SessionTimeFormat.clock(appState.rack.maxStemTimelineSeconds))")
                     .font(LadylandFont.captionNumber)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundColor(theme.textPrimary)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 4)
             }
+            .fixedSize(horizontal: true, vertical: false)
 
             // ループ制御
             loopControls(viewport: vp)
 
-            Spacer(minLength: 4)
+            if flexibleSpacer {
+                Spacer(minLength: 4)
+            }
 
             // ズーム＆パン
             zoomControls(viewport: vp)
@@ -371,8 +426,10 @@ struct ProduceStemDeckView: View {
                         systemImage: "waveform.path.ecg"
                     )
                     .font(LadylandFont.caption.bold())
+                    .lineLimit(1)
                 }
                 .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(hasPendingUncachedDecode || !hasAnyWaveform)
                 .help(language.text(
                     "Scale all stem peaks proportionally to -6.0 dBFS without compression (ideal for hot 32-bit Float or quiet Air tracks)",
@@ -389,8 +446,10 @@ struct ProduceStemDeckView: View {
                     ProgressView().controlSize(.small)
                     Text(language.text("Loading…", "読込中…", "Lädt …"))
                         .font(LadylandFont.caption)
+                        .lineLimit(1)
                         .foregroundColor(theme.textSecondary)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             workspaceSessionsMenu
@@ -399,16 +458,15 @@ struct ProduceStemDeckView: View {
                 openImportPanel()
             } label: {
                 Label(
-                    language.text("Add Stems…", "パート音源を追加…", "Stems hinzufügen …"),
+                    language.text("Add Stems…", "音源追加…", "Stems …"),
                     systemImage: "plus.rectangle.on.folder"
                 )
                 .font(LadylandFont.caption.bold())
+                .lineLimit(1)
             }
             .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, CreoUITokens.spacingM)
-        .padding(.vertical, 6)
-        .background(theme.surfaceSurface)
     }
 
     private func loopControls(viewport vp: ZoomViewport) -> some View {
@@ -428,9 +486,12 @@ struct ProduceStemDeckView: View {
                         .font(.system(size: 10, weight: .bold))
                     Text("Loop")
                         .font(LadylandFont.caption.bold())
+                        .lineLimit(1)
                     if let range {
                         Text("\(SessionTimeFormat.clock(range.start))–\(SessionTimeFormat.clock(range.end))")
                             .font(LadylandFont.captionNumber)
+                            .monospacedDigit()
+                            .lineLimit(1)
                     }
                 }
                 .foregroundColor(isLoopOn ? theme.brandPrimary : theme.textSecondary)
@@ -465,6 +526,7 @@ struct ProduceStemDeckView: View {
                 .help(language.text("Clear Loop", "ループ区間を解除", "Loop löschen"))
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func zoomControls(viewport vp: ZoomViewport) -> some View {
@@ -507,6 +569,7 @@ struct ProduceStemDeckView: View {
             .controlSize(.mini)
             .disabled(vp.end >= vp.duration - 0.001)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
@@ -523,6 +586,8 @@ struct ProduceStemDeckView: View {
                     .font(LadylandFont.caption.bold())
                     .foregroundColor(theme.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 160, alignment: .leading)
                 PopUpMenuIndicator()
             }
             .padding(.horizontal, 8)
@@ -606,6 +671,7 @@ struct ProduceStemDeckView: View {
                 "Neue Session in diesem Workspace anlegen"
             ))
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
@@ -618,8 +684,10 @@ struct ProduceStemDeckView: View {
                     .font(.system(size: 10))
                 Text("Sessions")
                     .font(LadylandFont.caption.bold())
+                    .lineLimit(1)
                 PopUpMenuIndicator()
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundColor(theme.textSecondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -929,12 +997,13 @@ private struct ProduceStemTrackRow: View {
 
     @ObservedObject var slot: InstrumentSlot
     let tape: LadyTape
+    let deckTapeRevision: UInt64
     let viewport: ZoomViewport
     let playheadSeconds: Double
     let loopRange: (start: Double, end: Double)?
     let onSeek: (Double) -> Void
 
-    @State private var snap: LadyTape.Snapshot
+    @State private var localEditTick: UInt64 = 0
     @State private var dragMode: ClipDragMode?
 
     private enum ClipDragMode {
@@ -943,21 +1012,13 @@ private struct ProduceStemTrackRow: View {
         case trimOut(initialTrimOut: Double)
     }
 
-    init(
-        slot: InstrumentSlot,
-        tape: LadyTape,
-        viewport: ZoomViewport,
-        playheadSeconds: Double,
-        loopRange: (start: Double, end: Double)?,
-        onSeek: @escaping (Double) -> Void
-    ) {
-        self.slot = slot
-        self.tape = tape
-        self.viewport = viewport
-        self.playheadSeconds = playheadSeconds
-        self.loopRange = loopRange
-        self.onSeek = onSeek
-        _snap = State(initialValue: tape.snapshot())
+    private func currentSnapshot() -> LadyTape.Snapshot {
+        _ = (deckTapeRevision, localEditTick)
+        return tape.snapshot()
+    }
+
+    private func noteLocalTapeEdit() {
+        localEditTick &+= 1
     }
 
     private var isSelected: Bool {
@@ -974,8 +1035,9 @@ private struct ProduceStemTrackRow: View {
     }
 
     var body: some View {
+        let snap = currentSnapshot()
         HStack(spacing: 0) {
-            leftHeader
+            leftHeader(snap: snap)
                 .frame(width: ProduceStemDeckView.leftHeaderWidth, height: ProduceStemDeckView.rowHeight)
                 .background(isSelected ? theme.surfaceBgEmphasis : theme.surfaceSurface)
 
@@ -983,18 +1045,14 @@ private struct ProduceStemTrackRow: View {
                 .fill(theme.surfaceBorder)
                 .frame(width: 1, height: ProduceStemDeckView.rowHeight)
 
-            waveformLane
+            waveformLane(snap: snap)
                 .frame(height: ProduceStemDeckView.rowHeight)
-        }
-        .onReceive(Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()) { _ in
-            let latest = tape.snapshot()
-            if latest != snap { snap = latest }
         }
     }
 
-    // MARK: - 左ヘッダ（名前・M/S/Ø・ヴォリューム・Pan・頭合わせ・ステレオメーター）
+    // MARK: - 左ヘッダ（名前・M/S/Ø・Clip Gain・ヴォリューム・Pan・頭合わせ・ステレオメーター）
 
-    private var leftHeader: some View {
+    private func leftHeader(snap: LadyTape.Snapshot) -> some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 5) {
                 // 1段目: パート色・T番号・トラック名・FX・M / S / Ø / 削除
@@ -1026,6 +1084,7 @@ private struct ProduceStemTrackRow: View {
                                 .foregroundColor(theme.textPrimary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                                .layoutPriority(1)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1042,7 +1101,7 @@ private struct ProduceStemTrackRow: View {
                     }
                     headerToggle("Ø", active: snap.phaseInverted, fg: theme.brandPrimary, bg: theme.brandPrimarySubtle) {
                         tape.phaseInverted.toggle()
-                        snap = tape.snapshot()
+                        noteLocalTapeEdit()
                     }
                     .help(language.text(
                         "Phase Invert (Ø) — flip polarity when blending Air & direct mics",
@@ -1074,7 +1133,7 @@ private struct ProduceStemTrackRow: View {
                             get: { Double(snap.clipGainDB) },
                             set: { newVal in
                                 tape.clipGainDB = Float(newVal)
-                                snap = tape.snapshot()
+                                noteLocalTapeEdit()
                                 appState.scheduleAutosave()
                             }
                         ),
@@ -1084,20 +1143,21 @@ private struct ProduceStemTrackRow: View {
 
                     Button {
                         tape.clipGainDB = 0
-                        snap = tape.snapshot()
+                        noteLocalTapeEdit()
                         appState.scheduleAutosave()
                     } label: {
                         Text(AudioGainMath.dbText(snap.clipGainDB))
                             .font(LadylandFont.captionNumber)
+                            .monospacedDigit()
                             .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
-                            .frame(width: 54, alignment: .trailing)
+                            .frame(width: 56, alignment: .trailing)
                     }
                     .buttonStyle(.plain)
-                    .help(clipGainTooltip)
+                    .help(clipGainTooltip(snap: snap))
 
                     Button {
                         _ = tape.normalizeClipGain(targetPeakDB: -6.0)
-                        snap = tape.snapshot()
+                        noteLocalTapeEdit()
                         appState.scheduleAutosave()
                     } label: {
                         Text("Norm")
@@ -1167,11 +1227,11 @@ private struct ProduceStemTrackRow: View {
                     .frame(width: 44)
                 }
 
-                // 3段目: Air 頭合わせ（Offset 表示 + ±ms ナッジ + カーソル頭揃え）
+                // 4段目: Air 頭合わせ（Offset 表示 + ±ms ナッジ + カーソル頭揃え）
                 HStack(spacing: 3) {
                     Button {
                         tape.startOffsetSeconds = 0
-                        snap = tape.snapshot()
+                        noteLocalTapeEdit()
                     } label: {
                         Text(offsetText(snap.startOffsetSeconds))
                             .font(LadylandFont.captionNumber)
@@ -1185,7 +1245,7 @@ private struct ProduceStemTrackRow: View {
                         Button(ms > 0 ? "+\(Int(ms))" : "\(Int(ms))") {
                             let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : 1.0
                             tape.nudgeOffset(byMilliseconds: ms * fine)
-                            snap = tape.snapshot()
+                            noteLocalTapeEdit()
                         }
                         .font(.system(size: 9, weight: .medium, design: .monospaced))
                         .controlSize(.mini)
@@ -1196,7 +1256,7 @@ private struct ProduceStemTrackRow: View {
 
                     Button {
                         tape.alignTrimStart(toTimelineSeconds: playheadSeconds)
-                        snap = tape.snapshot()
+                        noteLocalTapeEdit()
                     } label: {
                         HStack(spacing: 2) {
                             Image(systemName: "arrow.right.to.line")
@@ -1282,7 +1342,7 @@ private struct ProduceStemTrackRow: View {
 
     // MARK: - 右タイムライン波形レーン（上部グリップ＝横スライド、端ハンドル＝トリム、本体クリック＝シーク）
 
-    private var waveformLane: some View {
+    private func waveformLane(snap: LadyTape.Snapshot) -> some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
             let height = geo.size.height
@@ -1345,6 +1405,7 @@ private struct ProduceStemTrackRow: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         handleWaveformGestureChanged(
+                            snap: snap,
                             value: value,
                             width: width,
                             height: height,
@@ -1365,6 +1426,7 @@ private struct ProduceStemTrackRow: View {
     }
 
     private func handleWaveformGestureChanged(
+        snap: LadyTape.Snapshot,
         value: DragGesture.Value,
         width: CGFloat,
         height: CGFloat,
@@ -1395,13 +1457,13 @@ private struct ProduceStemTrackRow: View {
         switch dragMode {
         case .moveOffset(let initialOffset):
             tape.startOffsetSeconds = initialOffset + deltaSeconds
-            snap = tape.snapshot()
+            noteLocalTapeEdit()
         case .trimIn(let initialTrimIn):
             tape.trimInSeconds = initialTrimIn + deltaSeconds
-            snap = tape.snapshot()
+            noteLocalTapeEdit()
         case .trimOut(let initialTrimOut):
             tape.trimOutSeconds = initialTrimOut + deltaSeconds
-            snap = tape.snapshot()
+            noteLocalTapeEdit()
         case nil:
             break
         }
@@ -1419,7 +1481,7 @@ private struct ProduceStemTrackRow: View {
         return String(format: "%+.1f ms", ms)
     }
 
-    private var clipGainTooltip: String {
+    private func clipGainTooltip(snap: LadyTape.Snapshot) -> String {
         if let pk = snap.sourcePeakDB {
             return language.text(
                 String(format: "Raw file peak: %+.1f dBFS · Click to reset Clip Gain to 0.0 dB", pk),
