@@ -135,7 +135,7 @@ struct ProduceStemDeckView: View {
     @Binding var mode: ProduceCenterMode
 
     static let leftHeaderWidth: CGFloat = 288
-    static let rowHeight: CGFloat = 98
+    static let rowHeight: CGFloat = 118
 
     @State private var customViewport: ZoomViewport?
     @State private var isDropTargeted = false
@@ -332,6 +332,54 @@ struct ProduceStemDeckView: View {
 
             // ズーム＆パン
             zoomControls(viewport: vp)
+
+            if !stemSlots.isEmpty {
+                let hasPendingUncachedDecode = stemSlots.contains { slot in
+                    guard let tape = slot.audioUnit?.auAudioUnit as? LadyTape else { return false }
+                    let s = tape.snapshot()
+                    return s.isLoading && !s.hasWaveform
+                }
+                let hasAnyWaveform = stemSlots.contains { slot in
+                    (slot.audioUnit?.auAudioUnit as? LadyTape)?.snapshot().hasWaveform == true
+                }
+                Menu {
+                    Button(language.text(
+                        "Normalize All Stems to -6 dBFS + Reset Faders to 0.0 dB",
+                        "全パートを -6 dBFS に正規化 ＋ フェーダーを 0.0 dB に揃える",
+                        "Alle Stems auf -6 dBFS normalisieren + Fader auf 0,0 dB"
+                    )) {
+                        appState.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: true)
+                    }
+                    Button(language.text(
+                        "Normalize Clip Gain Only (-6 dBFS, Keep Current Faders)",
+                        "Clip Gain のみ -6 dBFS に正規化（現在のフェーダー位置を維持）",
+                        "Nur Clip-Gain auf -6 dBFS normalisieren (Fader behalten)"
+                    )) {
+                        appState.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: false)
+                    }
+                    Divider()
+                    Button(language.text(
+                        "Reset All Clip Gains to 0.0 dB",
+                        "全パートの Clip Gain を 0.0 dB に戻す",
+                        "Alle Clip-Gains auf 0,0 dB zurücksetzen"
+                    )) {
+                        appState.resetAllProduceClipGains()
+                    }
+                } label: {
+                    Label(
+                        language.text("Auto Level (-6dB)", "適正音量 (-6dB)", "Pegel (-6dB)"),
+                        systemImage: "waveform.path.ecg"
+                    )
+                    .font(LadylandFont.caption.bold())
+                }
+                .controlSize(.small)
+                .disabled(hasPendingUncachedDecode || !hasAnyWaveform)
+                .help(language.text(
+                    "Scale all stem peaks proportionally to -6.0 dBFS without compression (ideal for hot 32-bit Float or quiet Air tracks)",
+                    "音潰れのない等倍スケーリングで全パートの最大ピークを -6.0 dBFS に揃えます（32-bit Float 過大入力や小音量 Air 素材の適正化）",
+                    "Skaliert alle Stem-Spitzen verlustfrei auf -6,0 dBFS"
+                ))
+            }
 
             Divider().frame(height: 18)
 
@@ -1014,7 +1062,61 @@ private struct ProduceStemTrackRow: View {
                     .help(language.text("Remove Track", "このパートトラックを外す", "Spur entfernen"))
                 }
 
-                // 2段目: ヴォリュームスライダー（0.0 dB 基準）+ dB リセット + Pan
+                // 2段目: 素材 Clip Gain（非破壊等倍スケーリング・32-bit Float / 小音量 Air 対応）+ ワンクリック Norm (-6 dBFS)
+                HStack(spacing: 4) {
+                    Text("Clip")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
+                        .frame(width: 24, alignment: .leading)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(snap.clipGainDB) },
+                            set: { newVal in
+                                tape.clipGainDB = Float(newVal)
+                                snap = tape.snapshot()
+                                appState.scheduleAutosave()
+                            }
+                        ),
+                        in: Double(LadyTape.clipGainRangeDB.lowerBound)...Double(LadyTape.clipGainRangeDB.upperBound)
+                    )
+                    .controlSize(.mini)
+
+                    Button {
+                        tape.clipGainDB = 0
+                        snap = tape.snapshot()
+                        appState.scheduleAutosave()
+                    } label: {
+                        Text(AudioGainMath.dbText(snap.clipGainDB))
+                            .font(LadylandFont.captionNumber)
+                            .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
+                            .frame(width: 54, alignment: .trailing)
+                    }
+                    .buttonStyle(.plain)
+                    .help(clipGainTooltip)
+
+                    Button {
+                        _ = tape.normalizeClipGain(targetPeakDB: -6.0)
+                        snap = tape.snapshot()
+                        appState.scheduleAutosave()
+                    } label: {
+                        Text("Norm")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(theme.brandPrimary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(theme.brandPrimarySubtle))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!snap.hasWaveform)
+                    .help(language.text(
+                        "Normalize peak to -6.0 dBFS (pure constant gain — zero compression or distortion)",
+                        "素材全体の最大ピークを -6.0 dBFS に等倍揃え（コンプ無し・音潰れゼロ）",
+                        "Spitzenpegel verlustfrei auf -6,0 dBFS normalisieren"
+                    ))
+                }
+
+                // 3段目: ヴォリュームスライダー（0.0 dB 基準）+ dB リセット + Pan
                 HStack(spacing: 5) {
                     Image(systemName: slot.mute ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 10))
@@ -1199,6 +1301,7 @@ private struct ProduceStemTrackRow: View {
                     clipEnd: clipEnd,
                     fileName: snap.fileName ?? "",
                     offsetSeconds: snap.startOffsetSeconds,
+                    clipGainDB: snap.clipGainDB,
                     partColor: partColor,
                     isMuted: isAudiblyMuted
                 )
@@ -1315,6 +1418,17 @@ private struct ProduceStemTrackRow: View {
         if abs(ms) < 0.05 { return "0.0 ms" }
         return String(format: "%+.1f ms", ms)
     }
+
+    private var clipGainTooltip: String {
+        if let pk = snap.sourcePeakDB {
+            return language.text(
+                String(format: "Raw file peak: %+.1f dBFS · Click to reset Clip Gain to 0.0 dB", pk),
+                String(format: "元ファイルのピーク: %+.1f dBFS — クリックで Clip Gain を 0.0 dB に戻す", pk),
+                String(format: "Original-Spitzenpegel: %+.1f dBFS · Klicken für 0,0 dB", pk)
+            )
+        }
+        return language.text("Click to reset Clip Gain to 0.0 dB", "クリックで Clip Gain を 0.0 dB に戻す", "Clip-Gain auf 0,0 dB zurücksetzen")
+    }
 }
 
 // MARK: - 波形静止 Canvas（Playhead の 30fps 更新では再計算しない）
@@ -1329,6 +1443,7 @@ private struct ProduceWaveformStaticCanvas: View, Equatable {
     let clipEnd: Double
     let fileName: String
     let offsetSeconds: Double
+    let clipGainDB: Float
     let partColor: Color
     let isMuted: Bool
 
@@ -1338,6 +1453,7 @@ private struct ProduceWaveformStaticCanvas: View, Equatable {
             && lhs.clipStart == rhs.clipStart
             && lhs.clipEnd == rhs.clipEnd
             && lhs.fileName == rhs.fileName
+            && abs(lhs.clipGainDB - rhs.clipGainDB) < 1e-4
             && lhs.partColor == rhs.partColor
             && lhs.isMuted == rhs.isMuted
     }
@@ -1385,7 +1501,10 @@ private struct ProduceWaveformStaticCanvas: View, Equatable {
                         let offsetBadge = abs(offsetSeconds) >= 0.0001
                             ? String(format: "  (%+.1f ms)", offsetSeconds * 1000)
                             : ""
-                        let label = Text("↔ \(fileName)\(offsetBadge)")
+                        let clipBadge = abs(clipGainDB) >= 0.05
+                            ? String(format: "  [Clip %+.1f dB]", clipGainDB)
+                            : ""
+                        let label = Text("↔ \(fileName)\(offsetBadge)\(clipBadge)")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundColor(theme.textPrimary)
                         ctx.draw(label, at: CGPoint(x: clipRect.minX + 6, y: gripRect.midY), anchor: .leading)

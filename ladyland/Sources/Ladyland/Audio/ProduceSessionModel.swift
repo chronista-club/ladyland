@@ -18,6 +18,7 @@ struct ProduceStemTake: Codable, Equatable, Sendable {
     var trimInSeconds: Double
     var trimOutSeconds: Double
     var phaseInverted: Bool
+    var clipGainDB: Float = 0
     var gain: Float
     var pan: Float
     var mute: Bool
@@ -32,6 +33,7 @@ struct ProduceStemTake: Codable, Equatable, Sendable {
         trimInSeconds: Double = 0,
         trimOutSeconds: Double = 0,
         phaseInverted: Bool = false,
+        clipGainDB: Float = 0,
         gain: Float = AudioGainMath.unityFader,
         pan: Float = 0,
         mute: Bool = false,
@@ -45,10 +47,44 @@ struct ProduceStemTake: Codable, Equatable, Sendable {
         self.trimInSeconds = trimInSeconds
         self.trimOutSeconds = trimOutSeconds
         self.phaseInverted = phaseInverted
+        self.clipGainDB = LadyTape.clampClipGainDB(clipGainDB)
         self.gain = gain
         self.pan = pan
         self.mute = mute
         self.solo = solo
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case trackIndex
+        case filePath
+        case customName
+        case explicitPart
+        case startOffsetSeconds
+        case trimInSeconds
+        case trimOutSeconds
+        case phaseInverted
+        case clipGainDB
+        case gain
+        case pan
+        case mute
+        case solo
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        trackIndex = try c.decode(Int.self, forKey: .trackIndex)
+        filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        customName = try c.decodeIfPresent(String.self, forKey: .customName)
+        explicitPart = try c.decodeIfPresent(BandPart.self, forKey: .explicitPart)
+        startOffsetSeconds = try c.decodeIfPresent(Double.self, forKey: .startOffsetSeconds) ?? 0
+        trimInSeconds = try c.decodeIfPresent(Double.self, forKey: .trimInSeconds) ?? 0
+        trimOutSeconds = try c.decodeIfPresent(Double.self, forKey: .trimOutSeconds) ?? 0
+        phaseInverted = try c.decodeIfPresent(Bool.self, forKey: .phaseInverted) ?? false
+        clipGainDB = LadyTape.clampClipGainDB(try c.decodeIfPresent(Float.self, forKey: .clipGainDB) ?? 0)
+        gain = try c.decodeIfPresent(Float.self, forKey: .gain) ?? AudioGainMath.unityFader
+        pan = try c.decodeIfPresent(Float.self, forKey: .pan) ?? 0
+        mute = try c.decodeIfPresent(Bool.self, forKey: .mute) ?? false
+        solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
     }
 }
 

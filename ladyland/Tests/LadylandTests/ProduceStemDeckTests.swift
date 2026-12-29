@@ -467,6 +467,163 @@ struct ProduceStemDeckTests {
         }
     }
 
+    @Test("32bit Float +30dBFS 過大入力と -34dBFS 小音量 Air 素材に対し、非破壊 Clip Gain・ワンクリック Normalize (-6dB)・波形描画スケーリング・旧JSON互換セッション永続化が機能する")
+    @MainActor
+    func clipGainAndNormalizeRescueHot32BitFloatAndQuietAirStemsAndPersistAcrossSessions() async throws {
+        // Action: mem_1CiWBmjYPEDpPZZrWVEqo1
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-clip-gain-\(UUID().uuidString)", isDirectory: true)
+        let supportDir = tempDir.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleRate = 48_000.0
+        let frameCount = AVAudioFrameCount(24_000) // 0.5s
+        let monoFmt = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
+        )
+
+        func writeFloatWAV(name: String, amplitude: Float) throws -> URL {
+            let url = tempDir.appendingPathComponent(name)
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: frameCount))
+            buf.frameLength = frameCount
+            let dst = try #require(buf.floatChannelData?[0])
+            for i in 0..<Int(frameCount) {
+                let t = Double(i) / sampleRate
+                dst[i] = amplitude * Float(sin(2.0 * .pi * 440.0 * t))
+            }
+            dst[1200] = amplitude // 厳密なサンプルピークを刻印
+            let out = try AVAudioFile(
+                forWriting: url,
+                settings: monoFmt.settings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+            try out.write(from: buf)
+            return url
+        }
+
+        // 1) +30.103 dBFS (振幅 32.0) の 32-bit Float WAV と -33.979 dBFS (振幅 0.02) の小音量 Air WAV
+        let hotURL = try writeFloatWAV(name: "01_HotMic_32f.wav", amplitude: 32.0)
+        let quietURL = try writeFloatWAV(name: "02_QuietAir_32f.wav", amplitude: 0.02)
+
+        let rack = InstrumentRack()
+        try rack.startOffline(sampleRate: 48_000, maximumFrames: 1024)
+        defer { rack.engine.stop() }
+
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[0])
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[1])
+        let hotTape = try #require(rack.slots[0].audioUnit?.auAudioUnit as? LadyTape)
+        let quietTape = try #require(rack.slots[1].audioUnit?.auAudioUnit as? LadyTape)
+
+        // 新規非同期ロード時: > 0 dBFS の 32-bit Float 素材は自動で -6.0 dBFS へ Clip Gain が当たり、<= 0 dBFS 素材は 0.0 dB のまま
+        try await hotTape.loadFileAsync(at: hotURL)
+        try await quietTape.loadFileAsync(at: quietURL)
+
+        let expectedHotPeakDB = 20.0 * log10f(32.0) // +30.103 dBFS
+        let expectedHotClipGain = -6.0 - expectedHotPeakDB // -36.103 dB
+        #expect(abs(hotTape.sourcePeakAmplitude - 32.0) < 1e-3)
+        #expect(abs((hotTape.sourcePeakDB ?? 0) - expectedHotPeakDB) < 0.05)
+        #expect(abs(hotTape.clipGainDB - expectedHotClipGain) < 0.05)
+        #expect(abs(quietTape.clipGainDB - 0.0) < 1e-5)
+
+        // 波形エンベロープも clipGainLinear を反映し、+30dBFS 素材が ±1.0 海苔にならず約 0.50 (-6dBFS) に収まること
+        let hotPeaks = hotTape.waveformPeaks(timelineStart: 0, timelineEnd: 0.5, columns: 64)
+        let hotWaveMax = hotPeaks.highs.max() ?? 0
+        #expect(hotWaveMax > 0.45 && hotWaveMax < 0.55)
+
+        // 小音量 Air 素材 (-34 dBFS) にワンクリック Normalize (-6.0 dBFS) を実行すると +27.98 dB 持ち上がり波形も可視化されること
+        let normalizedQuietGain = try #require(quietTape.normalizeClipGain(targetPeakDB: -6.0))
+        let expectedQuietGain = -6.0 - (20.0 * log10f(0.02)) // +27.979 dB
+        #expect(abs(normalizedQuietGain - expectedQuietGain) < 0.05)
+        let quietPeaks = quietTape.waveformPeaks(timelineStart: 0, timelineEnd: 0.5, columns: 64)
+        let quietWaveMax = quietPeaks.highs.max() ?? 0
+        #expect(quietWaveMax > 0.45 && quietWaveMax < 0.55)
+
+        // オフライン再生でも +30dBFS 素材がフェーダー 0.0 dB のまま飽和せず適正レベル (< 0.6) で鳴ること
+        rack.slots[0].gain = AudioGainMath.unityFader
+        rack.slots[1].mute = true
+        rack.stemTransport.seek(to: 0.02)
+        rack.stemTransport.play()
+        _ = try rack.renderOffline(frames: 1024)
+        let renderedHot = try rack.renderOffline(frames: 1024)
+        let renderedPeak = Self.peak(of: renderedHot)
+        // -6.0 dBFS (= 10^(-6/20) ≈ 0.5012) で正確にレンダリングされ、+30 dBFS (32.0) の飽和が完全に解消していること
+        #expect(renderedPeak > 0.45 && renderedPeak < 0.55)
+
+        // fullState 往復で clipGainDB が保存・復元されること
+        hotTape.clipGainDB = -24.5
+        let savedState = hotTape.fullState
+        try await rack.load(LadyTape.catalogEntry, into: rack.slots[2])
+        let restoredTape = try #require(rack.slots[2].audioUnit?.auAudioUnit as? LadyTape)
+        restoredTape.fullState = savedState
+        #expect(abs(restoredTape.clipGainDB - (-24.5)) < 1e-4)
+
+        // AppState 一括適正化 (normalizeAllProduceStems) で -29 dB に絞っていたフェーダーも 0.0 dB に戻り、Session 切替でも clipGainDB が往復すること
+        let database = try RackDatabase.inMemory()
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: supportDir)
+        await (try app.restoreSession(from: database))?.value
+        let imported = await app.importStems(urls: [hotURL, quietURL])
+        #expect(imported == [0, 1])
+
+        let appHotTape = try #require(app.rack.slots[0].audioUnit?.auAudioUnit as? LadyTape)
+        let appQuietTape = try #require(app.rack.slots[1].audioUnit?.auAudioUnit as? LadyTape)
+        // 既存 bbstudio 状態を模擬: clipGain=0 のままフェーダーを -29 dB (gain ≈ 0.088) に絞っていた状態
+        appHotTape.clipGainDB = 0
+        app.setGain(app.rack.slots[0], to: 0.088)
+        app.setGain(app.rack.slots[1], to: 0.35)
+
+        app.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: true)
+        #expect(abs(appHotTape.clipGainDB - expectedHotClipGain) < 0.05)
+        #expect(abs(appQuietTape.clipGainDB - expectedQuietGain) < 0.05)
+        #expect(abs(app.rack.slots[0].gain - AudioGainMath.unityFader) < 1e-5)
+        #expect(abs(app.rack.slots[1].gain - AudioGainMath.unityFader) < 1e-5)
+
+        let s1ID = app.produceSessions.activeSession.id
+        _ = app.createProduceSession(named: "Session 2")
+        app.switchProduceSession(to: s1ID)
+        #expect(abs(appHotTape.clipGainDB - expectedHotClipGain) < 0.05)
+        #expect(abs(appQuietTape.clipGainDB - expectedQuietGain) < 0.05)
+
+        // 旧フォーマット JSON（clipGainDB キー未含有）の ProduceSessionBook をゼロロスでデコードできること（既定 0.0 dB）
+        let legacyJSON = """
+        {"activeSessionID":"00000000-0000-0000-0000-000000000001","sessions":[{"id":"00000000-0000-0000-0000-000000000001","loopEnabled":false,"name":"Session 1","playheadSeconds":12.5,"takes":[{"customName":"TRACK01_01","filePath":"/tmp/t1.wav","gain":0.088,"mute":false,"pan":0,"phaseInverted":false,"solo":false,"startOffsetSeconds":0,"trackIndex":0,"trimInSeconds":0,"trimOutSeconds":10}]}],"version":1}
+        """
+        let decodedLegacy = try #require(ProduceSessionBook.decode(json: legacyJSON))
+        #expect(decodedLegacy.activeSession.takes.count == 1)
+        #expect(decodedLegacy.activeSession.takes[0].clipGainDB == 0)
+        #expect(decodedLegacy.activeSession.takes[0].customName == "TRACK01_01")
+
+        // 16MB超相当の未キャッシュ非同期デコード中 (_isLoading == true, ピーク未確定) に Normalize (-12.0 dBFS) が呼ばれた場合、
+        // デコード完了の瞬間（RT バッファ公開前）に予約された -12.0 dBFS 正規化が正確に適用されること
+        let uncachedHotURL = try writeFloatWAV(name: "03_UncachedInFlight_32f.wav", amplitude: 32.0)
+        var requestedInFlightNormalize = false
+        hotTape.onStateChanged = { [weak hotTape] in
+            guard let hotTape, !requestedInFlightNormalize, hotTape.snapshot().isLoading else { return }
+            requestedInFlightNormalize = true
+            _ = hotTape.normalizeClipGain(targetPeakDB: -12.0)
+        }
+        defer { hotTape.onStateChanged = nil }
+        try await hotTape.loadFileAsync(at: uncachedHotURL)
+        #expect(requestedInFlightNormalize == true)
+        let expectedMinus12Gain = -12.0 - expectedHotPeakDB // -42.103 dB (既定 -6dB の -36.103 dB ではなく予約値 -12dB が勝つこと)
+        #expect(abs(hotTape.clipGainDB - expectedMinus12Gain) < 0.05)
+
+        // ファイル欠損トラックでは normalizeAllProduceStems が保存済みフェーダー値 (0.088) を 0.0 dB で潰さないこと
+        let missingURL = tempDir.appendingPathComponent("Missing_Stem.wav")
+        appHotTape.applyTake(
+            url: missingURL,
+            startOffsetSeconds: 0,
+            trimInSeconds: 0,
+            trimOutSeconds: 0,
+            phaseInverted: false,
+            clipGainDB: 0
+        )
+        app.setGain(app.rack.slots[0], to: 0.088)
+        app.normalizeAllProduceStems(targetPeakDB: -6.0, resetFadersToUnity: true)
+        #expect(abs(app.rack.slots[0].gain - 0.088) < 1e-5)
+    }
+
     private static func peak(of buffer: AVAudioPCMBuffer) -> Float {
         guard let channels = buffer.floatChannelData else { return 0 }
         let n = Int(buffer.frameLength)

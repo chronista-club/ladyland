@@ -175,6 +175,27 @@ struct SourcePeakPyramid {
         return nil
     }
 
+    /// 素材全体の厳密な最大絶対振幅（`vDSP` で coarse 段を集計するため 30 分超音源でも < 0.05ms）
+    var maxAbsPeak: Float {
+        if !coarse.lows.isEmpty {
+            let r = coarse.lows.withUnsafeBufferPointer { lPtr in
+                coarse.highs.withUnsafeBufferPointer { hPtr in
+                    Self.range(lPtr.baseAddress!, hPtr.baseAddress!, coarse.lows.count)
+                }
+            }
+            return max(abs(r.low), abs(r.high))
+        }
+        if !fine.lows.isEmpty {
+            let r = fine.lows.withUnsafeBufferPointer { lPtr in
+                fine.highs.withUnsafeBufferPointer { hPtr in
+                    Self.range(lPtr.baseAddress!, hPtr.baseAddress!, fine.lows.count)
+                }
+            }
+            return max(abs(r.low), abs(r.high))
+        }
+        return 0
+    }
+
     static func range(_ lows: UnsafePointer<Float>, _ highs: UnsafePointer<Float>, _ count: Int) -> (low: Float, high: Float) {
         var low: Float = 0, high: Float = 0
         vDSP_minv(lows, 1, &low, vDSP_Length(count))

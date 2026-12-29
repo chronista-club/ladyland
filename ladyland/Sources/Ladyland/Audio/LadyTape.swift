@@ -437,6 +437,7 @@ private final class LadyTapeRTBox: @unchecked Sendable {
     let trimInBits = Atomic<UInt64>(Double(0).bitPattern)
     let trimOutBits = Atomic<UInt64>(Double(0).bitPattern)
     let phaseInverted = Atomic<UInt64>(0)
+    let clipGainLinearBits = Atomic<UInt64>(Double(1.0).bitPattern)
 
     // 以下は internalRenderBlock（単一 RT スレッド）のみが触る状態
     var latchedPlayGen: UInt64 = 0
@@ -451,6 +452,22 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     static let componentManufacturer: OSType = 0x4348524E // 'CHRN'
     static let displayName = "Lady Tape"
     static let editorSize = NSSize(width: 720, height: 260)
+    static let clipGainRangeDB: ClosedRange<Float> = -60.0...36.0
+    static let defaultNormalizeTargetPeakDB: Float = -6.0
+
+    static func clampClipGainDB(_ db: Float) -> Float {
+        guard db.isFinite else { return 0 }
+        return min(max(db, clipGainRangeDB.lowerBound), clipGainRangeDB.upperBound)
+    }
+
+    /// ピークが 0 dBFS (振幅 1.0) を超えている 32-bit Float 素材のみ、初期読込時に自動で targetPeakDB (-6.0 dBFS) へ収める
+    static func autoHeadroomClipGainDB(
+        forPeak peak: Float,
+        targetPeakDB: Float = LadyTape.defaultNormalizeTargetPeakDB
+    ) -> Float {
+        guard peak.isFinite, peak > 1.0001 else { return 0 }
+        return clampClipGainDB(targetPeakDB - 20.0 * log10f(peak))
+    }
     /// トリム境界のクリック防止マイクロフェード秒数（3ms）
     static let trimEdgeFadeSeconds: Double = 0.003
     /// メインスレッドを止めず裏並列デコードへ切り替えるファイルサイズ閾値（16 MB）
@@ -499,6 +516,12 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         }
     }
 
+    enum NormalizeOutcome: Equatable {
+        case applied(Float)
+        case deferredUntilLoaded
+        case unavailable
+    }
+
     struct Snapshot: Equatable {
         var sourceURL: URL?
         var fileName: String?
@@ -507,6 +530,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         var trimInSeconds: Double
         var trimOutSeconds: Double
         var phaseInverted: Bool
+        var clipGainDB: Float = 0
+        var sourcePeakDB: Float? = nil
         var isLoading: Bool
         var hasWaveform: Bool
         var errorMessage: String?
@@ -535,6 +560,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     private var _trimInSeconds: Double = 0
     private var _trimOutSeconds: Double = 0
     private var _phaseInverted: Bool = false
+    private var _clipGainDB: Float = 0
+    private var _sourcePeakAmplitude: Float = 0
+    private var _clipGainEditedDuringLoad: Bool = false
+    private var _pendingNormalizeTargetDB: Float? = nil
     private var _isLoading: Bool = false
     private var _errorMessage: String?
     private var _uiRevision: UInt64 = 0
@@ -596,12 +625,25 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             valueStrings: ["Normal", "Invert"],
             dependentParameters: nil
         )
-        let tree = AUParameterTree.createTree(withChildren: [offsetParam, phaseParam])
+        let clipGainParam = AUParameterTree.createParameter(
+            withIdentifier: "clip_gain_db",
+            name: "Clip Gain",
+            address: 2,
+            min: Self.clipGainRangeDB.lowerBound,
+            max: Self.clipGainRangeDB.upperBound,
+            unit: .decibels,
+            unitName: "dB",
+            flags: [.flag_IsReadable, .flag_IsWritable],
+            valueStrings: nil,
+            dependentParameters: nil
+        )
+        let tree = AUParameterTree.createTree(withChildren: [offsetParam, phaseParam, clipGainParam])
         tree.implementorValueObserver = { [weak self] param, value in
             guard let self else { return }
             switch param.address {
             case 0: self.startOffsetSeconds = Double(value) / 1000.0
             case 1: self.phaseInverted = value >= 0.5
+            case 2: self.clipGainDB = value
             default: break
             }
         }
@@ -610,6 +652,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             switch param.address {
             case 0: return AUValue(self.startOffsetSeconds * 1000.0)
             case 1: return self.phaseInverted ? 1 : 0
+            case 2: return self.clipGainDB
             default: return 0
             }
         }
@@ -766,6 +809,77 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         }
     }
 
+    private func storeClipGainLocked(_ db: Float) {
+        let clean = Self.clampClipGainDB(db)
+        _clipGainDB = clean
+        let linear = Double(AudioGainMath.dbToLinear(clean))
+        rtBox.clipGainLinearBits.store(linear.bitPattern, ordering: .releasing)
+    }
+
+    var clipGainDB: Float {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return _clipGainDB
+        }
+        set {
+            let clean = Self.clampClipGainDB(newValue)
+            var changed = false
+            lock.lock()
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = nil
+            if abs(_clipGainDB - clean) > 1e-4 {
+                storeClipGainLocked(clean)
+                _uiRevision &+= 1
+                changed = true
+            }
+            lock.unlock()
+            if changed { notifyStateChangedDebounced() }
+        }
+    }
+
+    var sourcePeakAmplitude: Float {
+        lock.lock(); defer { lock.unlock() }
+        return _sourcePeakAmplitude
+    }
+
+    var sourcePeakDB: Float? {
+        let peak = sourcePeakAmplitude
+        guard peak.isFinite, peak > 1e-7 else { return nil }
+        return 20.0 * log10f(peak)
+    }
+
+    /// 素材全体の最大ピークが `targetPeakDB`（既定 `-6.0 dBFS`）になるよう非破壊 `clipGainDB` を等倍設定する（裏デコード中なら完了時に自動適用予約）
+    func requestNormalizeClipGain(targetPeakDB: Float = LadyTape.defaultNormalizeTargetPeakDB) -> NormalizeOutcome {
+        lock.lock()
+        let peak = _sourcePeakAmplitude
+        if peak.isFinite, peak > 1e-6 {
+            let next = Self.clampClipGainDB(targetPeakDB - 20.0 * log10f(peak))
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = nil
+            storeClipGainLocked(next)
+            _uiRevision &+= 1
+            lock.unlock()
+            fireStateChangedNow()
+            return .applied(next)
+        }
+        if _isLoading {
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = targetPeakDB
+            lock.unlock()
+            return .deferredUntilLoaded
+        }
+        lock.unlock()
+        return .unavailable
+    }
+
+    @discardableResult
+    func normalizeClipGain(targetPeakDB: Float = LadyTape.defaultNormalizeTargetPeakDB) -> Float? {
+        if case .applied(let next) = requestNormalizeClipGain(targetPeakDB: targetPeakDB) {
+            return next
+        }
+        return nil
+    }
+
     /// タイムライン上の可視クリップ終点（秒）
     var timelineEndSeconds: Double {
         lock.lock(); defer { lock.unlock() }
@@ -777,6 +891,9 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     func snapshot() -> Snapshot {
         lock.lock()
         defer { lock.unlock() }
+        let peakDB: Float? = (_sourcePeakAmplitude.isFinite && _sourcePeakAmplitude > 1e-7)
+            ? (20.0 * log10f(_sourcePeakAmplitude))
+            : nil
         return Snapshot(
             sourceURL: _sourceURL,
             fileName: _sourceURL?.lastPathComponent,
@@ -785,6 +902,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             trimInSeconds: _trimInSeconds,
             trimOutSeconds: _trimOutSeconds,
             phaseInverted: _phaseInverted,
+            clipGainDB: _clipGainDB,
+            sourcePeakDB: peakDB,
             isLoading: _isLoading,
             hasWaveform: activeBuffer != nil || previewPyramid != nil,
             errorMessage: _errorMessage,
@@ -792,7 +911,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         )
     }
 
-    /// タイムライン区間 `[timelineStart, timelineEnd)` に対応する波形ピーク列を返す（ロック外で高速抽出・プレビューピラミッドにも対応）
+    /// タイムライン区間 `[timelineStart, timelineEnd)` に対応する波形ピーク列を返す（ロック外で高速抽出・Clip Gain スケール連動）
     func waveformPeaks(timelineStart: Double, timelineEnd: Double, columns: Int) -> LadySampler.PeakEnvelope {
         guard columns > 0, timelineEnd > timelineStart else {
             return LadySampler.PeakEnvelope(lows: [], highs: [])
@@ -803,25 +922,35 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         let pFrames = previewFrames
         let pRate = previewRate
         let offset = _startOffsetSeconds
+        let linearGain = AudioGainMath.dbToLinear(_clipGainDB)
         lock.unlock()
 
+        let raw: LadySampler.PeakEnvelope
         if let buffer {
-            return buffer.waveformPeaks(
+            raw = buffer.waveformPeaks(
                 startSeconds: timelineStart - offset,
                 endSeconds: timelineEnd - offset,
                 columns: columns
             )
-        }
-        if let preview, pFrames > 0, pRate > 0 {
-            return preview.previewEnvelope(
+        } else if let preview, pFrames > 0, pRate > 0 {
+            raw = preview.previewEnvelope(
                 frames: pFrames,
                 rate: pRate,
                 startSeconds: timelineStart - offset,
                 endSeconds: timelineEnd - offset,
                 columns: columns
             )
+        } else {
+            return LadySampler.PeakEnvelope(lows: [], highs: [])
         }
-        return LadySampler.PeakEnvelope(lows: [], highs: [])
+
+        if abs(linearGain - 1.0) <= 1e-5 || raw.highs.isEmpty {
+            return raw
+        }
+        return LadySampler.PeakEnvelope(
+            lows: raw.lows.map { $0 * linearGain },
+            highs: raw.highs.map { $0 * linearGain }
+        )
     }
 
     /// 現在の再生ヘッド位置に、このトラックの `trimInSeconds` 開始点を揃える
@@ -844,6 +973,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         _trimInSeconds = 0
         _trimOutSeconds = 0
         _phaseInverted = false
+        _sourcePeakAmplitude = 0
+        _clipGainEditedDuringLoad = false
+        _pendingNormalizeTargetDB = nil
+        storeClipGainLocked(0)
         _isLoading = false
         _errorMessage = nil
         previewPyramid = nil
@@ -864,7 +997,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         startOffsetSeconds: Double,
         trimInSeconds: Double,
         trimOutSeconds: Double,
-        phaseInverted: Bool
+        phaseInverted: Bool,
+        clipGainDB: Float = 0
     ) {
         guard let rawURL = url else {
             unloadFile()
@@ -891,6 +1025,9 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             _trimInSeconds = resolvedIn
             _trimOutSeconds = resolvedOut
             _phaseInverted = phaseInverted
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = nil
+            storeClipGainLocked(clipGainDB)
             _errorMessage = nil
             rtBox.startOffsetBits.store(cleanOffset.bitPattern, ordering: .releasing)
             rtBox.trimInBits.store(resolvedIn.bitPattern, ordering: .releasing)
@@ -908,7 +1045,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             startOffsetSeconds: cleanOffset,
             trimInSeconds: trimInSeconds,
             trimOutSeconds: trimOutSeconds,
-            phaseInverted: phaseInverted
+            phaseInverted: phaseInverted,
+            clipGainDB: clipGainDB
         )
     }
 
@@ -917,7 +1055,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         startOffsetSeconds cleanOffset: Double,
         trimInSeconds: Double,
         trimOutSeconds: Double,
-        phaseInverted: Bool
+        phaseInverted: Bool,
+        clipGainDB: Float
     ) {
         let rate = max(8_000, outputBus.format.sampleRate)
         guard FileManager.default.fileExists(atPath: stdURL.path) else {
@@ -931,6 +1070,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             _trimInSeconds = cleanIn
             _trimOutSeconds = cleanOut
             _phaseInverted = phaseInverted
+            _sourcePeakAmplitude = 0
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = nil
+            storeClipGainLocked(clipGainDB)
             _isLoading = false
             _errorMessage = "ファイルが見つかりません: \(stdURL.lastPathComponent)"
             previewPyramid = nil
@@ -955,7 +1098,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                 startOffsetSeconds: cleanOffset,
                 trimInSeconds: trimInSeconds,
                 trimOutSeconds: trimOutSeconds,
-                phaseInverted: phaseInverted
+                phaseInverted: phaseInverted,
+                clipGainDB: clipGainDB
             )
             fireStateChangedNow()
             return
@@ -972,7 +1116,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                     startOffsetSeconds: cleanOffset,
                     trimInSeconds: trimInSeconds,
                     trimOutSeconds: trimOutSeconds,
-                    phaseInverted: phaseInverted
+                    phaseInverted: phaseInverted,
+                    clipGainDB: clipGainDB
                 )
             } else {
                 markLoadFailed(url: stdURL, message: "音声を読み込めません: \(stdURL.lastPathComponent)")
@@ -1004,6 +1149,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             _trimInSeconds = resolvedIn
             _trimOutSeconds = resolvedOut
             _phaseInverted = phaseInverted
+            _sourcePeakAmplitude = probed.cached?.pyramid.maxAbsPeak ?? 0
+            _clipGainEditedDuringLoad = true
+            _pendingNormalizeTargetDB = nil
+            storeClipGainLocked(clipGainDB)
             _isLoading = true
             _errorMessage = nil
             previewPyramid = probed.cached?.pyramid
@@ -1043,12 +1192,14 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         startOffsetSeconds cleanOffset: Double,
         trimInSeconds: Double,
         trimOutSeconds: Double,
-        phaseInverted: Bool
+        phaseInverted: Bool,
+        clipGainDB: Float
     ) {
         let resolvedOut = (trimOutSeconds.isFinite && trimOutSeconds > 0 && trimOutSeconds <= buffer.duration)
             ? trimOutSeconds : buffer.duration
         let resolvedIn = trimInSeconds.isFinite
             ? min(max(0, trimInSeconds), max(0, resolvedOut - 0.005)) : 0
+        let peak = buffer.peakPyramid?.maxAbsPeak ?? 0
         lock.lock()
         loadGeneration &+= 1
         currentEngineRate = rate
@@ -1059,6 +1210,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         _trimInSeconds = resolvedIn
         _trimOutSeconds = resolvedOut
         _phaseInverted = phaseInverted
+        _sourcePeakAmplitude = peak
+        _clipGainEditedDuringLoad = true
+        _pendingNormalizeTargetDB = nil
+        storeClipGainLocked(clipGainDB)
         _isLoading = false
         _errorMessage = nil
         previewPyramid = nil
@@ -1073,12 +1228,22 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     }
 
     private func commitPreservingAsyncBuffer(_ buffer: MultiSourceBuffer, expectedGen: UInt64) -> Bool {
-        lock.withLock {
+        let peak = buffer.peakPyramid?.maxAbsPeak ?? 0
+        return lock.withLock {
             guard loadGeneration == expectedGen else { return false }
             let r = max(8_000, outputBus.format.sampleRate)
             currentEngineRate = r
             rtBox.engineRateBits.store(r.bitPattern, ordering: .releasing)
             _fileDuration = buffer.duration
+            _sourcePeakAmplitude = peak
+            if let pendingTarget = _pendingNormalizeTargetDB {
+                _pendingNormalizeTargetDB = nil
+                if peak.isFinite, peak > 1e-6 {
+                    storeClipGainLocked(Self.clampClipGainDB(pendingTarget - 20.0 * log10f(peak)))
+                }
+            } else if !_clipGainEditedDuringLoad {
+                storeClipGainLocked(Self.autoHeadroomClipGainDB(forPeak: peak))
+            }
             if _trimOutSeconds <= 0 || _trimOutSeconds > buffer.duration {
                 _trimOutSeconds = buffer.duration
             }
@@ -1100,6 +1265,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         loadGeneration &+= 1
         _sourceURL = url
         _fileDuration = 0
+        _sourcePeakAmplitude = 0
+        _pendingNormalizeTargetDB = nil
         _isLoading = false
         _errorMessage = message
         previewPyramid = nil
@@ -1122,12 +1289,15 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             LadyTapeBufferCache.shared.insert(buffer, for: cacheKey)
         }
 
+        let peak = buffer.peakPyramid?.maxAbsPeak ?? 0
         lock.lock()
         loadGeneration &+= 1
         currentEngineRate = rate
         rtBox.engineRateBits.store(rate.bitPattern, ordering: .releasing)
         _sourceURL = stdURL
         _fileDuration = buffer.duration
+        _sourcePeakAmplitude = peak
+        _pendingNormalizeTargetDB = nil
         _isLoading = false
         _errorMessage = nil
         previewPyramid = nil
@@ -1136,6 +1306,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             _startOffsetSeconds = 0
             _trimInSeconds = 0
             _trimOutSeconds = buffer.duration
+            _clipGainEditedDuringLoad = false
+            storeClipGainLocked(Self.autoHeadroomClipGainDB(forPeak: peak))
             rtBox.startOffsetBits.store(Double(0).bitPattern, ordering: .releasing)
             rtBox.trimInBits.store(Double(0).bitPattern, ordering: .releasing)
             rtBox.trimOutBits.store(buffer.duration.bitPattern, ordering: .releasing)
@@ -1176,7 +1348,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
         url: URL,
         probed: (duration: Double, frames: Int, rate: Double, cached: WaveformPeakDiskCache.CachedMetadata?)
     ) -> UInt64 {
-        lock.withLock {
+        let previewPeak = probed.cached?.pyramid.maxAbsPeak ?? 0
+        return lock.withLock {
             let r = max(8_000, outputBus.format.sampleRate)
             currentEngineRate = r
             rtBox.engineRateBits.store(r.bitPattern, ordering: .releasing)
@@ -1187,6 +1360,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             _trimInSeconds = 0
             _trimOutSeconds = probed.duration
             _phaseInverted = false
+            _sourcePeakAmplitude = previewPeak
+            _clipGainEditedDuringLoad = false
+            _pendingNormalizeTargetDB = nil
+            storeClipGainLocked(Self.autoHeadroomClipGainDB(forPeak: previewPeak))
             rtBox.startOffsetBits.store(Double(0).bitPattern, ordering: .releasing)
             rtBox.trimInBits.store(Double(0).bitPattern, ordering: .releasing)
             rtBox.trimOutBits.store(probed.duration.bitPattern, ordering: .releasing)
@@ -1205,6 +1382,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
     private func finishAsyncLoadFailure(error: Error, expectedGen: UInt64) -> Bool {
         lock.withLock {
             guard loadGeneration == expectedGen else { return false }
+            _pendingNormalizeTargetDB = nil
             _isLoading = false
             _errorMessage = error.localizedDescription
             previewPyramid = nil
@@ -1649,6 +1827,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             let trimIn = Double(bitPattern: rt.trimInBits.load(ordering: .relaxed))
             let trimOut = Double(bitPattern: rt.trimOutBits.load(ordering: .relaxed))
             let polarity: Float = rt.phaseInverted.load(ordering: .relaxed) != 0 ? -1.0 : 1.0
+            let clipGain = Float(Double(bitPattern: rt.clipGainLinearBits.load(ordering: .relaxed)))
 
             let duration = buf.duration
             let effTrimIn = max(0, trimIn)
@@ -1690,7 +1869,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                     env = min(env, Float((effTrimOut - fileSec) / edgeFade))
                 }
 
-                let gain = env * polarity
+                let gain = env * polarity * clipGain
                 if isNonInterleavedStereo {
                     out0[i] = sL * gain
                     out1?[i] = sR * gain
@@ -1726,6 +1905,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             state["trimInSeconds"] = _trimInSeconds
             state["trimOutSeconds"] = _trimOutSeconds
             state["phaseInverted"] = _phaseInverted
+            state["clipGainDB"] = _clipGainDB
             lock.unlock()
             return state
         }
@@ -1737,6 +1917,7 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
             let savedTrimOut = (state["trimOutSeconds"] as? NSNumber)?.doubleValue ?? 0
             let savedPhase = (state["phaseInverted"] as? Bool)
                 ?? ((state["phaseInverted"] as? NSNumber)?.boolValue ?? false)
+            let savedClipGain = (state["clipGainDB"] as? NSNumber)?.floatValue ?? 0
             let savedPath = state["filePath"] as? String
             let cleanOffset = savedOffset.isFinite ? min(max(savedOffset, -3600), 3600) : 0
 
@@ -1747,7 +1928,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                     startOffsetSeconds: cleanOffset,
                     trimInSeconds: savedTrimIn,
                     trimOutSeconds: savedTrimOut,
-                    phaseInverted: savedPhase
+                    phaseInverted: savedPhase,
+                    clipGainDB: savedClipGain
                 )
             } else {
                 lock.lock()
@@ -1758,6 +1940,10 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
                 _trimInSeconds = savedTrimIn.isFinite ? max(0, savedTrimIn) : 0
                 _trimOutSeconds = savedTrimOut.isFinite ? max(0, savedTrimOut) : 0
                 _phaseInverted = savedPhase
+                _sourcePeakAmplitude = 0
+                _clipGainEditedDuringLoad = true
+                _pendingNormalizeTargetDB = nil
+                storeClipGainLocked(savedClipGain)
                 _isLoading = false
                 _errorMessage = nil
                 previewPyramid = nil
@@ -1820,6 +2006,16 @@ struct LadyTapeView: View {
                     .truncationMode(.middle)
 
                 Spacer()
+
+                Button {
+                    _ = tape.normalizeClipGain()
+                    snap = tape.snapshot()
+                } label: {
+                    Text(String(format: "Norm -6dB (Clip %+.1f dB)", snap.clipGainDB))
+                        .font(LadylandFont.captionNumber)
+                }
+                .controlSize(.small)
+                .disabled(!snap.hasWaveform)
 
                 Button {
                     tape.phaseInverted.toggle()
