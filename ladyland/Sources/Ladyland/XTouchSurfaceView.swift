@@ -60,11 +60,12 @@ struct XTouchSurfaceView: View {
                         "X-Touch · Getrennt / Aus"
                     ))
                     Spacer()
+                    let chCount = controller.pageWidth
                     Text(controller.layer == .tracks
                         ? (controller.isUsingStemBank
-                            ? language.text("Produce Stems (8ch Bank) + Master", "Produce Stems (8ch 直結) + Master", "Produce-Stems (8-Kanal-Bank) + Master")
-                            : language.text("Tracks (8ch Bank) + Master", "Tracks (8ch バンク) + Master", "Tracks (8-Kanal-Bank) + Master"))
-                        : language.text("Buses (B1–B8) + Master", "Buses (B1〜B8) + Master", "Busse (B1–B8) + Master")
+                            ? language.text("Produce Stems (\(chCount)ch Bank) + Master", "Produce Stems (\(chCount)ch 直結) + Master", "Produce-Stems (\(chCount)-Kanal-Bank) + Master")
+                            : language.text("Tracks (\(chCount)ch Bank) + Master", "Tracks (\(chCount)ch バンク) + Master", "Tracks (\(chCount)-Kanal-Bank) + Master"))
+                        : language.text("Buses (B1–B8, \(chCount)ch) + Master", "Buses (B1〜B8, \(chCount)ch) + Master", "Busse (B1–B8, \(chCount)ch) + Master")
                     )
                     .foregroundStyle(theme.textSecondary)
                 }
@@ -73,8 +74,11 @@ struct XTouchSurfaceView: View {
                 if showingAssignments {
                     assignments
                 } else {
-                    if controller.layer == .tracks {
+                    if controller.layer == .tracks || controller.pageWidth < 8 {
                         navigation
+                    }
+                    XTouchChannelMaskControl(controller: controller)
+                    if controller.layer == .tracks {
                         StudioRoutingControls()
                     }
                     if let error = controller.error {
@@ -159,7 +163,8 @@ struct XTouchSurfaceView: View {
                                 )
                             }
                         } else {
-                            ForEach(rack.buses) { bus in
+                            ForEach(controller.activeBusIndices, id: \.self) { busIdx in
+                                let bus = rack.buses[busIdx]
                                 XTouchBusChannelStrip(
                                     bus: bus,
                                     selected: !appState.isMasterStripFocused && rack.activeStrip == .bus(bus.index),
@@ -215,14 +220,15 @@ struct XTouchSurfaceView: View {
     }
 
     private var navigation: some View {
-        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+        let w = controller.pageWidth
+        return VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             Text(controller.navigationHeaderLabel)
                 .font(LadylandFont.deskHeading)
                 .monospacedDigit()
             HStack(spacing: CreoUITokens.spacingM) {
                 HStack(spacing: 4) {
-                    step("BANK −8", delta: -8)
-                    step("BANK +8", delta: 8)
+                    step("BANK −\(w)", delta: -8)
+                    step("BANK +\(w)", delta: 8)
                 }
                 HStack(spacing: 4) {
                     step("CH −1", delta: -1)
@@ -236,6 +242,75 @@ struct XTouchSurfaceView: View {
     private func step(_ title: String, delta: Int) -> some View {
         Button(title) { controller.move(delta) }
             .disabled(delta < 0 ? !controller.canMoveBankBackward : !controller.canMoveBankForward)
+    }
+}
+
+/// 物理 X-Touch の Ch 1〜Ch 8 を個別に ON / OFF（スキップ）する機材退避コントロール（この Mac ローカルの UserDefaults に保存）
+struct XTouchChannelMaskControl: View {
+    @Environment(\.appLanguage) private var language
+    @Environment(\.creoTheme) private var theme
+    @ObservedObject var controller: XTouchController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(language.text(
+                    "Active Faders",
+                    "使用フェーダー",
+                    "Aktive Fader"
+                ))
+                .font(LadylandFont.deskCaption.weight(.semibold))
+                .foregroundStyle(theme.textSecondary)
+
+                HStack(spacing: 3) {
+                    ForEach(0..<8, id: \.self) { ch in
+                        let enabled = controller.isChannelEnabled(ch)
+                        let isLastRemaining = enabled && controller.pageWidth <= 1
+                        Button {
+                            controller.setChannelEnabled(ch, !enabled)
+                        } label: {
+                            Text("Ch \(ch + 1)")
+                                .font(LadylandFont.captionNumber.weight(enabled ? .semibold : .regular))
+                                .strikethrough(!enabled)
+                                .foregroundColor(enabled ? theme.brandPrimary : theme.textTertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                        .fill(enabled ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                        .strokeBorder(enabled ? theme.brandPrimary.opacity(0.45) : theme.surfaceBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isLastRemaining)
+                        .help(enabled
+                            ? language.text("Click to skip physical Ch \(ch + 1) (-∞ park)", "クリックで物理 Ch \(ch + 1) をスキップ（-∞ 待機）", "Klicken, um Kanal \(ch + 1) zu überspringen")
+                            : language.text("Click to re-enable physical Ch \(ch + 1)", "クリックで物理 Ch \(ch + 1) を有効に戻す", "Klicken, um Kanal \(ch + 1) zu aktivieren"))
+                    }
+                }
+
+                if !controller.disabledChannels.isEmpty {
+                    Button(language.text("All ON", "全ON", "Alle EIN")) {
+                        controller.resetDisabledChannels()
+                    }
+                    .controlSize(.mini)
+                }
+            }
+
+            if !controller.disabledChannels.isEmpty {
+                Text(language.text(
+                    "Skipped channels stay parked at -∞ and ignore input. Tracks pack into \(controller.enabledChannelsShortLabel) (\(controller.pageWidth)ch bank, saved on this Mac only).",
+                    "OFF の物理フェーダーは -∞ で待機・入力無視され、\(controller.enabledChannelsShortLabel)（\(controller.pageWidth)本単位）に詰めて割り当てます（この Mac のみ保存）。",
+                    "Übersprungene Kanäle parken bei -∞. Spuren nutzen \(controller.enabledChannelsShortLabel) (\(controller.pageWidth)er-Bank, nur auf diesem Mac)."
+                ))
+                .font(LadylandFont.deskCaption)
+                .foregroundStyle(theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -288,7 +363,7 @@ private struct XTouchChannelStrip: View {
 
             HStack(spacing: 6) {
                 XTouchFader(
-                    value: Binding(get: { slot.gain }, set: { slot.gain = $0; onChange() }),
+                    value: Binding(get: { slot.gain }, set: { appState.setGain(slot, to: $0) }),
                     label: language.text("T\(slot.index + 1) Volume", "T\(slot.index + 1) 音量", "T\(slot.index + 1) Lautstärke")
                 )
                 LevelBar(
@@ -494,7 +569,7 @@ private struct XTouchBusChannelStrip: View {
 
             HStack(spacing: 6) {
                 XTouchFader(
-                    value: Binding(get: { bus.gain }, set: { bus.gain = $0; onChange() }),
+                    value: Binding(get: { bus.gain }, set: { appState.setBusGain(bus, to: $0) }),
                     label: language.text("B\(bus.index + 1) Volume", "B\(bus.index + 1) 音量", "B\(bus.index + 1) Lautstärke")
                 )
                 LevelBar(

@@ -566,4 +566,160 @@ struct XTouchProduceBidirectionalTests {
         #expect(appSent.contains(XTouchMCU.fader(0, 0.8)))
         await app.xtouch.stop()
     }
+
+    @Test("Ch 1〜3 をスキップ設定にすると物理 Ch 1〜3 は常時パーク・入力無視され、XT4〜XT8 (5本単位) に詰めて割り当て＆BANK送り＆UserDefaults永続化される")
+    @MainActor
+    func xtouchChannelSkipParksDisabledFadersPacksToEnabledChannelsAndPersistsLocally() async throws {
+        // Action: mem_1CiW9YXFrmLngW4g3DEEsm
+        let suiteName = "com.chronista.ladyland.tests.xtouch-skip.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-xtouch-skip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let wav = tempDir.appendingPathComponent("stem.wav")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        pcm.frameLength = 2400
+        do {
+            let outFile = try AVAudioFile(forWriting: wav, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try outFile.write(from: pcm)
+        }
+
+        let rack = InstrumentRack()
+        // T10〜T16 (slots 9...15) に 7 本のステムを装填
+        for idx in 9...15 {
+            try await rack.load(LadyTape.catalogEntry, into: rack.slots[idx])
+            rack.slots[idx].customName = "Stem\(idx - 8)"
+            let tape = try #require(rack.slots[idx].audioUnit?.auAudioUnit as? LadyTape)
+            try tape.loadFile(at: wav)
+        }
+
+        let controller = XTouchController(
+            rack: rack,
+            onSelect: { rack.select($0) },
+            onSelectBus: { rack.selectBus($0) },
+            onChange: {},
+            userDefaults: defaults
+        )
+
+        // Ch 1〜3 (index 0, 1, 2) を OFF (スキップ) に設定
+        #expect(controller.setChannelEnabled(0, false) == true)
+        #expect(controller.setChannelEnabled(1, false) == true)
+        #expect(controller.setChannelEnabled(2, false) == true)
+        #expect(controller.disabledChannels == [0, 1, 2])
+        #expect(controller.enabledChannels == [3, 4, 5, 6, 7])
+        #expect(controller.pageWidth == 5)
+
+        // 全 8ch を OFF にしようとしても最後の 1 本は拒否して最低 1ch を維持する
+        for ch in 3...6 {
+            #expect(controller.setChannelEnabled(ch, false) == true)
+        }
+        #expect(controller.setChannelEnabled(7, false) == false)
+        #expect(controller.enabledChannels == [7])
+        for ch in 3...6 {
+            #expect(controller.setChannelEnabled(ch, true) == true)
+        }
+        #expect(controller.enabledChannels == [3, 4, 5, 6, 7])
+
+        // 同一 UserDefaults を渡した新規インスタンスでローカル設定が復元され、未指定インスタンスは標準 8ch のままであること
+        let reloadedController = XTouchController(rack: rack, onSelect: { _ in }, onChange: {}, userDefaults: defaults)
+        #expect(reloadedController.disabledChannels == [0, 1, 2])
+        let cleanController = XTouchController(rack: rack, onSelect: { _ in }, onChange: {})
+        #expect(cleanController.disabledChannels.isEmpty)
+
+        // Produce Stems ON: 1ページ目は Stem1〜Stem5 が XT4〜XT8 (index 3...7) に詰まり、Ch 1〜3 は nil（パーク）
+        controller.setProduceStemsActive(true)
+        #expect(controller.activeTrackIndices == [9, 10, 11, 12, 13])
+        #expect(controller.assignedChannel(forSlotIndex: 9) == 3)
+        #expect(controller.assignedChannel(forSlotIndex: 13) == 7)
+        #expect(controller.assignedChannel(forSlotIndex: 14) == nil)
+        #expect(controller.channelStrips[0] == nil)
+        #expect(controller.channelStrips[1] == nil)
+        #expect(controller.channelStrips[2] == nil)
+        #expect(controller.channelStrips[3]?.name == "Stem1")
+        #expect(controller.channelStrips[7]?.name == "Stem5")
+
+        let frames = XTouchProjection.frames(
+            channelStrips: controller.channelStrips,
+            master: rack.masterGain,
+            touched: [],
+            greeting: false
+        )
+        #expect(frames.contains { $0.key == "fader.0" && $0.bytes == XTouchMCU.fader(0, 0) })
+        #expect(frames.contains { $0.key == "lcd.0.0" && $0.bytes == XTouchMCU.lcd(0, line: 0, text: "") })
+        #expect(frames.contains { $0.key == "ring.0" && $0.bytes == [0xb0, 0x30, 0] })
+        #expect(frames.contains { $0.key == "fader.3" && $0.bytes == XTouchMCU.fader(3, 0.8) })
+        #expect(frames.contains { $0.key == "lcd.3.0" && $0.bytes == XTouchMCU.lcd(3, line: 0, text: "Stem1") })
+        #expect(frames.contains { $0.key == "ring.3" && $0.bytes == XTouchMCU.ring(3, pan: 0) })
+
+        // 無効化した Ch 1〜3 からの誤タッチ・フェーダー・ボタン入力は完全に無視され、BANK 切替もブロックしない
+        controller.handle(.touch(0, true))
+        controller.handle(.fader(0, 0.20))
+        controller.handle(.mute(1))
+        controller.handle(.solo(2))
+        #expect(abs(rack.slots[9].gain - 0.8) < 1e-5)
+        #expect(rack.slots[10].mute == false)
+        #expect(rack.slots[11].solo == false)
+
+        // 有効な XT4 (index 3) / XT5 (index 4) の操作は Stem1 / Stem2 に効く
+        controller.handle(.fader(3, 0.42))
+        controller.handle(.mute(4))
+        #expect(abs(rack.slots[9].gain - 0.42) < 1e-5)
+        #expect(rack.slots[10].mute == true)
+
+        // FADER BANK ▶ (+8 イベント) は有効幅 5 本ぶん進み、2ページ目 (Stem6, Stem7) も XT4, XT5 に乗る（Ch 1〜3 を踏まない）
+        controller.handle(.move(8))
+        #expect(controller.activeTrackIndices == [14, 15])
+        #expect(controller.assignedChannel(forSlotIndex: 14) == 3)
+        #expect(controller.assignedChannel(forSlotIndex: 15) == 4)
+        #expect(controller.channelStrips[0] == nil)
+        #expect(controller.channelStrips[3]?.name == "Stem6")
+        #expect(controller.channelStrips[4]?.name == "Stem7")
+        #expect(controller.channelStrips[5] == nil)
+
+        // BUSES レイヤーでも B1〜B5 が XT4〜XT8 に詰まり、BANK ▶ で B6〜B8 へアクセスできること
+        controller.handle(.toggleBuses)
+        #expect(controller.layer == .buses)
+        #expect(controller.activeBusIndices == [0, 1, 2, 3, 4])
+        #expect(controller.assignedChannel(forBusIndex: 0) == 3)
+        #expect(controller.assignedChannel(forBusIndex: 5) == nil)
+        #expect(controller.channelStrips[0] == nil)
+        #expect(controller.channelStrips[3]?.name == "B1")
+        #expect(controller.channelStrips[7]?.name == "B5")
+        controller.handle(.fader(3, 0.31))
+        #expect(abs(rack.buses[0].gain - 0.31) < 1e-5)
+        controller.handle(.move(8))
+        #expect(controller.activeBusIndices == [5, 6, 7])
+        #expect(controller.assignedChannel(forBusIndex: 5) == 3)
+        #expect(controller.channelStrips[3]?.name == "B6")
+        #expect(controller.channelStrips[5]?.name == "B8")
+
+        // AppState.setBusGain がスキップ適用時の物理チャンネル (B1 → XT4 = ch 3) に対しても noteHostGainEdited を通して即時投影を起こすこと
+        let database = try RackDatabase.inMemory()
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: tempDir)
+        await (try app.restoreSession(from: database))?.value
+        #expect(app.xtouch.setChannelEnabled(0, false) == true)
+        #expect(app.xtouch.setChannelEnabled(1, false) == true)
+        #expect(app.xtouch.setChannelEnabled(2, false) == true)
+        app.xtouch.setLayer(.buses)
+        var busSent: [[UInt8]] = []
+        app.xtouch.start(ready: {}, greetingDuration: 0) { busSent.append($0) }
+        for _ in 0..<80 where !busSent.contains(XTouchMCU.fader(3, 0.8)) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // 実機タッチレス先行アシスト発火中 (0.60 → 0.64) に画面側 setBusGain で 0.50 へ変更した瞬間、120ms 保留を待たず即座に先行アシストが解除され物理 ch 3 へ 0.50 が送られること
+        app.xtouch.handle(.fader(3, 0.60))
+        app.xtouch.handle(.fader(3, 0.64))
+        busSent.removeAll()
+        app.setBusGain(app.rack.buses[0], to: 0.50)
+        for _ in 0..<20 where !busSent.contains(XTouchMCU.fader(3, 0.50)) {
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        #expect(busSent.contains(XTouchMCU.fader(3, 0.50)))
+        await app.xtouch.stop()
+    }
 }

@@ -1,5 +1,5 @@
 import Foundation
-struct XTouchStrip {
+struct XTouchStrip: Equatable {
     var index: Int
     var name: String
     var gain: Float
@@ -23,18 +23,39 @@ enum XTouchProjection {
         transportPlaying: Bool = false,
         cycleActive: Bool = false
     ) -> [XTouchFrame] {
+        let mapped: [XTouchStrip?] = (0..<8).map { strips.indices.contains($0) ? strips[$0] : nil }
+        return frames(
+            channelStrips: mapped,
+            master: master,
+            touched: touched,
+            greeting: greeting,
+            busesActive: busesActive,
+            transportPlaying: transportPlaying,
+            cycleActive: cycleActive
+        )
+    }
+
+    static func frames(
+        channelStrips: [XTouchStrip?],
+        master: Float,
+        touched: Set<Int>,
+        greeting: Bool,
+        busesActive: Bool = false,
+        transportPlaying: Bool = false,
+        cycleActive: Bool = false
+    ) -> [XTouchFrame] {
         var frames: [XTouchFrame] = []
         func add(_ key: String, _ bytes: [UInt8]) { frames.append(XTouchFrame(key: key, bytes: bytes)) }
         var colors = [UInt8](repeating: 0, count: 8)
         for channel in 0..<8 {
-            let strip = strips.indices.contains(channel) ? strips[channel] : nil
+            let strip = channelStrips.indices.contains(channel) ? channelStrips[channel] : nil
             colors[channel] = greeting ? UInt8(channel % 7 + 1) : (strip?.color ?? 0)
             add("lcd.\(channel).0", XTouchMCU.lcd(channel, line: 0, text: greeting ? ["Lady", "land", "X-Touch", "8 ch", "+", "Master", "", ""][channel] : (strip?.name ?? "")))
             let value = strip.map { String(format: "%3.0f%%", $0.gain * 100) } ?? ""
             add("lcd.\(channel).1", XTouchMCU.lcd(channel, line: 1, text: greeting ? "Ready" : value))
             guard !greeting else { continue }
             if !touched.contains(channel) { add("fader.\(channel)", XTouchMCU.fader(channel, strip?.gain ?? 0)) }
-            add("ring.\(channel)", XTouchMCU.ring(channel, pan: strip?.pan ?? 0))
+            add("ring.\(channel)", strip.map { XTouchMCU.ring(channel, pan: $0.pan) } ?? XTouchMCU.ringOff(channel))
             add("mute.\(channel)", XTouchMCU.led(0x10 + channel, on: strip?.mute ?? false))
             add("solo.\(channel)", XTouchMCU.led(0x08 + channel, on: strip?.solo ?? false))
             add("select.\(channel)", XTouchMCU.led(0x18 + channel, on: strip?.selected ?? false))

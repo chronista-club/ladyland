@@ -7,6 +7,7 @@ struct MIDIUseSettingsView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.creoTheme) private var theme
     @ObservedObject var session: MIDIUseSession
+    var xtouch: XTouchController? = nil
     @State private var takeover: GearView?
     @State private var failure: AppCopy?
     @State private var changing: Set<String> = []
@@ -80,6 +81,20 @@ struct MIDIUseSettingsView: View {
                                 ))
                                 .disabled(!session.connected || changing.contains(device.id) || device.phase == "releasing")
                         }.padding(.vertical, CreoUITokens.spacingS)
+                        if device.profileID == "xtouch", let xtouch {
+                            XTouchChannelMaskControl(controller: xtouch)
+                                .padding(.bottom, CreoUITokens.spacingS)
+                        }
+                        Divider()
+                    }
+                    if let xtouch, !session.devices.contains(where: { $0.profileID == "xtouch" }) {
+                        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                            Text("X-Touch")
+                                .font(LadylandFont.deskBody)
+                                .foregroundStyle(theme.textPrimary)
+                            XTouchChannelMaskControl(controller: xtouch)
+                        }
+                        .padding(.vertical, CreoUITokens.spacingS)
                         Divider()
                     }
                 }
