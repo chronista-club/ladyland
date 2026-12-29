@@ -1,7 +1,7 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`
 > **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
@@ -89,9 +89,10 @@ fileTime = t - startOffsetSeconds
 
 ### 5. X-Touch × `Produce` 双方向ミキサー連動
 
-- **`loadedStemSlots` への 1:1 直結バンク (`stemBankStart`)**:
-  - `T1〜T9` に既存のライブ用シンセが居て、インポートしたステムが `T10〜T21` に並んでいる Workspace でも、`Produce`（`Stems` 面）表示中は X-Touch の `Ch 1〜8` が自動的に **`rack.loadedStemSlots` の 1〜8 本目** へ直結する（9 本目以降は `FADER BANK ◀/▶` で `9〜16` ページへ移動、`BUSES (0x43)` で `Bus 1〜8` と 1-tap 往復）。
-  - 各波形レーン左ヘッダに現在割り当たっている **`XT1`〜`XT8`** バッジを表示し、実機フェーダー操作中（静電タッチ中およびタッチレス移動後 350ms 窓の `isChannelActive`）はハイライトする。LCD 背景色は `rotoColor` 未設定時に `BandPart` アクセント色へ自動フォールバックする。
+- **`loadedStemSlots` への 1:1 直結バンク (`stemBankStart`) & チャンネル個別スキップ (`disabledChannels`)**:
+  - `T1〜T9` に既存のライブ用シンセが居て、インポートしたステムが `T10〜T21` に並んでいる Workspace でも、`Produce`（`Stems` 面）表示中は X-Touch の有効物理チャンネル（既定 `Ch 1〜8`）が自動的に **`rack.loadedStemSlots` の先頭から詰めて**直結する（次ページは `FADER BANK ◀/▶` で有効チャンネル数単位で移動、`BUSES (0x43)` で `Bus 1〜8` と 1-tap 往復）。
+  - 物理モーターフェーダーの一部（例: `Ch 1〜3`）が渋い／故障している個体のための機材退避設定として、`Settings → MIDI 機材`・`X-Touch / Mixer Surface`・`Produce` 上部 X-Touch ピルのポップオーバーから `Ch 1`〜`Ch 8` を個別に ON/OFF（スキップ）できる。設定は曲データ（SQLite / `.lldata`）を汚さず **この Mac ローカルの `UserDefaults`（`ladyland.xtouch.disabledChannels`）のみに保存**され、OFF にした物理チャンネルは常時パーク（`-∞` 待機・LCD/LED 消灯・入力無視）される。
+  - 各波形レーン左ヘッダに現在割り当たっている **`XT1`〜`XT8`** バッジ（例: `Ch 1〜3` スキップ時は `XT4`〜`XT8`）を表示し、実機フェーダー操作中（静電タッチ中およびタッチレス移動後 350ms 窓の `isChannelActive`）はハイライトする。LCD 背景色は `rotoColor` 未設定時に `BandPart` アクセント色へ自動フォールバックする。
 - **双方向同期・タッチレスフェーダー耐性・トランスポート拡張**:
   - 画面 ⇄ X-Touch 間でモーターフェーダー・V-Pot Pan リング＆プッシュ中央リセット・Mute・Solo・Select・Master フェーダーに加え、`PLAY (0x5E)` / `STOP (0x5D)` / **`CYCLE (0x56)`（Loop トグル＋LED 連動）** / **`Jog Wheel (CC 0x3C)`（再生カーソル前後スクラブ）** が双方向に同期する。
   - Behringer X-Touch 実機では導電キャップ感度・接地・ESD 保護素子個体差により静電タッチ Note (`0x90 0x68..0x70`) が出ないまま 14-bit Pitch Bend (`0xE0..0xE8`) だけが届くチャンネル（および `touch` より数発先行する `.fader`）が存在し、また本体ファームウェアはタッチ無し移動が約 0.5 秒続くと内部モーターサーボを強制 ON にする。そのため `XTouchController` は **ホスト起点モーター送信直後 `200ms`（`hostMotorEchoSuppressionWindow`）の間だけ未タッチ `.fader` を抑止**し、通常時のタッチレス移動では ① 15-byte `lcd.<ch>.1` SysEx 更新を `120ms` 保留して **3-byte `XTouchMCU.fader` エコーだけを最優先即送（`urgentFaderChannels`）** し、② 連続移動中（2 発目以降・前回目標追い越しまたは反転時のみ）はアプリ内音量を実位置に保ったままモーター目標値だけを進行方向へ `35ms` 予測分（`0.6%〜2.2%`）先行アシストさせ、停止 `120ms` 後に実位置と最終 LCD `%` へピタッと収束させることで、引き戻し・ブレーキ感・自走ループを同時に防ぐ。
@@ -112,6 +113,8 @@ fileTime = t - startOffsetSeconds
 - `LadyTape` で 30 分超の長尺ステムを出力バスレート（`96kHz / 192kHz` 等）へ毎回オフライン `AVAudioConverter` リサンプリングしたり、`silenceForRateChange()` で `activeBuffer` を破棄して `44.1k → 96k` 接続時に二重デコードを引き起こすこと（ネイティブサンプルレート保持＋RT 補間とし、レート変更時は `engineRateBits` のみ更新する）。
 - `XTouchController` で静電タッチ Note (`0x90 0x68..0x70`) を `.fader` 受理の必須条件にしてしまい、タッチセンサー未発火の X-Touch 実機チャンネルで音量と内部モーター目標レジスタが更新されず物理フェーダーが旧位置へ引き戻される状態にすること、または実機由来のエコー返信にまでホスト抑止窓（200ms）を掛けて連続フェーダー操作を詰まらせること（`hardwareDrivenFaderBytes` でホスト起点モーター移動と実機エコー返信を厳密に区別する）。
 
+- X-Touch の物理フェーダー退避設定（`disabledChannels`）を Workspace SQLite や `.lldata` に保存して他環境や曲データへ混入させたり、テスト用サンドボックス `AppState` で実機の `UserDefaults.standard` を読んでテスト結果を実行マシン状態に依存させること。
+
 ## Status log
 
 - 2026-12-28: Conception 合意（`Produce` 本籍・Phase 1「並べて同時再生しながらヴォリューム調整＋Air 頭合わせ」で GO、`mem_1CiSW2faGLtUneqfUTJT5x`）に基づき Draft 作成。
@@ -120,3 +123,4 @@ fileTime = t - startOffsetSeconds
 - 2026-12-28: X-Touch 実機の静電タッチ未発火チャンネル（Ch 1〜3 等）でも引き戻しが起きないよう、タッチレス `.fader` 受理・即時モーター目標値エコー返信・ホスト起点モーター送信直後 200ms 逆流抑止・`isChannelActive` バッジ点灯を追加（`mem_1CiTV9zjmFV2bvw22EqMFN`）。
 - 2026-12-28: タッチレス連続移動時の 0.5 秒以降のサーボ抵抗を軽減するため、3-byte フェーダーエコー最優先送信（`urgentFaderChannels`）・移動中 120ms の `lcd.<ch>.1` SysEx 保留・自走防止ガード付き進行方向先行アシスト（電動パワステ補償）を追加（`mem_1CiTdw3pz8iYYkboGbHKC5`）。
 - 2026-12-28: 30 分超の長尺ステム群のロード高速化として、ネイティブサンプルレート保持＋RT 4点エルミート補間（オフライン 96kHz リサンプリングとレート変更時再デコードの撤廃）、マルチコア `vDSP` ピーク構築＋ディスクピークキャッシュ（`WaveformPeakDiskCache` `.llpeaks`）、全トラック並列インポート＆16MB超非同期 single-flight 復元を追加（`mem_1CiThM3aNeFUND5qxdG7fS`）。
+- 2026-12-29: X-Touch 実機の特定フェーダー不調時に曲データを汚さず退避できるよう、`Ch 1`〜`Ch 8` のチャンネル個別スキップ（Mac ローカル `UserDefaults` 保存、OFF チャンネルの `-∞` パーク＆入力無視、有効チャンネルへの詰め割り当て＆有効本数単位の `FADER BANK` ページ送り）を追加（`mem_1CiW9YXFrmLngW4g3DEEsm`）。

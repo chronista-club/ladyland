@@ -91,6 +91,8 @@ final class AppState: ObservableObject {
     let midiUse = MIDIUseSession()
     lazy var rotoSetupSync = RotoSetupSync(session: midiUse)
     lazy var xtouch: XTouchController = {
+        let isDefaultSupportDir = supportDirectory.standardizedFileURL
+            == StoryStore.defaultURL.deletingLastPathComponent().standardizedFileURL
         let controller = XTouchController(
             rack: rack,
             onSelect: { [weak self] in self?.select($0) },
@@ -98,7 +100,8 @@ final class AppState: ObservableObject {
             onChange: { [weak self] in
                 self?.objectWillChange.send()
                 self?.scheduleAutosave()
-            }
+            },
+            userDefaults: isDefaultSupportDir ? .standard : nil
         )
         controller.transportStateProvider = { [weak self] in
             guard let self else { return (false, false) }
@@ -1930,7 +1933,10 @@ final class AppState: ObservableObject {
 
     func setBusGain(_ bus: BusStrip, to value: Float) {
         bus.gain = min(1, max(0, value))
-        objectWillChange.send()
+        if let ch = xtouch.assignedChannel(forBusIndex: bus.index) {
+            xtouch.noteHostGainEdited(channel: ch)
+        }
+        xtouch.onChange()
         scheduleAutosave()
     }
 

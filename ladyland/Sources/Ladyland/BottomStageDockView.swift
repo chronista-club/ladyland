@@ -93,7 +93,7 @@ struct BottomStageDockView<TrackTilesContent: View>: View {
                 // 2. Tracks (T1–T64) ⇄ Buses (B1–B8) 1-tap レイヤー切替（X-Touch 実機 BUSES ボタンと双方向同期）
                 layerTogglePill
 
-                if mode == .miniMixer && xtouch.layer == .tracks {
+                if mode == .miniMixer && (xtouch.layer == .tracks || xtouch.pageWidth < 8) {
                     bankStepper
                 }
             }
@@ -560,7 +560,8 @@ private struct MiniMixerSendsDockView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     if xtouch.layer == .buses {
-                        ForEach(rack.buses) { bus in
+                        ForEach(xtouch.activeBusIndices, id: \.self) { idx in
+                            let bus = rack.buses[idx]
                             MiniMixerBusCard(
                                 bus: bus,
                                 isSelected: !appState.isMasterStripFocused && rack.activeStrip == .bus(bus.index),

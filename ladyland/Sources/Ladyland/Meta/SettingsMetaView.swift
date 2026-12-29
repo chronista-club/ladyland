@@ -138,7 +138,7 @@ struct SettingsMetaView: View {
     private var activeTabPane: some View {
         switch selectedTab {
         case .midiGear:
-            MIDIUseSettingsView(session: appState.midiUse)
+            MIDIUseSettingsView(session: appState.midiUse, xtouch: appState.xtouch)
                 .padding(CreoUITokens.spacingL)
         case .audioOutput:
             ScrollView {

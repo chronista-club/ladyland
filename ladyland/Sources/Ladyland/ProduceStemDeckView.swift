@@ -145,6 +145,7 @@ struct ProduceStemDeckView: View {
     @State private var rulerDragStartSeconds: Double?
     @State private var renamingSessionID: UUID?
     @State private var renameDraft: String = ""
+    @State private var showingXTouchChannelPopover = false
 
     private var clock: StemTransportClock { appState.rack.stemTransport }
 
@@ -654,28 +655,36 @@ struct ProduceStemDeckView: View {
 
     @ViewBuilder
     private var xtouchBankIndicator: some View {
-        if appState.xtouch.connected || stemSlots.count > 8 {
-            let isBusLayer = appState.xtouch.layer == .buses
-            let start = min(appState.xtouch.stemBankStart, XTouchController.maxStemBankStart(stemCount: stemSlots.count))
-            let end = min(start + 8, stemSlots.count)
-            let label: String = isBusLayer
-                ? "X-Touch: BUS 1–8"
-                : (start < end ? "X-Touch: \(start + 1)–\(end)" : "X-Touch")
-            HStack(spacing: 3) {
-                Circle()
-                    .fill(appState.xtouch.connected ? theme.semanticSuccessText : theme.textTertiary)
-                    .frame(width: 5, height: 5)
-                Text(label)
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundColor(appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary)
+        if appState.xtouch.connected || !appState.xtouch.disabledChannels.isEmpty || stemSlots.count > appState.xtouch.pageWidth {
+            let label = appState.xtouch.compactProduceIndicatorLabel(stemCount: stemSlots.count)
+            Button {
+                showingXTouchChannelPopover.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(appState.xtouch.connected ? theme.semanticSuccessText : theme.textTertiary)
+                        .frame(width: 5, height: 5)
+                    Text(label)
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundColor(appState.xtouch.connected ? theme.brandPrimary : theme.textTertiary)
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
             }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+            .buttonStyle(.plain)
+            .popover(isPresented: $showingXTouchChannelPopover) {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                    Text(language.text("X-Touch Fader Channels", "X-Touch 使用チャンネル", "X-Touch Fader-Kanäle"))
+                        .font(LadylandFont.deskHeading)
+                    XTouchChannelMaskControl(controller: appState.xtouch)
+                }
+                .padding(CreoUITokens.spacingM)
+            }
             .help(language.text(
-                "X-Touch Ch 1–8 control these Produce stems directly (BANK ◀/▶ for 9+, BUSES for B1–B8)",
-                "X-Touch の Ch 1〜8 がこの波形列に直結します（9 本目以降は BANK ◀/▶、BUSES で B1〜B8）",
-                "X-Touch Kanäle 1–8 steuern diese Produce-Stems direkt"
+                "Click to enable/skip physical X-Touch channels (Ch 1–8) on this Mac",
+                "クリックで使用する X-Touch 物理チャンネル (Ch 1〜8) を選択（渋いフェーダーの退避用）",
+                "Klicken, um physische X-Touch-Kanäle (1–8) zu aktivieren/überspringen"
             ))
         }
     }

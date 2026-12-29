@@ -17,9 +17,14 @@ final class XTouchController: ObservableObject {
     static let touchlessStepThreshold: Float = 0.0004
     private static let mcuQuantizationEpsilon: Float = 1.5 / 16383.0
 
+    static let disabledChannelsDefaultsKey = "ladyland.xtouch.disabledChannels"
+
     @Published private(set) var bank = XTouchBank()
+    @Published private(set) var disabledChannels: Set<Int>
     @Published private(set) var stemBankStart = 0
     @Published private(set) var stemBankPending = 0
+    @Published private(set) var busBankStart = 0
+    @Published private(set) var busBankPending = 0
     @Published private(set) var produceStemsActive = false
     @Published private(set) var layer: MixerLayerMode = .tracks
     @Published private(set) var pendingLayer: MixerLayerMode?
@@ -31,6 +36,7 @@ final class XTouchController: ObservableObject {
     let onSelectBus: (Int) -> Void
     let onChange: () -> Void
     let now: () -> TimeInterval
+    private let userDefaults: UserDefaults?
     var transportStateProvider: (() -> (playing: Bool, cycle: Bool))?
 
     init(
@@ -38,13 +44,103 @@ final class XTouchController: ObservableObject {
         onSelect: @escaping (Int) -> Void,
         onSelectBus: ((Int) -> Void)? = nil,
         onChange: @escaping () -> Void,
+        userDefaults: UserDefaults? = nil,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.rack = rack
         self.onSelect = onSelect
         self.onSelectBus = onSelectBus ?? { [weak rack] busIndex in rack?.selectBus(busIndex) }
         self.onChange = onChange
+        self.userDefaults = userDefaults
         self.now = now
+        if let saved = userDefaults?.array(forKey: Self.disabledChannelsDefaultsKey) as? [Int] {
+            let valid = Array(Set(saved.filter { (0..<8).contains($0) })).sorted()
+            self.disabledChannels = Set(valid.count >= 8 ? Array(valid.prefix(7)) : valid)
+        } else {
+            self.disabledChannels = []
+        }
+    }
+
+    /// 現在有効（ON）な物理チャンネル番号列（0..<8、昇順。最低 1 本）
+    var enabledChannels: [Int] {
+        (0..<8).filter { !disabledChannels.contains($0) }
+    }
+
+    /// 1 ページあたりに割り当てられる有効チャンネル数（1...8）
+    var pageWidth: Int {
+        max(1, enabledChannels.count)
+    }
+
+    func isChannelEnabled(_ channel: Int) -> Bool {
+        if channel == 8 { return true }
+        return (0..<8).contains(channel) && !disabledChannels.contains(channel)
+    }
+
+    private func logicalOffset(forPhysicalChannel channel: Int) -> Int? {
+        guard (0..<8).contains(channel), !disabledChannels.contains(channel) else { return nil }
+        return enabledChannels.firstIndex(of: channel)
+    }
+
+    /// 物理チャンネル（0..<8）の有効 / スキップを切り替える。最後の 1 本を OFF にする操作は拒否する。
+    @discardableResult
+    func setChannelEnabled(_ channel: Int, _ enabled: Bool) -> Bool {
+        guard (0..<8).contains(channel) else { return false }
+        let next = enabled ? disabledChannels.subtracting([channel]) : disabledChannels.union([channel])
+        guard next.count < 8 else { return false }
+        applyDisabledChannels(next)
+        return true
+    }
+
+    func resetDisabledChannels() {
+        applyDisabledChannels([])
+    }
+
+    private func applyDisabledChannels(_ next: Set<Int>) {
+        let sanitized = Set(next.filter { (0..<8).contains($0) })
+        guard sanitized.count < 8, sanitized != disabledChannels else { return }
+        let newlyDisabled = sanitized.subtracting(disabledChannels)
+        let nextWidth = max(1, 8 - sanitized.count)
+        for ch in newlyDisabled {
+            stemTouched.remove(ch)
+            busTouched.remove(ch)
+            if bank.touched.contains(ch) {
+                bank.touch(ch, down: false, trackCount: rack.slots.count, windowSize: nextWidth)
+            }
+            clearTouchlessActivity(for: ch)
+            clearTouchlessMotion(for: ch)
+            hostMotorSuppressedUntil.removeValue(forKey: ch)
+        }
+        disabledChannels = sanitized
+        userDefaults?.set(Array(sanitized).sorted(), forKey: Self.disabledChannelsDefaultsKey)
+
+        let maxStem = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count, pageWidth: nextWidth)
+        if stemBankStart > maxStem { stemBankStart = maxStem }
+        if stemBankStart + stemBankPending > maxStem { stemBankPending = maxStem - stemBankStart }
+
+        let maxBus = Self.maxStemBankStart(stemCount: rack.buses.count, pageWidth: nextWidth)
+        if busBankStart > maxBus { busBankStart = maxBus }
+        if busBankStart + busBankPending > maxBus { busBankPending = maxBus - busBankStart }
+
+        bank.clamp(trackCount: rack.slots.count, windowSize: nextWidth)
+
+        if !hasChannelTouch {
+            if stemBankPending != 0 {
+                stemBankStart = min(maxStem, max(0, stemBankStart + stemBankPending))
+                stemBankPending = 0
+            }
+            if busBankPending != 0 {
+                busBankStart = min(maxBus, max(0, busBankStart + busBankPending))
+                busBankPending = 0
+            }
+            if bank.pending != 0 {
+                bank.move(0, trackCount: rack.slots.count, windowSize: nextWidth)
+            }
+            if let nextLayer = pendingLayer {
+                pendingLayer = nil
+                layer = nextLayer
+            }
+        }
+        invalidateFaderCacheForHostSwitch()
     }
 
     private struct TouchlessAssistState {
@@ -59,6 +155,7 @@ final class XTouchController: ObservableObject {
     private var sendWakePending = false
     private var sent: [String: [UInt8]] = [:]
     private var stemTouched: Set<Int> = []
+    private var busTouched: Set<Int> = []
     private var hostMotorSuppressedUntil: [Int: TimeInterval] = [:]
     private var touchlessActiveUntil: [Int: TimeInterval] = [:]
     private var touchlessExpiryTasks: [Int: Task<Void, Never>] = [:]
@@ -71,7 +168,7 @@ final class XTouchController: ObservableObject {
 
     /// 現在タッチされている物理フェーダー集合（0..<8 = Ch 1〜8, 8 = Master）
     var activeTouched: Set<Int> {
-        bank.touched.union(stemTouched)
+        bank.touched.union(stemTouched).union(busTouched)
     }
 
     /// ホスト起点のモーター移動直後として記録し、200ms 間だけ未タッチ `.fader` の逆流を抑止する
@@ -270,19 +367,20 @@ final class XTouchController: ObservableObject {
         if channel == 8 {
             return rack.masterGain
         }
-        guard (0..<8).contains(channel) else { return 0 }
+        guard let offset = logicalOffset(forPhysicalChannel: channel) else { return 0 }
         switch layer {
         case .tracks:
             if isUsingStemBank {
                 let loaded = rack.loadedStemSlots
-                let idx = clampedStemStart(stemCount: loaded.count) + channel
+                let idx = clampedStemStart(stemCount: loaded.count) + offset
                 return loaded.indices.contains(idx) ? loaded[idx].gain : 0
             } else {
-                let idx = bank.start + channel
+                let idx = bank.start + offset
                 return rack.slots.indices.contains(idx) ? rack.slots[idx].gain : 0
             }
         case .buses:
-            return rack.buses.indices.contains(channel) ? rack.buses[channel].gain : 0
+            let idx = clampedBusStart(busCount: rack.buses.count) + offset
+            return rack.buses.indices.contains(idx) ? rack.buses[idx].gain : 0
         }
     }
 
@@ -304,19 +402,24 @@ final class XTouchController: ObservableObject {
         !activeTouched.subtracting([8]).isEmpty
     }
 
-    static func maxStemBankStart(stemCount: Int) -> Int {
-        guard stemCount > 8 else { return 0 }
-        return ((stemCount - 1) / 8) * 8
+    static func maxStemBankStart(stemCount: Int, pageWidth: Int = 8) -> Int {
+        let w = max(1, pageWidth)
+        guard stemCount > w else { return 0 }
+        return ((stemCount - 1) / w) * w
     }
 
     private func clampedStemStart(stemCount: Int) -> Int {
-        min(max(0, stemBankStart), Self.maxStemBankStart(stemCount: stemCount))
+        min(max(0, stemBankStart), Self.maxStemBankStart(stemCount: stemCount, pageWidth: pageWidth))
     }
 
-    /// Produce マルチトラック波形面が前面にある間 `true` にし、X-Touch Ch 1〜8 を装填済みステム列へ 1:1 直結させる
+    private func clampedBusStart(busCount: Int) -> Int {
+        min(max(0, busBankStart), Self.maxStemBankStart(stemCount: busCount, pageWidth: pageWidth))
+    }
+
+    /// Produce マルチトラック波形面が前面にある間 `true` にし、有効な X-Touch Ch を装填済みステム列へ 1:1 直結させる
     func setProduceStemsActive(_ active: Bool) {
         guard produceStemsActive != active else {
-            let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count)
+            let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count, pageWidth: pageWidth)
             if stemBankStart > maxStart {
                 stemBankStart = maxStart
                 stemBankPending = 0
@@ -325,7 +428,7 @@ final class XTouchController: ObservableObject {
             return
         }
         produceStemsActive = active
-        let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count)
+        let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count, pageWidth: pageWidth)
         if stemBankStart > maxStart {
             stemBankStart = maxStart
             stemBankPending = 0
@@ -352,10 +455,18 @@ final class XTouchController: ObservableObject {
         wakeSendLoop()
     }
 
-    /// 指定した `slotIndex` が現在 X-Touch の Ch 1〜8 (`0..<8`) に割り当たっていればそのチャンネルを返す
+    /// 指定した `slotIndex` が現在 X-Touch の有効物理チャンネル (`0..<8`) に割り当たっていればそのチャンネルを返す
     func assignedChannel(forSlotIndex slotIndex: Int) -> Int? {
         guard layer == .tracks else { return nil }
-        for (channel, strip) in strips.enumerated() where strip.index == slotIndex {
+        for (channel, strip) in channelStrips.enumerated() where strip?.index == slotIndex {
+            return channel
+        }
+        return nil
+    }
+
+    func assignedChannel(forBusIndex busIndex: Int) -> Int? {
+        guard layer == .buses else { return nil }
+        for (channel, strip) in channelStrips.enumerated() where strip?.index == busIndex {
             return channel
         }
         return nil
@@ -367,57 +478,128 @@ final class XTouchController: ObservableObject {
 
     /// 現在 X-Touch の Tracks レイヤー（および画面 Mini Mixer / XTouchSurfaceView）が表示する Track slotIndex 列
     var activeTrackIndices: [Int] {
+        let w = pageWidth
         if isUsingStemBank {
             let loaded = rack.loadedStemSlots
             let start = clampedStemStart(stemCount: loaded.count)
-            let end = min(start + 8, loaded.count)
+            let end = min(start + w, loaded.count)
             return start < end ? loaded[start..<end].map(\.index) : []
         }
-        return bank.indices(trackCount: rack.slots.count)
+        return bank.indices(trackCount: rack.slots.count, windowSize: w)
+    }
+
+    /// 現在 X-Touch の Buses レイヤーが表示する Bus index 列
+    var activeBusIndices: [Int] {
+        let w = pageWidth
+        let count = rack.buses.count
+        let start = clampedBusStart(busCount: count)
+        let end = min(start + w, count)
+        return start < end ? Array(start..<end) : []
     }
 
     var hasPendingBankMove: Bool {
-        isUsingStemBank ? stemBankPending != 0 : bank.pending != 0
+        switch layer {
+        case .tracks:
+            return isUsingStemBank ? stemBankPending != 0 : bank.pending != 0
+        case .buses:
+            return busBankPending != 0
+        }
     }
 
     var canMoveBankBackward: Bool {
-        if isUsingStemBank {
-            let base = clampedStemStart(stemCount: rack.loadedStemSlots.count)
-            return base + stemBankPending > 0
+        switch layer {
+        case .tracks:
+            if isUsingStemBank {
+                let base = clampedStemStart(stemCount: rack.loadedStemSlots.count)
+                return base + stemBankPending > 0
+            }
+            return bank.start + bank.pending > 0
+        case .buses:
+            let base = clampedBusStart(busCount: rack.buses.count)
+            return base + busBankPending > 0
         }
-        return bank.start + bank.pending > 0
     }
 
     var canMoveBankForward: Bool {
-        if isUsingStemBank {
-            let count = rack.loadedStemSlots.count
-            let maxStart = Self.maxStemBankStart(stemCount: count)
-            let base = clampedStemStart(stemCount: count)
-            return base + stemBankPending < maxStart
+        let w = pageWidth
+        switch layer {
+        case .tracks:
+            if isUsingStemBank {
+                let count = rack.loadedStemSlots.count
+                let maxStart = Self.maxStemBankStart(stemCount: count, pageWidth: w)
+                let base = clampedStemStart(stemCount: count)
+                return base + stemBankPending < maxStart
+            }
+            return bank.start + bank.pending < max(0, rack.slots.count - w)
+        case .buses:
+            let count = rack.buses.count
+            let maxStart = Self.maxStemBankStart(stemCount: count, pageWidth: w)
+            let base = clampedBusStart(busCount: count)
+            return base + busBankPending < maxStart
         }
-        return bank.start + bank.pending < max(0, rack.slots.count - 8)
+    }
+
+    var enabledChannelsShortLabel: String {
+        let enabled = enabledChannels
+        guard let first = enabled.first, let last = enabled.last else { return "XT" }
+        if enabled.count == 8 { return "X-Touch" }
+        if enabled.count == 1 { return "XT\(first + 1)" }
+        let isContiguous = (last - first + 1 == enabled.count)
+        return isContiguous ? "XT\(first + 1)–\(last + 1)" : "XT(\(enabled.count)ch)"
+    }
+
+    func compactProduceIndicatorLabel(stemCount: Int) -> String {
+        let prefix = enabledChannelsShortLabel
+        if layer == .buses {
+            let buses = activeBusIndices
+            if let first = buses.first, let last = buses.last {
+                return disabledChannels.isEmpty
+                    ? "X-Touch: BUS \(first + 1)–\(last + 1)"
+                    : "\(prefix): B\(first + 1)–B\(last + 1)"
+            }
+            return "\(prefix): BUS"
+        }
+        let start = clampedStemStart(stemCount: stemCount)
+        let end = min(start + pageWidth, stemCount)
+        return start < end ? "\(prefix): \(start + 1)–\(end)" : prefix
     }
 
     var compactBankRangeLabel: String {
+        let w = pageWidth
+        if layer == .buses {
+            let buses = activeBusIndices
+            if let first = buses.first, let last = buses.last {
+                return "B\(first + 1)–B\(last + 1)"
+            }
+            return "Buses"
+        }
         if isUsingStemBank {
             let loaded = rack.loadedStemSlots
             let start = clampedStemStart(stemCount: loaded.count)
-            let end = min(start + 8, loaded.count)
+            let end = min(start + w, loaded.count)
             return start < end ? "Stems \(start + 1)–\(end)" : "Stems"
         }
         let start = bank.start
-        let end = min(start + 8, rack.slots.count)
+        let end = min(start + w, rack.slots.count)
         return "T\(start + 1)–T\(end)"
     }
 
     var navigationHeaderLabel: String {
+        let w = pageWidth
+        if layer == .buses {
+            let buses = activeBusIndices
+            if let first = buses.first, let last = buses.last {
+                return "B\(first + 1)–B\(last + 1) / \(rack.buses.count) Buses"
+            }
+            return "0 Buses"
+        }
         if isUsingStemBank {
             let loaded = rack.loadedStemSlots
             let start = clampedStemStart(stemCount: loaded.count)
-            let end = min(start + 8, loaded.count)
+            let end = min(start + w, loaded.count)
             return start < end ? "Stems \(start + 1)–\(end) / \(loaded.count) Stems" : "0 Stems"
         }
-        return "T\(bank.start + 1)–T\(min(bank.start + 8, rack.slots.count)) / \(rack.slots.count) Tracks"
+        return "T\(bank.start + 1)–T\(min(bank.start + w, rack.slots.count)) / \(rack.slots.count) Tracks"
     }
 
     func setLayer(_ target: MixerLayerMode) {
@@ -437,23 +619,46 @@ final class XTouchController: ObservableObject {
         setLayer(effective == .tracks ? .buses : .tracks)
     }
 
-    func move(_ delta: Int) {
-        guard layer == .tracks else { return }
-        let before = activeBankIdentity
-        if isUsingStemBank {
-            let count = rack.loadedStemSlots.count
-            let maxStart = Self.maxStemBankStart(stemCount: count)
-            let base = min(max(0, stemBankStart), maxStart)
-            let target = min(maxStart, max(0, base + stemBankPending + delta))
-            if !hasChannelTouch {
-                stemBankStart = target
-                stemBankPending = 0
-            } else {
-                stemBankStart = base
-                stemBankPending = target - base
-            }
+    func move(_ rawDelta: Int) {
+        let w = pageWidth
+        let delta: Int
+        if rawDelta == 8 {
+            delta = w
+        } else if rawDelta == -8 {
+            delta = -w
         } else {
-            bank.move(delta, trackCount: rack.slots.count)
+            delta = rawDelta
+        }
+        let before = activeBankIdentity
+        switch layer {
+        case .tracks:
+            if isUsingStemBank {
+                let count = rack.loadedStemSlots.count
+                let maxStart = Self.maxStemBankStart(stemCount: count, pageWidth: w)
+                let base = min(max(0, stemBankStart), maxStart)
+                let target = min(maxStart, max(0, base + stemBankPending + delta))
+                if !hasChannelTouch {
+                    stemBankStart = target
+                    stemBankPending = 0
+                } else {
+                    stemBankStart = base
+                    stemBankPending = target - base
+                }
+            } else {
+                bank.move(delta, trackCount: rack.slots.count, windowSize: w)
+            }
+        case .buses:
+            let count = rack.buses.count
+            let maxStart = Self.maxStemBankStart(stemCount: count, pageWidth: w)
+            let base = min(max(0, busBankStart), maxStart)
+            let target = min(maxStart, max(0, base + busBankPending + delta))
+            if !hasChannelTouch {
+                busBankStart = target
+                busBankPending = 0
+            } else {
+                busBankStart = base
+                busBankPending = target - base
+            }
         }
         if before != activeBankIdentity {
             invalidateFaderCacheForHostSwitch()
@@ -472,38 +677,59 @@ final class XTouchController: ObservableObject {
         if case let .touch(index, down) = event {
             guard (0...8).contains(index) else { return }
             if down {
+                guard isChannelEnabled(index) else { return }
                 hostMotorSuppressedUntil.removeValue(forKey: index)
                 clearTouchlessActivity(for: index)
                 clearTouchlessMotion(for: index)
-                if isUsingStemBank {
+                if index == 8 {
+                    bank.touch(8, down: true, trackCount: rack.slots.count, windowSize: pageWidth)
+                } else if layer == .buses {
+                    busTouched.insert(index)
+                    objectWillChange.send()
+                } else if isUsingStemBank {
                     stemTouched.insert(index)
                     objectWillChange.send()
                 } else {
-                    bank.touch(index, down: true, trackCount: rack.slots.count)
+                    bank.touch(index, down: true, trackCount: rack.slots.count, windowSize: pageWidth)
                 }
             } else {
+                guard isChannelEnabled(index) || activeTouched.contains(index) else { return }
                 let bankBefore = activeBankIdentity
                 let layerBefore = layer
                 let removedStemTouch = stemTouched.remove(index) != nil
+                let removedBusTouch = busTouched.remove(index) != nil
                 if bank.touched.contains(index) {
-                    bank.touch(index, down: false, trackCount: rack.slots.count)
+                    bank.touch(index, down: false, trackCount: rack.slots.count, windowSize: pageWidth)
                 }
-                if !hasChannelTouch, stemBankPending != 0 {
-                    let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count)
-                    let base = min(max(0, stemBankStart), maxStart)
-                    stemBankStart = min(maxStart, max(0, base + stemBankPending))
-                    stemBankPending = 0
-                } else if removedStemTouch {
+                let w = pageWidth
+                if !hasChannelTouch {
+                    if stemBankPending != 0 {
+                        let maxStart = Self.maxStemBankStart(stemCount: rack.loadedStemSlots.count, pageWidth: w)
+                        let base = min(max(0, stemBankStart), maxStart)
+                        stemBankStart = min(maxStart, max(0, base + stemBankPending))
+                        stemBankPending = 0
+                    }
+                    if busBankPending != 0 {
+                        let maxStart = Self.maxStemBankStart(stemCount: rack.buses.count, pageWidth: w)
+                        let base = min(max(0, busBankStart), maxStart)
+                        busBankStart = min(maxStart, max(0, base + busBankPending))
+                        busBankPending = 0
+                    }
+                    if bank.pending != 0 {
+                        bank.move(0, trackCount: rack.slots.count, windowSize: w)
+                    }
+                    if let next = pendingLayer {
+                        pendingLayer = nil
+                        layer = next
+                    }
+                }
+                if removedStemTouch || removedBusTouch {
                     objectWillChange.send()
-                }
-                if !hasChannelTouch, let next = pendingLayer {
-                    pendingLayer = nil
-                    layer = next
                 }
                 // release 後には現在値を即座にもう一度送り、抑止期間中の値と揃える。
                 if bankBefore != activeBankIdentity || layerBefore != layer {
                     invalidateFaderCacheForHostSwitch()
-                } else {
+                } else if isChannelEnabled(index) {
                     hardwareDrivenFaderBytes[index] = currentFaderBytes(for: index)
                     sent.removeValue(forKey: "fader.\(index)")
                     urgentFaderChannels.insert(index)
@@ -530,7 +756,7 @@ final class XTouchController: ObservableObject {
         default:
             return
         }
-        guard (0..<8).contains(channel) else { return }
+        guard let offset = logicalOffset(forPhysicalChannel: channel) else { return }
 
         switch layer {
         case .tracks:
@@ -538,7 +764,7 @@ final class XTouchController: ObservableObject {
             let targetSlotIndex: Int
             if isUsingStemBank {
                 let loaded = rack.loadedStemSlots
-                let stemIdx = clampedStemStart(stemCount: loaded.count) + channel
+                let stemIdx = clampedStemStart(stemCount: loaded.count) + offset
                 guard loaded.indices.contains(stemIdx) else {
                     if case .fader = event, !activeTouched.contains(channel), !isHostMotorSuppressed(channel) {
                         sent.removeValue(forKey: "fader.\(channel)")
@@ -549,8 +775,14 @@ final class XTouchController: ObservableObject {
                 slot = loaded[stemIdx]
                 targetSlotIndex = slot.index
             } else {
-                let index = bank.start + channel
-                guard rack.slots.indices.contains(index) else { return }
+                let index = bank.start + offset
+                guard rack.slots.indices.contains(index) else {
+                    if case .fader = event, !activeTouched.contains(channel), !isHostMotorSuppressed(channel) {
+                        sent.removeValue(forKey: "fader.\(channel)")
+                        wakeSendLoop()
+                    }
+                    return
+                }
                 slot = rack.slots[index]
                 targetSlotIndex = index
             }
@@ -568,8 +800,15 @@ final class XTouchController: ObservableObject {
             default: return
             }
         case .buses:
-            guard rack.buses.indices.contains(channel) else { return }
-            let bus = rack.buses[channel]
+            let busIdx = clampedBusStart(busCount: rack.buses.count) + offset
+            guard rack.buses.indices.contains(busIdx) else {
+                if case .fader = event, !activeTouched.contains(channel), !isHostMotorSuppressed(channel) {
+                    sent.removeValue(forKey: "fader.\(channel)")
+                    wakeSendLoop()
+                }
+                return
+            }
+            let bus = rack.buses[busIdx]
             switch event {
             case let .fader(_, gain):
                 guard activeTouched.contains(channel) || !isHostMotorSuppressed(channel) else { return }
@@ -580,7 +819,7 @@ final class XTouchController: ObservableObject {
             case .centerPan: bus.pan = 0
             case .mute: bus.mute.toggle()
             case .solo: bus.solo.toggle()
-            case .select: onSelectBus(channel)
+            case .select: onSelectBus(busIdx)
             default: return
             }
         }
@@ -592,12 +831,13 @@ final class XTouchController: ObservableObject {
     }
 
     var strips: [XTouchStrip] {
+        let w = pageWidth
         switch layer {
         case .tracks:
             if isUsingStemBank {
                 let loaded = rack.loadedStemSlots
                 let start = clampedStemStart(stemCount: loaded.count)
-                let end = min(start + 8, loaded.count)
+                let end = min(start + w, loaded.count)
                 guard start < end else { return [] }
                 return loaded[start..<end].map { slot in
                     let rgb = slot.rotoColor.map { Roto.Color.palette[Int($0) % Roto.Color.palette.count] }
@@ -614,7 +854,7 @@ final class XTouchController: ObservableObject {
                     )
                 }
             }
-            return bank.indices(trackCount: rack.slots.count).map { index in
+            return bank.indices(trackCount: rack.slots.count, windowSize: w).map { index in
                 let slot = rack.slots[index]
                 let rgb = slot.rotoColor.map { Roto.Color.palette[Int($0) % Roto.Color.palette.count] }
                 return XTouchStrip(
@@ -629,7 +869,8 @@ final class XTouchController: ObservableObject {
                 )
             }
         case .buses:
-            return rack.buses.map { bus in
+            return activeBusIndices.map { busIdx in
+                let bus = rack.buses[busIdx]
                 let rgb = bus.rotoColor.map { Roto.Color.palette[Int($0) % Roto.Color.palette.count] }
                 let trimmed = bus.customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let shortName = trimmed.isEmpty ? "B\(bus.index + 1)" : trimmed
@@ -647,11 +888,45 @@ final class XTouchController: ObservableObject {
         }
     }
 
-    private var activeBankIdentity: (stemMode: Bool, start: Int) {
-        if isUsingStemBank {
-            return (true, clampedStemStart(stemCount: rack.loadedStemSlots.count))
+    /// 物理チャンネル 0..<8 ごとの割り当てストリップ（スキップした物理チャンネルや余り席は `nil`＝パーク）
+    var channelStrips: [XTouchStrip?] {
+        let logical = strips
+        return (0..<8).map { channel in
+            guard let offset = logicalOffset(forPhysicalChannel: channel),
+                  logical.indices.contains(offset)
+            else { return nil }
+            return logical[offset]
         }
-        return (false, bank.start)
+    }
+
+    private struct BankIdentity: Equatable {
+        var layer: MixerLayerMode
+        var stemMode: Bool
+        var start: Int
+        var disabledMask: Int
+    }
+
+    private var activeBankIdentity: BankIdentity {
+        let mask = disabledChannels.reduce(0) { $0 | (1 << $1) }
+        switch layer {
+        case .tracks:
+            if isUsingStemBank {
+                return BankIdentity(
+                    layer: .tracks,
+                    stemMode: true,
+                    start: clampedStemStart(stemCount: rack.loadedStemSlots.count),
+                    disabledMask: mask
+                )
+            }
+            return BankIdentity(layer: .tracks, stemMode: false, start: bank.start, disabledMask: mask)
+        case .buses:
+            return BankIdentity(
+                layer: .buses,
+                stemMode: false,
+                start: clampedBusStart(busCount: rack.buses.count),
+                disabledMask: mask
+            )
+        }
     }
 
     private func sendFaderIfNeeded(
@@ -723,7 +998,7 @@ final class XTouchController: ObservableObject {
                         ?? (playing: rack.stemTransport.isPlaying,
                             cycle: rack.stemTransport.loopEnabled && rack.stemTransport.loopRange != nil)
                     let frames = XTouchProjection.frames(
-                        strips: strips,
+                        channelStrips: channelStrips,
                         master: rack.masterGain,
                         touched: touchedNow,
                         greeting: greeting,
@@ -785,6 +1060,7 @@ final class XTouchController: ObservableObject {
         await task?.value
         task = nil; sent = [:]; pendingLayer = nil
         stemTouched.removeAll(); stemBankPending = 0
+        busTouched.removeAll(); busBankPending = 0
         bank.releaseTouches()
     }
 }

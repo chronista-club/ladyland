@@ -61,6 +61,10 @@ enum XTouchMCU {
         let position = UInt8(((p + 1) * 5).rounded()) + 1
         return [0xb0, UInt8(0x30 + index), 0x10 | position | (abs(p) < 0.02 ? 0x40 : 0)]
     }
+    static func ringOff(_ index: Int) -> [UInt8] {
+        guard (0..<8).contains(index) else { return [] }
+        return [0xb0, UInt8(0x30 + index), 0]
+    }
     static func led(_ note: Int, on: Bool) -> [UInt8] { [0x90, UInt8(note), on ? 127 : 0] }
     static func colors(_ colors: [UInt8]) -> [UInt8] {
         guard colors.count == 8 else { return [] }
@@ -83,17 +87,25 @@ struct XTouchBank {
     private(set) var start = 0
     private(set) var pending = 0
     private(set) var touched: Set<Int> = []
-    mutating func move(_ delta: Int, trackCount: Int) {
-        let target = min(max(0, trackCount - 8), max(0, start + pending + delta))
+    mutating func move(_ delta: Int, trackCount: Int, windowSize: Int = 8) {
+        let w = max(1, windowSize)
+        let target = min(max(0, trackCount - w), max(0, start + pending + delta))
         if touched.isEmpty { start = target; pending = 0 } else { pending = target - start }
     }
-    mutating func touch(_ index: Int, down: Bool, trackCount: Int) {
+    mutating func clamp(trackCount: Int, windowSize: Int = 8) {
+        let w = max(1, windowSize)
+        let maxStart = max(0, trackCount - w)
+        if start > maxStart { start = maxStart }
+        if start + pending > maxStart { pending = maxStart - start }
+    }
+    mutating func touch(_ index: Int, down: Bool, trackCount: Int, windowSize: Int = 8) {
         guard (0...8).contains(index) else { return }
         if down { touched.insert(index) } else { touched.remove(index) }
-        if touched.isEmpty { move(0, trackCount: trackCount) }
+        if touched.isEmpty { move(0, trackCount: trackCount, windowSize: windowSize) }
     }
     mutating func releaseTouches() { touched.removeAll(); pending = 0 }
-    func indices(trackCount: Int) -> [Int] {
-        Array(min(start, max(trackCount, 0))..<min(start + 8, max(trackCount, 0)))
+    func indices(trackCount: Int, windowSize: Int = 8) -> [Int] {
+        let w = max(1, windowSize)
+        return Array(min(start, max(trackCount, 0))..<min(start + w, max(trackCount, 0)))
     }
 }
