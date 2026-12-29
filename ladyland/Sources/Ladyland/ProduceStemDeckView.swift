@@ -62,22 +62,6 @@ struct ProduceStageView<PluginStageContent: View>: View {
         HStack(spacing: CreoUITokens.spacingS) {
             ProduceModeSwitcher(mode: $mode)
             Spacer()
-            if appState.rack.hasLoadedStems {
-                Button {
-                    appState.rack.stemTransport.togglePlayPause()
-                } label: {
-                    Label(
-                        appState.rack.stemTransport.isPlaying
-                            ? language.text("Pause Stems", "ステム一時停止", "Stems pausieren")
-                            : language.text("Play Stems", "ステム再生", "Stems abspielen"),
-                        systemImage: appState.rack.stemTransport.isPlaying ? "pause.fill" : "play.fill"
-                    )
-                    .font(LadylandFont.caption.bold())
-                    .lineLimit(1)
-                }
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-            }
         }
         .padding(.horizontal, CreoUITokens.spacingM)
         .padding(.vertical, 6)
@@ -85,7 +69,7 @@ struct ProduceStageView<PluginStageContent: View>: View {
     }
 }
 
-private enum ProduceDeckTimers {
+enum ProduceDeckTimers {
     // View 再評価・再初期化のたびに TimerPublisher インスタンスが張り直されて購読が餓死するのを防ぐ共有クロック
     static let playhead30Hz = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 }
@@ -94,7 +78,6 @@ private struct ProduceModeSwitcher: View {
     @Environment(\.creoTheme) private var theme
     @Environment(\.appLanguage) private var language
     @Binding var mode: ProduceCenterMode
-    var onToolbarHeightChange: ((CGFloat) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 2) {
@@ -143,10 +126,13 @@ struct ProduceStemDeckView: View {
     @EnvironmentObject private var appState: AppState
 
     @Binding var mode: ProduceCenterMode
+    var initiallyExpandAllDetails: Bool = false
     var onToolbarHeightChange: ((CGFloat) -> Void)? = nil
 
     static let leftHeaderWidth: CGFloat = 348
-    static let rowHeight: CGFloat = 118
+    static let compactRowHeight: CGFloat = 76
+    static let expandedRowHeight: CGFloat = 118
+    static var rowHeight: CGFloat { compactRowHeight }
 
     @State private var customViewport: ZoomViewport?
     @State private var isDropTargeted = false
@@ -158,6 +144,8 @@ struct ProduceStemDeckView: View {
     @State private var renamingSessionID: UUID?
     @State private var renameDraft: String = ""
     @State private var showingXTouchChannelPopover = false
+    @State private var expandedDetailTrackIndices: Set<Int> = []
+    @State private var allDetailsExpanded = false
 
     private var clock: StemTransportClock { appState.rack.stemTransport }
 
@@ -209,6 +197,7 @@ struct ProduceStemDeckView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(stemSlots) { slot in
                             if let tape = slot.audioUnit?.auAudioUnit as? LadyTape {
+                                let isExpanded = initiallyExpandAllDetails || allDetailsExpanded || expandedDetailTrackIndices.contains(slot.index)
                                 ProduceStemTrackRow(
                                     slot: slot,
                                     tape: tape,
@@ -216,6 +205,10 @@ struct ProduceStemDeckView: View {
                                     viewport: vp,
                                     playheadSeconds: playheadSeconds,
                                     loopRange: clock.loopEnabled ? clock.loopRange : nil,
+                                    isDetailExpanded: isExpanded,
+                                    onToggleDetail: {
+                                        toggleTrackDetail(slot.index)
+                                    },
                                     onSeek: { sec in
                                         seekTo(sec)
                                     }
@@ -317,76 +310,37 @@ struct ProduceStemDeckView: View {
         }
     }
 
+    private func toggleTrackDetail(_ trackIndex: Int) {
+        if allDetailsExpanded {
+            allDetailsExpanded = false
+            expandedDetailTrackIndices = Set(stemSlots.map(\.index).filter { $0 != trackIndex })
+        } else if expandedDetailTrackIndices.contains(trackIndex) {
+            expandedDetailTrackIndices.remove(trackIndex)
+        } else {
+            expandedDetailTrackIndices.insert(trackIndex)
+        }
+    }
+
+    private func toggleAllTrackDetails() {
+        let areAllOpen = allDetailsExpanded || stemSlots.allSatisfy { expandedDetailTrackIndices.contains($0.index) }
+        if areAllOpen {
+            allDetailsExpanded = false
+            expandedDetailTrackIndices.removeAll()
+        } else {
+            allDetailsExpanded = true
+        }
+    }
+
     private func deckToolbarRow(viewport vp: ZoomViewport, flexibleSpacer: Bool) -> some View {
         let _ = deckTapeRevision
-        return HStack(spacing: 6) {
+        return HStack(spacing: 8) {
             ProduceModeSwitcher(mode: $mode)
 
             produceSessionSwitcher
 
-            Divider().frame(height: 18)
-
-            // トランスポート
-            HStack(spacing: 4) {
-                Button {
-                    clock.rewindToStart()
-                    playheadSeconds = clock.currentPositionSeconds
-                } label: {
-                    Image(systemName: "backward.end.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(language.text("Return to Start", "先頭（またはループ頭）へ戻る", "Zum Anfang"))
-
-                Button {
-                    if !clock.isPlaying {
-                        let maxEnd = appState.rack.maxStemTimelineSeconds
-                        if maxEnd > 0.05, clock.currentPositionSeconds >= maxEnd {
-                            clock.seek(to: 0)
-                        }
-                    }
-                    clock.togglePlayPause()
-                    playheadSeconds = clock.currentPositionSeconds
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: clock.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(clock.isPlaying
-                            ? language.text("Pause", "一時停止", "Pause")
-                            : language.text("Play", "再生", "Play"))
-                            .font(LadylandFont.caption.bold())
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(theme.brandPrimary)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(stemSlots.isEmpty)
-
-                Text("\(SessionTimeFormat.clock(playheadSeconds)) / \(SessionTimeFormat.clock(appState.rack.maxStemTimelineSeconds))")
-                    .font(LadylandFont.captionNumber)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundColor(theme.textPrimary)
-                    .padding(.horizontal, 4)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            // ループ制御
-            loopControls(viewport: vp)
-
             if flexibleSpacer {
                 Spacer(minLength: 4)
             }
-
-            // ズーム＆パン
-            zoomControls(viewport: vp)
 
             if !stemSlots.isEmpty {
                 let hasPendingUncachedDecode = stemSlots.contains { slot in
@@ -438,9 +392,9 @@ struct ProduceStemDeckView: View {
                 ))
             }
 
-            Divider().frame(height: 18)
+            zoomControls(viewport: vp)
 
-            // 追加・読み込み
+            // 追加・読み込み（Sessions フォルダがあればメニューに統合）
             if isImporting {
                 HStack(spacing: 4) {
                     ProgressView().controlSize(.small)
@@ -452,93 +406,12 @@ struct ProduceStemDeckView: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
 
-            workspaceSessionsMenu
-
-            Button {
-                openImportPanel()
-            } label: {
-                Label(
-                    language.text("Add Stems…", "音源追加…", "Stems …"),
-                    systemImage: "plus.rectangle.on.folder"
-                )
-                .font(LadylandFont.caption.bold())
-                .lineLimit(1)
-            }
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
+            addStemsControl
         }
-    }
-
-    private func loopControls(viewport vp: ZoomViewport) -> some View {
-        let range = clock.loopRange
-        let isLoopOn = clock.loopEnabled && range != nil
-        return HStack(spacing: 4) {
-            Button {
-                if range == nil {
-                    let end = min(timelineDuration, max(vp.start + 4.0, min(vp.end, max(4.0, appState.rack.maxStemTimelineSeconds))))
-                    clock.setLoop(start: vp.start, end: end, enabled: true)
-                } else {
-                    clock.setLoopEnabled(!clock.loopEnabled)
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "repeat")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Loop")
-                        .font(LadylandFont.caption.bold())
-                        .lineLimit(1)
-                    if let range {
-                        Text("\(SessionTimeFormat.clock(range.start))–\(SessionTimeFormat.clock(range.end))")
-                            .font(LadylandFont.captionNumber)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                }
-                .foregroundColor(isLoopOn ? theme.brandPrimary : theme.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .fill(isLoopOn ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                        .strokeBorder(isLoopOn ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .help(language.text(
-                "Drag on the time ruler to select a loop range",
-                "時間ルーラー上を左右にドラッグするとループ区間を指定できます",
-                "Auf dem Zeitlineal ziehen, um einen Loop-Bereich zu wählen"
-            ))
-
-            if range != nil {
-                Button {
-                    clock.clearLoop()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(theme.textTertiary)
-                        .frame(width: 18, height: 18)
-                }
-                .buttonStyle(.plain)
-                .help(language.text("Clear Loop", "ループ区間を解除", "Loop löschen"))
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func zoomControls(viewport vp: ZoomViewport) -> some View {
         HStack(spacing: 3) {
-            Button("◀") {
-                let next = vp.panned(by: -vp.span * 0.35)
-                customViewport = next
-                followingPlayhead = next.contains(playheadSeconds)
-            }
-            .controlSize(.mini)
-            .disabled(vp.start <= 0.001)
-
             Button("−") {
                 customViewport = vp.zoomed(by: 0.5, around: vp.contains(playheadSeconds) ? playheadSeconds : nil)
             }
@@ -560,14 +433,6 @@ struct ProduceStemDeckView: View {
             .controlSize(.mini)
             .disabled(!vp.canZoomIn)
             .help(language.text("Zoom In (down to 250ms for transient alignment)", "拡大（頭合わせ用に 0.25 秒幅まで拡大可）", "Vergrößern"))
-
-            Button("▶") {
-                let next = vp.panned(by: vp.span * 0.35)
-                customViewport = next
-                followingPlayhead = next.contains(playheadSeconds)
-            }
-            .controlSize(.mini)
-            .disabled(vp.end >= vp.duration - 0.001)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -577,129 +442,118 @@ struct ProduceStemDeckView: View {
         let book = appState.produceSessions
         let active = book.activeSession
         let indexLabel = book.sessions.count > 1 ? " (\(book.activeSessionIndex + 1)/\(book.sessions.count))" : ""
-        HStack(spacing: 3) {
-            HStack(spacing: 5) {
-                Image(systemName: "recordingtape")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(theme.brandPrimary)
-                Text("\(active.name)\(indexLabel)")
-                    .font(LadylandFont.caption.bold())
-                    .foregroundColor(theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 160, alignment: .leading)
-                PopUpMenuIndicator()
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                    .fill(theme.surfaceBgSubtle)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                    .strokeBorder(theme.surfaceBorder, lineWidth: 1)
-            )
-            .popUpMenu(help: language.text(
-                "Switch or Manage Recording Sessions in This Workspace (shares EQ/Comp/Bus console)",
-                "この Workspace 配下のセッション切替・管理（EQ / Comp / Bus 等の卓設定を共有）",
-                "Aufnahme-Sessions in diesem Workspace wechseln"
-            )) {
-                var items: [PopUpMenuItem] = book.sessions.map { session in
-                    let stemCount = session.id == active.id ? stemSlots.count : session.loadedStemCount
-                    let title = stemCount > 0 ? "\(session.name)  (\(stemCount) ch)" : session.name
-                    return .action(title, checked: session.id == active.id) {
-                        appState.switchProduceSession(to: session.id)
-                    }
-                }
-                items.append(.separator)
-                items.append(.action(language.text(
-                    "+ New Session (Share Console FX / Buses)",
-                    "＋ 新規セッション（卓の FX・Bus を共有）",
-                    "+ Neue Session (FX/Busse teilen)"
-                )) {
-                    _ = appState.createProduceSession()
-                })
-                items.append(.action(language.text(
-                    "Duplicate Current Session (Alternate Mix)",
-                    "現在のセッションを複製（別ミックス比較）",
-                    "Aktuelle Session duplizieren"
-                )) {
-                    _ = appState.duplicateProduceSession()
-                })
-                items.append(.action(language.text(
-                    "Rename Current Session…",
-                    "セッション名を変更…",
-                    "Session umbenennen …"
-                )) {
-                    renameDraft = active.name
-                    renamingSessionID = active.id
-                })
-                if book.sessions.count > 1 {
-                    items.append(.separator)
-                    items.append(.action(language.text(
-                        "Delete Current Session",
-                        "このセッションを削除",
-                        "Diese Session löschen"
-                    )) {
-                        _ = appState.deleteProduceSession(active.id)
-                    })
-                }
-                return items
-            }
-
-            Button {
-                _ = appState.createProduceSession()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(theme.textSecondary)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                            .fill(theme.surfaceBgSubtle)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
-                            .strokeBorder(theme.surfaceBorderSubtle, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help(language.text(
-                "Create a new session in this Workspace (e.g. Session 2) sharing the mixing console",
-                "この Workspace に新規セッション（Session 2 等）を追加（卓の FX / Bus 設定はそのまま共有）",
-                "Neue Session in diesem Workspace anlegen"
-            ))
+        HStack(spacing: 5) {
+            Image(systemName: "recordingtape")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(theme.brandPrimary)
+            Text("\(active.name)\(indexLabel)")
+                .font(LadylandFont.caption.bold())
+                .foregroundColor(theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 160, alignment: .leading)
+            PopUpMenuIndicator()
         }
         .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .fill(theme.surfaceBgSubtle)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .strokeBorder(theme.surfaceBorder, lineWidth: 1)
+        )
+        .popUpMenu(help: language.text(
+            "Switch or Manage Recording Sessions in This Workspace (shares EQ/Comp/Bus console)",
+            "この Workspace 配下のセッション切替・管理（EQ / Comp / Bus 等の卓設定を共有）",
+            "Aufnahme-Sessions in diesem Workspace wechseln"
+        )) {
+            var items: [PopUpMenuItem] = book.sessions.map { session in
+                let stemCount = session.id == active.id ? stemSlots.count : session.loadedStemCount
+                let title = stemCount > 0 ? "\(session.name)  (\(stemCount) ch)" : session.name
+                return .action(title, checked: session.id == active.id) {
+                    appState.switchProduceSession(to: session.id)
+                }
+            }
+            items.append(.separator)
+            items.append(.action(language.text(
+                "+ New Session (Share Console FX / Buses)",
+                "＋ 新規セッション（卓の FX・Bus を共有）",
+                "+ Neue Session (FX/Busse teilen)"
+            )) {
+                _ = appState.createProduceSession()
+            })
+            items.append(.action(language.text(
+                "Duplicate Current Session (Alternate Mix)",
+                "現在のセッションを複製（別ミックス比較）",
+                "Aktuelle Session duplizieren"
+            )) {
+                _ = appState.duplicateProduceSession()
+            })
+            items.append(.action(language.text(
+                "Rename Current Session…",
+                "セッション名を変更…",
+                "Session umbenennen …"
+            )) {
+                renameDraft = active.name
+                renamingSessionID = active.id
+            })
+            if book.sessions.count > 1 {
+                items.append(.separator)
+                items.append(.action(language.text(
+                    "Delete Current Session",
+                    "このセッションを削除",
+                    "Diese Session löschen"
+                )) {
+                    _ = appState.deleteProduceSession(active.id)
+                })
+            }
+            return items
+        }
     }
 
     @ViewBuilder
-    private var workspaceSessionsMenu: some View {
+    private var addStemsControl: some View {
         let slug = appState.activeWorkspace?.id ?? "hq"
         let sessions = SessionScanner.scan(WorkspacePaths.sessionsDirectory(slug: slug), limit: 40)
-        if !sessions.isEmpty {
-            HStack(spacing: 4) {
-                Image(systemName: "folder")
-                    .font(.system(size: 10))
-                Text("Sessions")
-                    .font(LadylandFont.caption.bold())
-                    .lineLimit(1)
-                PopUpMenuIndicator()
+        if sessions.isEmpty {
+            Button {
+                openImportPanel()
+            } label: {
+                Label(
+                    language.text("Add Stems…", "音源追加…", "Stems …"),
+                    systemImage: "plus.rectangle.on.folder"
+                )
+                .font(LadylandFont.caption.bold())
+                .lineLimit(1)
             }
+            .controlSize(.small)
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundColor(theme.textSecondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).fill(theme.surfaceBgSubtle))
-            .overlay(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs).strokeBorder(theme.surfaceBorderSubtle, lineWidth: 1))
-            .popUpMenu(help: language.text("Workspace Sessions", "この Workspace の録音素材", "Workspace-Aufnahmen")) {
-                sessions.map { entry in
-                    .action(entry.url.lastPathComponent) {
-                        importURLs([entry.url])
+        } else {
+            Menu {
+                Button(language.text("Choose Files or Folder…", "ファイル / フォルダを選択…", "Dateien / Ordner wählen …")) {
+                    openImportPanel()
+                }
+                Divider()
+                Section(language.text("Workspace Sessions", "この Workspace の録音素材", "Workspace-Aufnahmen")) {
+                    ForEach(sessions, id: \.url) { entry in
+                        Button(entry.url.lastPathComponent) {
+                            importURLs([entry.url])
+                        }
                     }
                 }
+            } label: {
+                Label(
+                    language.text("Add Stems…", "音源追加…", "Stems …"),
+                    systemImage: "plus.rectangle.on.folder"
+                )
+                .font(LadylandFont.caption.bold())
+                .lineLimit(1)
             }
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -710,7 +564,7 @@ struct ProduceStemDeckView: View {
             HStack(spacing: 6) {
                 Text(language.text(
                     "\(stemSlots.count) Stems",
-                    "\(stemSlots.count) パート装填中",
+                    "\(stemSlots.count) パート",
                     "\(stemSlots.count) Stems"
                 ))
                 .font(LadylandFont.caption.bold())
@@ -720,10 +574,28 @@ struct ProduceStemDeckView: View {
 
                 Spacer()
 
-                Text(language.text("Ruler: Click=Seek · Drag=Loop", "クリック:シーク / ドラッグ:Loop", "Klick:Seek · Ziehen:Loop"))
-                    .font(.system(size: 9))
-                    .foregroundColor(theme.textTertiary)
-                    .lineLimit(1)
+                let areAllOpen = allDetailsExpanded || (!stemSlots.isEmpty && stemSlots.allSatisfy { expandedDetailTrackIndices.contains($0.index) })
+                Button {
+                    toggleAllTrackDetails()
+                } label: {
+                    Text(areAllOpen
+                        ? language.text("Details ▴", "全調整▴", "Details ▴")
+                        : language.text("Details ▾", "全調整▾", "Details ▾"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(areAllOpen ? theme.brandPrimary : theme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(areAllOpen ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(language.text(
+                    "Expand or collapse Clip Gain & Air alignment rows on all tracks (Ruler: Click=Seek, Drag=Loop)",
+                    "全トラックの Clip / Air 頭合わせ段を一括開閉（ルーラー: クリック=シーク / ドラッグ=Loop）",
+                    "Clip-Gain- & Ausrichtungszeilen aller Spuren ein-/ausklappen"
+                ))
             }
             .padding(.horizontal, CreoUITokens.spacingS)
             .frame(width: Self.leftHeaderWidth, height: 26)
@@ -1001,6 +873,8 @@ private struct ProduceStemTrackRow: View {
     let viewport: ZoomViewport
     let playheadSeconds: Double
     let loopRange: (start: Double, end: Double)?
+    let isDetailExpanded: Bool
+    let onToggleDetail: () -> Void
     let onSeek: (Double) -> Void
 
     @State private var localEditTick: UInt64 = 0
@@ -1034,28 +908,34 @@ private struct ProduceStemTrackRow: View {
         slot.mute || slot.soloSuppressed
     }
 
+    private var activeRowHeight: CGFloat {
+        isDetailExpanded ? ProduceStemDeckView.expandedRowHeight : ProduceStemDeckView.compactRowHeight
+    }
+
     var body: some View {
         let snap = currentSnapshot()
+        let h = activeRowHeight
         HStack(spacing: 0) {
-            leftHeader(snap: snap)
-                .frame(width: ProduceStemDeckView.leftHeaderWidth, height: ProduceStemDeckView.rowHeight)
+            leftHeader(snap: snap, height: h)
+                .frame(width: ProduceStemDeckView.leftHeaderWidth, height: h)
                 .background(isSelected ? theme.surfaceBgEmphasis : theme.surfaceSurface)
 
             Rectangle()
                 .fill(theme.surfaceBorder)
-                .frame(width: 1, height: ProduceStemDeckView.rowHeight)
+                .frame(width: 1, height: h)
 
             waveformLane(snap: snap)
-                .frame(height: ProduceStemDeckView.rowHeight)
+                .frame(height: h)
         }
     }
 
-    // MARK: - 左ヘッダ（名前・M/S/Ø・Clip Gain・ヴォリューム・Pan・頭合わせ・ステレオメーター）
+    // MARK: - 左ヘッダ（通常 2 段コンパクト: ①名前・M/S・調整 ＆ ②Vol・真ん中CのPanノブ ／ 展開時 4 段: ③Clip・Norm ＆ ④Air頭合わせ・Ø・削除）
 
-    private func leftHeader(snap: LadyTape.Snapshot) -> some View {
-        HStack(spacing: 6) {
+    private func leftHeader(snap: LadyTape.Snapshot, height: CGFloat) -> some View {
+        let hasActiveAlignOrPhase = snap.phaseInverted || abs(snap.startOffsetSeconds) >= 0.0005
+        return HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 5) {
-                // 1段目: パート色・T番号・トラック名・FX・M / S / Ø / 削除
+                // 1段目: パート色・T番号・XT・トラック名・(折りたたみ時の Ø/±ms バッジ)・FX・M・S・[調整▾]
                 HStack(spacing: 4) {
                     partColorDot
 
@@ -1091,6 +971,19 @@ private struct ProduceStemTrackRow: View {
 
                     Spacer(minLength: 2)
 
+                    if !isDetailExpanded && hasActiveAlignOrPhase {
+                        let badgeText = [
+                            snap.phaseInverted ? "Ø" : nil,
+                            abs(snap.startOffsetSeconds) >= 0.0005 ? String(format: "%+.1fms", snap.startOffsetSeconds * 1000.0) : nil,
+                        ].compactMap { $0 }.joined(separator: " ")
+                        Text(badgeText)
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(theme.brandPrimary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(theme.brandPrimarySubtle))
+                    }
+
                     fxMenuPill
 
                     headerToggle("M", active: slot.mute, fg: theme.semanticErrorText, bg: theme.semanticErrorSubtle) {
@@ -1099,84 +992,30 @@ private struct ProduceStemTrackRow: View {
                     headerToggle("S", active: slot.solo, fg: theme.semanticWarningText, bg: theme.semanticWarningSubtle) {
                         appState.toggleSolo(slot)
                     }
-                    headerToggle("Ø", active: snap.phaseInverted, fg: theme.brandPrimary, bg: theme.brandPrimarySubtle) {
-                        tape.phaseInverted.toggle()
-                        noteLocalTapeEdit()
-                    }
-                    .help(language.text(
-                        "Phase Invert (Ø) — flip polarity when blending Air & direct mics",
-                        "位相反転 (Ø) — Air 録りとライン音の位相干渉を切り替えます",
-                        "Phasenumkehr (Ø)"
-                    ))
 
-                    Button {
-                        appState.removeProduceStem(on: slot)
-                    } label: {
-                        Image(systemName: "xmark")
+                    Button(action: onToggleDetail) {
+                        Text(isDetailExpanded
+                            ? language.text("Trim▴", "調整▴", "Trim▴")
+                            : language.text("Trim▾", "調整▾", "Trim▾"))
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(theme.textTertiary)
-                            .frame(width: 16, height: 18)
-                    }
-                    .buttonStyle(.plain)
-                    .help(language.text("Remove Track", "このパートトラックを外す", "Spur entfernen"))
-                }
-
-                // 2段目: 素材 Clip Gain（非破壊等倍スケーリング・32-bit Float / 小音量 Air 対応）+ ワンクリック Norm (-6 dBFS)
-                HStack(spacing: 4) {
-                    Text("Clip")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
-                        .frame(width: 24, alignment: .leading)
-
-                    Slider(
-                        value: Binding(
-                            get: { Double(snap.clipGainDB) },
-                            set: { newVal in
-                                tape.clipGainDB = Float(newVal)
-                                noteLocalTapeEdit()
-                                appState.scheduleAutosave()
-                            }
-                        ),
-                        in: Double(LadyTape.clipGainRangeDB.lowerBound)...Double(LadyTape.clipGainRangeDB.upperBound)
-                    )
-                    .controlSize(.mini)
-
-                    Button {
-                        tape.clipGainDB = 0
-                        noteLocalTapeEdit()
-                        appState.scheduleAutosave()
-                    } label: {
-                        Text(AudioGainMath.dbText(snap.clipGainDB))
-                            .font(LadylandFont.captionNumber)
-                            .monospacedDigit()
-                            .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
-                            .frame(width: 56, alignment: .trailing)
-                    }
-                    .buttonStyle(.plain)
-                    .help(clipGainTooltip(snap: snap))
-
-                    Button {
-                        _ = tape.normalizeClipGain(targetPeakDB: -6.0)
-                        noteLocalTapeEdit()
-                        appState.scheduleAutosave()
-                    } label: {
-                        Text("Norm")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundColor(theme.brandPrimary)
+                            .foregroundColor(isDetailExpanded ? theme.brandPrimary : theme.textSecondary)
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 3).fill(theme.brandPrimarySubtle))
+                            .frame(height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(isDetailExpanded ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 3))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!snap.hasWaveform)
                     .help(language.text(
-                        "Normalize peak to -6.0 dBFS (pure constant gain — zero compression or distortion)",
-                        "素材全体の最大ピークを -6.0 dBFS に等倍揃え（コンプ無し・音潰れゼロ）",
-                        "Spitzenpegel verlustfrei auf -6,0 dBFS normalisieren"
+                        "Show or hide Clip Gain, Air offset (±ms), Phase (Ø), and Remove controls",
+                        "Clip Gain・Air 頭合わせ (±ms)・位相反転 (Ø)・削除を開閉",
+                        "Clip-Gain-, Offset-, Phasen- und Löschregler ein-/ausblenden"
                     ))
                 }
 
-                // 3段目: ヴォリュームスライダー（0.0 dB 基準）+ dB リセット + Pan
+                // 2段目: 広ストローク ヴォリュームスライダー（0.0 dB 基準）+ dB リセット + 真ん中 C の 270° Pan ノブ
                 HStack(spacing: 5) {
                     Image(systemName: slot.mute ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 10))
@@ -1197,84 +1036,152 @@ private struct ProduceStemTrackRow: View {
                     } label: {
                         Text(AudioGainMath.faderDBText(slot.gain))
                             .font(LadylandFont.captionNumber)
+                            .monospacedDigit()
                             .foregroundColor(abs(slot.gain - AudioGainMath.unityFader) < 0.005 ? theme.textSecondary : theme.textPrimary)
                             .frame(width: 52, alignment: .trailing)
                     }
                     .buttonStyle(.plain)
                     .help(language.text("Click to reset to 0.0 dB", "クリックで 0.0 dB にリセット", "Klicken für 0.0 dB"))
 
-                    Divider().frame(height: 12)
+                    Divider().frame(height: 14)
 
-                    Button {
-                        appState.setPan(slot, to: 0)
-                    } label: {
-                        Text(panText(slot.pan))
-                            .font(LadylandFont.captionNumber)
-                            .foregroundColor(abs(slot.pan) < 0.02 ? theme.textTertiary : theme.textPrimary)
-                            .frame(width: 26, alignment: .center)
-                    }
-                    .buttonStyle(.plain)
-                    .help(language.text("Click to center Pan", "クリックで Pan を中央 (C) にリセット", "Pan zentrieren"))
-
-                    Slider(
-                        value: Binding(
-                            get: { slot.pan },
-                            set: { appState.setPan(slot, to: $0) }
-                        ),
-                        in: -1...1
+                    PanRotaryKnob(
+                        pan: slot.pan,
+                        trackLabel: "T\(slot.index + 1)",
+                        diameter: 21,
+                        onChange: { appState.setPan(slot, to: $0) },
+                        onReset: { appState.setPan(slot, to: 0) }
                     )
-                    .controlSize(.mini)
-                    .frame(width: 44)
                 }
 
-                // 4段目: Air 頭合わせ（Offset 表示 + ±ms ナッジ + カーソル頭揃え）
-                HStack(spacing: 3) {
-                    Button {
-                        tape.startOffsetSeconds = 0
-                        noteLocalTapeEdit()
-                    } label: {
-                        Text(offsetText(snap.startOffsetSeconds))
-                            .font(LadylandFont.captionNumber)
-                            .foregroundColor(abs(snap.startOffsetSeconds) > 0.0001 ? theme.brandPrimary : theme.textTertiary)
-                            .frame(width: 74, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .help(language.text("Click to reset offset to 0.0 ms", "クリックでオフセットを 0.0 ms に戻す", "Offset zurücksetzen"))
+                if isDetailExpanded {
+                    // 3段目（展開時）: 素材 Clip Gain（非破壊等倍スケーリング）+ ワンクリック Norm (-6 dBFS)
+                    HStack(spacing: 4) {
+                        Text("Clip")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
+                            .frame(width: 24, alignment: .leading)
 
-                    ForEach([-10.0, -1.0, 1.0, 10.0], id: \.self) { ms in
-                        Button(ms > 0 ? "+\(Int(ms))" : "\(Int(ms))") {
-                            let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : 1.0
-                            tape.nudgeOffset(byMilliseconds: ms * fine)
+                        Slider(
+                            value: Binding(
+                                get: { Double(snap.clipGainDB) },
+                                set: { newVal in
+                                    tape.clipGainDB = Float(newVal)
+                                    noteLocalTapeEdit()
+                                    appState.scheduleAutosave()
+                                }
+                            ),
+                            in: Double(LadyTape.clipGainRangeDB.lowerBound)...Double(LadyTape.clipGainRangeDB.upperBound)
+                        )
+                        .controlSize(.mini)
+
+                        Button {
+                            tape.clipGainDB = 0
+                            noteLocalTapeEdit()
+                            appState.scheduleAutosave()
+                        } label: {
+                            Text(AudioGainMath.dbText(snap.clipGainDB))
+                                .font(LadylandFont.captionNumber)
+                                .monospacedDigit()
+                                .foregroundColor(abs(snap.clipGainDB) >= 0.05 ? theme.brandPrimary : theme.textTertiary)
+                                .frame(width: 56, alignment: .trailing)
+                        }
+                        .buttonStyle(.plain)
+                        .help(clipGainTooltip(snap: snap))
+
+                        Button {
+                            _ = tape.normalizeClipGain(targetPeakDB: -6.0)
+                            noteLocalTapeEdit()
+                            appState.scheduleAutosave()
+                        } label: {
+                            Text("Norm")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundColor(theme.brandPrimary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 3).fill(theme.brandPrimarySubtle))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!snap.hasWaveform)
+                        .help(language.text(
+                            "Normalize peak to -6.0 dBFS (pure constant gain — zero compression or distortion)",
+                            "素材全体の最大ピークを -6.0 dBFS に等倍揃え（コンプ無し・音潰れゼロ）",
+                            "Spitzenpegel verlustfrei auf -6,0 dBFS normalisieren"
+                        ))
+                    }
+
+                    // 4段目（展開時）: Air 頭合わせ（Offset 表示 + ±ms ナッジ + Ø 位相反転 + カーソル頭揃え + 削除）
+                    HStack(spacing: 3) {
+                        Button {
+                            tape.startOffsetSeconds = 0
+                            noteLocalTapeEdit()
+                        } label: {
+                            Text(offsetText(snap.startOffsetSeconds))
+                                .font(LadylandFont.captionNumber)
+                                .monospacedDigit()
+                                .foregroundColor(abs(snap.startOffsetSeconds) > 0.0001 ? theme.brandPrimary : theme.textTertiary)
+                                .frame(width: 68, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .help(language.text("Click to reset offset to 0.0 ms", "クリックでオフセットを 0.0 ms に戻す", "Offset zurücksetzen"))
+
+                        ForEach([-10.0, -1.0, 1.0, 10.0], id: \.self) { ms in
+                            Button(ms > 0 ? "+\(Int(ms))" : "\(Int(ms))") {
+                                let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : 1.0
+                                tape.nudgeOffset(byMilliseconds: ms * fine)
+                                noteLocalTapeEdit()
+                            }
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .controlSize(.mini)
+                            .help(language.text("Option-click for 0.1x fine nudge", "Option キー押下で 1/10（±0.1ms / ±1ms）微調整", "Option-Klick für Feinabgleich"))
+                        }
+
+                        headerToggle("Ø", active: snap.phaseInverted, fg: theme.brandPrimary, bg: theme.brandPrimarySubtle) {
+                            tape.phaseInverted.toggle()
                             noteLocalTapeEdit()
                         }
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .controlSize(.mini)
-                        .help(language.text("Option-click for 0.1x fine nudge", "Option キー押下で 1/10（±0.1ms / ±1ms）微調整", "Option-Klick für Feinabgleich"))
-                    }
+                        .help(language.text(
+                            "Phase Invert (Ø) — flip polarity when blending Air & direct mics",
+                            "位相反転 (Ø) — Air 録りとライン音の位相干渉を切り替えます",
+                            "Phasenumkehr (Ø)"
+                        ))
 
-                    Spacer(minLength: 2)
-
-                    Button {
-                        tape.alignTrimStart(toTimelineSeconds: playheadSeconds)
-                        noteLocalTapeEdit()
-                    } label: {
-                        HStack(spacing: 2) {
-                            Image(systemName: "arrow.right.to.line")
-                                .font(.system(size: 9, weight: .bold))
-                            Text(language.text("Align", "頭揃え", "Ausrichten"))
-                                .font(.system(size: 9, weight: .semibold))
+                        Button {
+                            tape.alignTrimStart(toTimelineSeconds: playheadSeconds)
+                            noteLocalTapeEdit()
+                        } label: {
+                            HStack(spacing: 2) {
+                                Image(systemName: "arrow.right.to.line")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text(language.text("Align", "頭揃え", "Ausrichten"))
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundColor(theme.textSecondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
                         }
-                        .foregroundColor(theme.textSecondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+                        .buttonStyle(.plain)
+                        .help(language.text(
+                            "Align this track's start (Trim In) to the current playhead cursor",
+                            "現在の再生カーソル位置へこのトラックの頭（Trim In）を一発で揃えます",
+                            "Spuranfang am Playhead ausrichten"
+                        ))
+
+                        Spacer(minLength: 2)
+
+                        Button {
+                            appState.removeProduceStem(on: slot)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(theme.semanticErrorText)
+                                .frame(width: 18, height: 18)
+                                .background(RoundedRectangle(cornerRadius: 3).fill(theme.surfaceBgSubtle))
+                        }
+                        .buttonStyle(.plain)
+                        .help(language.text("Remove Track", "このパートトラックを外す", "Spur entfernen"))
                     }
-                    .buttonStyle(.plain)
-                    .help(language.text(
-                        "Align this track's start (Trim In) to the current playhead cursor",
-                        "現在の再生カーソル位置へこのトラックの頭（Trim In）を一発で揃えます",
-                        "Spuranfang am Playhead ausrichten"
-                    ))
                 }
             }
 
@@ -1282,7 +1189,7 @@ private struct ProduceStemTrackRow: View {
                 levelLeft: slot.levelLeft,
                 levelRight: slot.levelRight,
                 isStereo: slot.isStereo,
-                height: ProduceStemDeckView.rowHeight - 16,
+                height: max(36, height - 14),
                 barWidth: 3.5,
                 gap: 1.5
             )
@@ -1467,12 +1374,6 @@ private struct ProduceStemTrackRow: View {
         case nil:
             break
         }
-    }
-
-    private func panText(_ pan: Float) -> String {
-        let pct = Int((pan * 50).rounded())
-        if pct == 0 { return "C" }
-        return pct < 0 ? "L\(-pct)" : "R\(pct)"
     }
 
     private func offsetText(_ sec: Double) -> String {

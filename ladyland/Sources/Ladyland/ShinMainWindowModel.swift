@@ -80,7 +80,7 @@ enum RightRailTab: String, Codable, CaseIterable, Sendable {
     func localizedTitle(in language: AppLanguage) -> String {
         switch self {
         case .strip:
-            return language.text("Strip", "ストリップ", "Kanalzug")
+            return language.text("Inspector", "インスペクタ", "Inspektor")
         case .roto:
             return SurfaceTab.roto.localizedTitle(in: language)
         case .keystage:

@@ -88,7 +88,7 @@ struct XTouchSurfaceView: View {
                     if controller.hasPendingBankMove || controller.pendingLayer != nil {
                         Text(language.text(
                             "Release the fader to switch its assigned channel.",
-                            "フェーダーから手を離すと担当ストリップが切り替わります",
+                            "フェーダーから手を離すと担当チャンネルが切り替わります",
                             "Fader loslassen, um den Kanalzug zu wechseln."
                         ))
                         .font(LadylandFont.deskCaption)

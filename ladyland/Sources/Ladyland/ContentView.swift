@@ -402,44 +402,50 @@ struct ContentView: View {
 
             switch tab {
             case .strip:
-                if appState.isMasterStripFocused {
-                    MasterEditPanel(
-                        rack: appState.rack,
-                        master: appState.rack.masterStrip,
-                        recorder: appState.masterRecorder,
-                        isPerformanceLocked: shellState.isDestructiveEditLocked
-                    )
-                } else if case .bus(let busIdx) = appState.rack.activeStrip,
-                          appState.rack.buses.indices.contains(busIdx) {
-                    let bus = appState.rack.buses[busIdx]
-                    BusEditPanel(
-                        bus: bus,
-                        cellColor: { appState.instSeatColor($0) },
-                        explicitCellColor: { appState.rotoSeatCellColors()[$0] },
-                        setCellColor: { appState.setCellColor($0, to: $1) },
-                        onMappingsChanged: { appState.knobMappingsChanged() },
-                        isPerformanceLocked: shellState.isDestructiveEditLocked
-                    )
-                    .id("bus-\(busIdx)")
-                } else {
-                    TrackEditPanel(
-                        slot: appState.rack.selectedSlot,
-                        onColorChanged: { appState.setTrackColor(appState.rack.selectedSlot, to: $0) },
-                        onNameChanged: { appState.setTrackName(appState.rack.selectedSlot, to: $0) },
-                        onMuteToggled: { appState.toggleMute(appState.rack.selectedSlot) },
-                        onGainChanged: { appState.setGain(appState.rack.selectedSlot, to: $0) },
-                        cellColor: { appState.instSeatColor($0) },
-                        explicitCellColor: { appState.rotoSeatCellColors()[$0] },
-                        setCellColor: { appState.setCellColor($0, to: $1) },
-                        onMappingsChanged: { appState.knobMappingsChanged() },
-                        hasPageDefault: appState.selectedPluginHasPageDefault,
-                        onSavePageDefault: { appState.savePluginPageDefault() },
-                        onLoadPageDefault: { appState.loadPluginPageDefault() },
-                        onExportDefaults: { appState.exportPluginPageDefaults() },
-                        onImportDefaults: { appState.importPluginPageDefaults() },
-                        isPerformanceLocked: shellState.isDestructiveEditLocked
-                    )
-                    .id("track-\(appState.rack.selected)")
+                inspectorTargetSwitcher
+                ScrollView(.vertical) {
+                    Group {
+                        if appState.isMasterStripFocused {
+                            MasterEditPanel(
+                                rack: appState.rack,
+                                master: appState.rack.masterStrip,
+                                recorder: appState.masterRecorder,
+                                isPerformanceLocked: shellState.isDestructiveEditLocked
+                            )
+                        } else if case .bus(let busIdx) = appState.rack.activeStrip,
+                                  appState.rack.buses.indices.contains(busIdx) {
+                            let bus = appState.rack.buses[busIdx]
+                            BusEditPanel(
+                                bus: bus,
+                                cellColor: { appState.instSeatColor($0) },
+                                explicitCellColor: { appState.rotoSeatCellColors()[$0] },
+                                setCellColor: { appState.setCellColor($0, to: $1) },
+                                onMappingsChanged: { appState.knobMappingsChanged() },
+                                isPerformanceLocked: shellState.isDestructiveEditLocked
+                            )
+                            .id("bus-\(busIdx)")
+                        } else {
+                            TrackEditPanel(
+                                slot: appState.rack.selectedSlot,
+                                onColorChanged: { appState.setTrackColor(appState.rack.selectedSlot, to: $0) },
+                                onNameChanged: { appState.setTrackName(appState.rack.selectedSlot, to: $0) },
+                                onMuteToggled: { appState.toggleMute(appState.rack.selectedSlot) },
+                                onGainChanged: { appState.setGain(appState.rack.selectedSlot, to: $0) },
+                                cellColor: { appState.instSeatColor($0) },
+                                explicitCellColor: { appState.rotoSeatCellColors()[$0] },
+                                setCellColor: { appState.setCellColor($0, to: $1) },
+                                onMappingsChanged: { appState.knobMappingsChanged() },
+                                hasPageDefault: appState.selectedPluginHasPageDefault,
+                                onSavePageDefault: { appState.savePluginPageDefault() },
+                                onLoadPageDefault: { appState.loadPluginPageDefault() },
+                                onExportDefaults: { appState.exportPluginPageDefaults() },
+                                onImportDefaults: { appState.importPluginPageDefaults() },
+                                isPerformanceLocked: shellState.isDestructiveEditLocked
+                            )
+                            .id("track-\(appState.rack.selected)")
+                        }
+                    }
+                    .padding(.trailing, 2)
                 }
             case .roto:
                 embeddedPane(.roto)
@@ -455,6 +461,85 @@ struct ContentView: View {
         }
         .padding(CreoUITokens.spacingM)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// R-Peek インスペクタ上部で対象（選択中 Track ⇄ Bus 1–8 ⇄ Master）を切り替えるバー
+    private var inspectorTargetSwitcher: some View {
+        let isMaster = appState.isMasterStripFocused
+        let activeBusIdx: Int? = {
+            guard !isMaster, case .bus(let idx) = appState.rack.activeStrip else { return nil }
+            return idx
+        }()
+        let isTrack = !isMaster && activeBusIdx == nil
+
+        return HStack(spacing: 3) {
+            Button {
+                appState.select(appState.rack.selected)
+            } label: {
+                Text("Track (T\(appState.rack.selected + 1))")
+                    .font(LadylandFont.chipBold)
+                    .lineLimit(1)
+                    .foregroundColor(isTrack ? theme.brandPrimary : theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(isTrack ? theme.brandPrimarySubtle : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 3) {
+                Text(activeBusIdx.map { "Bus \($0 + 1)" } ?? "Bus 1–8")
+                    .font(LadylandFont.chipBold)
+                    .lineLimit(1)
+                PopUpMenuIndicator()
+            }
+            .foregroundColor(activeBusIdx != nil ? theme.brandPrimary : theme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                    .fill(activeBusIdx != nil ? theme.brandPrimarySubtle : Color.clear)
+            )
+            .popUpMenu(help: language.text("Inspect Bus Channel", "Bus チャンネルを表示", "Bus-Kanal inspizieren")) {
+                appState.rack.buses.map { bus in
+                    .action(
+                        "B\(bus.index + 1): \(bus.busName) (\(bus.audioFXNodes.count) FX)",
+                        checked: activeBusIdx == bus.index
+                    ) {
+                        appState.selectBus(bus.index)
+                    }
+                }
+            }
+
+            Button {
+                appState.selectMasterStrip()
+            } label: {
+                Text("Master")
+                    .font(LadylandFont.chipBold)
+                    .lineLimit(1)
+                    .foregroundColor(isMaster ? theme.brandSecondary : theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(isMaster ? theme.brandSecondarySubtle : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                .fill(theme.surfaceBgBase)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                .strokeBorder(theme.surfaceBorder, lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -921,6 +1006,18 @@ struct ContentView: View {
             } else if appState.playKeyDown(event.keyCode) {
                 return true
             }
+        }
+        // Produce ステージの Space キー = ステム同時再生 / 一時停止トグル（TopEdge 統合トランスポート）
+        if event.keyCode == 49,
+            event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+            shellState.workspaceTab == .produce,
+            !appState.editorModeOn,
+            appState.rack.hasLoadedStems
+        {
+            if !event.isARepeat {
+                _ = appState.handleProduceSpaceKey(stage: shellState.workspaceTab)
+            }
+            return true
         }
         // Cmd+矢印 = 選択カーソルの 2D 移動（←→ = ±1、↑↓ = 行ジャンプ ±8。
         // 全体ラップ。mako 裁定 2026-08-01「1 画面内で完結」）

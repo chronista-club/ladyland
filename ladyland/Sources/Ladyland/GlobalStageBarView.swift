@@ -19,6 +19,7 @@ struct GlobalStageBarView: View {
     var onStagePillTap: () -> Void = {}
     @State private var showingFloorBurst = false
     @State private var showingRotoVcm = false
+    @State private var producePlayheadSeconds: Double = 0
     /// Workspace 名の入力（新規 / 複製 / 名前変更 — design/22）
     @State private var workspacePrompt: WorkspacePrompt?
     @State private var workspaceNameDraft = ""
@@ -63,14 +64,29 @@ struct GlobalStageBarView: View {
                 Divider().frame(height: 18)
             }
 
-            // ── トランスポート & 音楽コンテキスト (BPM / Key·Scale / Keep) ──
-            transportCluster
-
-            musicalContextPills
-
-            if stage.isProduceStage || recorder.isRecording {
+            // ── トランスポート & 音楽コンテキスト ──
+            if stage.isProduceStage {
                 Divider().frame(height: 18)
-                produceBounceCluster
+                produceTransportCluster
+                if let latchText = hud.latchText(in: language) {
+                    Label(latchText, systemImage: "hand.raised.fill")
+                        .font(LadylandFont.caption.bold())
+                        .foregroundColor(theme.semanticWarningText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(theme.semanticWarningSubtle))
+                }
+                if recorder.isRecording {
+                    Divider().frame(height: 18)
+                    produceBounceCluster
+                }
+            } else {
+                transportCluster
+                musicalContextPills
+                if recorder.isRecording {
+                    Divider().frame(height: 18)
+                    produceBounceCluster
+                }
             }
 
             Spacer(minLength: 4)
@@ -92,6 +108,28 @@ struct GlobalStageBarView: View {
             Rectangle()
                 .fill(theme.surfaceBorder)
                 .frame(height: 1)
+        }
+        .onAppear {
+            producePlayheadSeconds = appState.rack.stemTransport.currentPositionSeconds
+        }
+        .onChange(of: stage) { _, _ in
+            producePlayheadSeconds = appState.rack.stemTransport.currentPositionSeconds
+        }
+        .onChange(of: appState.produceSessions.activeSessionID) { _, _ in
+            producePlayheadSeconds = appState.rack.stemTransport.currentPositionSeconds
+        }
+        .onReceive(ProduceDeckTimers.playhead30Hz) { _ in
+            guard stage.isProduceStage else { return }
+            let clock = appState.rack.stemTransport
+            let current = clock.currentPositionSeconds
+            if abs(current - producePlayheadSeconds) > 1e-4 {
+                producePlayheadSeconds = current
+            }
+            let maxEnd = appState.rack.maxStemTimelineSeconds
+            if clock.isPlaying, !clock.loopEnabled, maxEnd > 0.05, current >= maxEnd + 0.15 {
+                clock.pause()
+                producePlayheadSeconds = clock.currentPositionSeconds
+            }
         }
     }
 
@@ -244,6 +282,133 @@ struct GlobalStageBarView: View {
     }
 
     // MARK: - Transport
+
+    /// `Produce` ステージ統合トランスポート（先頭/Loop頭戻し・Play/Pause トグル Space・Stop Esc・時刻・Loop）
+    private var produceTransportCluster: some View {
+        let clock = appState.rack.stemTransport
+        let isPlaying = clock.isPlaying
+        let hasStems = appState.rack.hasLoadedStems
+        let loopRange = clock.loopRange
+        let isLoopOn = clock.loopEnabled && loopRange != nil
+
+        return HStack(spacing: 5) {
+            transportButton(
+                "backward.end.fill",
+                help: language.text("Return to Start (or Loop Start)", "先頭（またはループ頭）へ戻る", "Zum Anfang (oder Loop-Start)")
+            ) {
+                appState.rewindProduceStemToStart()
+                producePlayheadSeconds = clock.currentPositionSeconds
+            }
+
+            Button {
+                appState.toggleProduceStemPlayback()
+                producePlayheadSeconds = clock.currentPositionSeconds
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(isPlaying ? theme.brandPrimary : (hasStems ? theme.textPrimary : theme.textTertiary))
+                    ShortcutHint("Space")
+                }
+                .padding(.horizontal, 7)
+                .frame(minWidth: 28, minHeight: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .fill(isPlaying ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .strokeBorder(isPlaying ? theme.brandPrimary : Color.clear, lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasStems)
+            .help(language.text(
+                "Play / Pause Stems (Space)",
+                "パート同時再生 / 一時停止（Space）",
+                "Stems abspielen / pausieren (Space)"
+            ))
+
+            transportButton(
+                "stop.fill",
+                shortcut: "Esc",
+                help: language.text("Stop & Panic (Esc: panic only)", "停止・全消音（Esc は全消音のみ）", "Stopp (Esc: nur Panik)")
+            ) {
+                appState.stopProduceStemPlayback()
+                producePlayheadSeconds = clock.currentPositionSeconds
+            }
+
+            Text("\(SessionTimeFormat.clock(producePlayheadSeconds)) / \(SessionTimeFormat.clock(appState.rack.maxStemTimelineSeconds))")
+                .font(LadylandFont.captionNumber)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundColor(theme.textPrimary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .fill(theme.surfaceBgBase)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .strokeBorder(theme.surfaceBorderSubtle, lineWidth: 1)
+                )
+
+            HStack(spacing: 3) {
+                Button {
+                    appState.toggleProduceStemLoop()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "repeat")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Loop")
+                            .font(LadylandFont.caption.bold())
+                            .lineLimit(1)
+                        if let loopRange {
+                            Text("\(SessionTimeFormat.clock(loopRange.start))–\(SessionTimeFormat.clock(loopRange.end))")
+                                .font(LadylandFont.captionNumber)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundColor(isLoopOn ? theme.brandPrimary : theme.textSecondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .fill(isLoopOn ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .strokeBorder(isLoopOn ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(language.text(
+                    "Toggle Loop (drag on time ruler to select range)",
+                    "Loop ON/OFF（時間ルーラー上をドラッグすると区間指定できます）",
+                    "Loop umschalten (auf dem Zeitlineal ziehen für Bereich)"
+                ))
+
+                if loopRange != nil {
+                    Button {
+                        appState.clearProduceStemLoop()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(theme.textTertiary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(language.text("Clear Loop", "ループ区間を解除", "Loop löschen"))
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
 
     private var transportCluster: some View {
         HStack(spacing: 4) {

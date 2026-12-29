@@ -1,8 +1,8 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`、`mem_1CiWBmjYPEDpPZZrWVEqo1`、`mem_1CiWF7Vpnnqh1hkKDSRTnx`
-> **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`、`mem_1CiWBmjYPEDpPZZrWVEqo1`、`mem_1CiWF7Vpnnqh1hkKDSRTnx`、`mem_1CiWJxqxxhpNczrJwEixWU`
+> **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `PanRotaryKnob.swift`, `GlobalStageBarView.swift`, `TrackEditView.swift`, `BusEditView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
 
@@ -77,8 +77,9 @@ fileTime = t - startOffsetSeconds
   - **波形クリップ上部グリップ帯**: 横ドラッグで `startOffsetSeconds` を移動（通常の波形クリックで揃っているトラックが誤ってズレる事故を防ぐ）。
   - **クリップ左右端ハンドル**: `trimInSeconds` / `trimOutSeconds` の非破壊トリム。
   - **波形本体クリック**: トラックを選択しつつその位置へシーク。
-- **その場でのヴォリューム＆頭合わせ操作**:
-  - 各レーン左ヘッダに **パート色切替・トラック名・Mute `M`・Solo `S`・位相反転 `Ø`・`0.0 dB` 基準ヴォリュームスライダー（dB 表示・ダブルクリック `0.0 dB`）・Pan・ステレオ残光メーター** と、**Offset 表示・`-10ms / -1ms / +1ms / +10ms` ナッジ・`[⇥ カーソル位置へ頭揃え]`** を直置きする。
+- **その場でのヴォリューム・270° Pan ロータリーノブ・2段コンパクト左ヘッダ**:
+  - トランスポート（先頭／Loop頭戻し・`▶/⏸` 再生/一時停止トグル `Space` キー・停止 `Esc`・時刻カウンタ・`Loop` トグル）は **`upEdge` (`GlobalStageBarView`) に一本化**し、`Produce` 中央上部バーはモード切替・セッション選択・`適正音量 (-6dB)`・`− Fit +`・`音源追加…` のみに凝縮する。
+  - 各レーン左ヘッダは通常時 **2 段コンパクト（`76pt` 高）** とし、1段目に **パート色・トラック名・Mute `M`・Solo `S`・FX・`[調整▾]` トグル**（閉じていても `Ø` / オフセット適用中は状態バッジを表示）、2段目に **`0.0 dB` 基準の広ストローク Volume スライダー・12時センター刻み付き 270° バイポーラ `PanRotaryKnob`（真ん中 `C`、ドラッグ回転・`Shift` 微調整・ダブルクリック/`C`クリックで中央リセット）・ステレオ残光メーター** を置く。`[調整▾]`（またはルーラー左の `[全調整▾]`）を開いた行のみ `Clip / Norm` 段と `Offset ±ms / Ø / 頭揃え / 削除` 段（`118pt` 高）を展開する。
 
 ## データモデルと永続化
 
@@ -130,3 +131,4 @@ fileTime = t - startOffsetSeconds
 - 2026-12-29: X-Touch 実機の特定フェーダー不調時に曲データを汚さず退避できるよう、`Ch 1`〜`Ch 8` のチャンネル個別スキップ（Mac ローカル `UserDefaults` 保存、OFF チャンネルの `-∞` パーク＆入力無視、有効チャンネルへの詰め割り当て＆有効本数単位の `FADER BANK` ページ送り）を追加（`mem_1CiW9YXFrmLngW4g3DEEsm`）。
 - 2026-12-29: 32-bit Float の `+0 dBFS` 超え録音や小音量 Air 録音を音潰れゼロ（等倍スケーリング）でフェーダー `0.0 dB` 基準に整えられるよう、`LadyTape` 非破壊 `clipGainDB`（`-60…+36 dB`）・波形描画連動・`SourcePeakPyramid` 瞬時ピーク算出による単体/一括 `Normalize (-6.0 dBFS)`・旧 JSON 互換セッション永続化を追加（`mem_1CiWBmjYPEDpPZZrWVEqo1`）。
 - 2026-12-30: 再生中（30fps 更新中）でも一括 `適正音量 (-6dB)` 実行と同一フレームで `Clip` dB 表示・スライダー・クリップ帯バッジが即時同期するよう `ProduceStemTrackRow` の `tape.snapshot()` 直読み＆共有 `TimerPublisher` 化を行い、上部ツールバー常時 1 行化（`ViewThatFits` + `fixedSize`）と `TRACK01_01`〜`TRACK07_ST_01` がフル表示される左ヘッダ幅拡張（`348pt`）を適用（`mem_1CiWF7Vpnnqh1hkKDSRTnx`）。
+- 2026-12-30: 真ん中 `C`（12時＝270°）基準のバイポーラ `PanRotaryKnob` 導入、`Produce` トランスポートの `upEdge` (`GlobalStageBarView`) 一本化（`Space` キー再生/一時停止トグル・先頭/Loop頭戻し・時刻・`Loop` 集約）、トラック左ヘッダの 2 段コンパクト化（`76pt` ⇄ `[調整▾]` `118pt`）、および R-Peek「ストリップ → インスペクタ」改名（①土台トラック層＋②チャンネル層＋③折りたたみノブ割当）を適用（`mem_1CiWJxqxxhpNczrJwEixWU`）。
