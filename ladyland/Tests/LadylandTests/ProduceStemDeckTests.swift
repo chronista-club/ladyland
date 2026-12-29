@@ -661,6 +661,7 @@ struct ProduceStemDeckTests {
         let root = ThemedRoot {
             ProduceStemDeckView(
                 mode: .constant(.stems),
+                initiallyExpandAllDetails: true,
                 onToolbarHeightChange: { measuredToolbarHeight = $0 }
             )
             .environment(\.appLanguage, .ja)
@@ -685,12 +686,12 @@ struct ProduceStemDeckTests {
         // 時刻テキスト（ツールバー）や再生ヘッド線（右波形レーン）を含まない、1行目トラックの左ヘッダ領域だけを厳密に描画比較
         func renderTrackRowHeaderPNG() throws -> Data {
             hosting.layoutSubtreeIfNeeded()
-            let yOrigin: CGFloat = hosting.isFlipped ? 70 : (640 - 70 - ProduceStemDeckView.rowHeight)
+            let yOrigin: CGFloat = hosting.isFlipped ? 70 : (640 - 70 - ProduceStemDeckView.expandedRowHeight)
             let headerRect = NSRect(
                 x: 0,
                 y: yOrigin,
                 width: ProduceStemDeckView.leftHeaderWidth - 8,
-                height: ProduceStemDeckView.rowHeight
+                height: ProduceStemDeckView.expandedRowHeight
             )
             let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: headerRect))
             hosting.cacheDisplay(in: headerRect, to: rep)
@@ -729,6 +730,119 @@ struct ProduceStemDeckTests {
 
         // 3. TRACK01_01 〜 TRACK07_ST_01 が TR..._01 に潰れない十分な左ヘッダ幅（>= 344pt）を持つこと
         #expect(ProduceStemDeckView.leftHeaderWidth >= 344)
+    }
+
+    @Test("真ん中 C の 270° Pan ロータリーノブ・TopEdge 統合トランスポート (Space トグル / 先頭戻し / Loop)・2段コンパクト左ヘッダが機能する")
+    @MainActor
+    func producePanRotaryKnobCompactHeaderAndUnifiedTopTransport() async throws {
+        // Action: mem_1CiWJxqxxhpNczrJwEixWU
+        // 1. PanKnobMath: 12時 (270°) = C、左振り = 135°..270° (L1..L50)、右振り = 270°..405° (R1..R50)、Shift 微調整
+        #expect(PanKnobMath.angleDegrees(for: 0) == 270.0)
+        #expect(PanKnobMath.angleDegrees(for: -1) == 135.0)
+        #expect(PanKnobMath.angleDegrees(for: 1) == 405.0)
+        #expect(PanKnobMath.readoutText(0) == "C")
+        #expect(PanKnobMath.readoutText(-0.5) == "L25")
+        #expect(PanKnobMath.readoutText(1.0) == "R50")
+
+        let coarseRight = PanKnobMath.dragged(from: 0, deltaX: 35, deltaY: 0, fine: false)
+        let fineRight = PanKnobMath.dragged(from: 0, deltaX: 35, deltaY: 0, fine: true)
+        #expect(coarseRight > 0.45 && coarseRight < 0.55)
+        #expect(abs(fineRight - coarseRight * 0.2) < 1e-4)
+        #expect(PanKnobMath.dragged(from: 0.8, deltaX: 500, deltaY: 0, fine: false) == 1.0)
+        #expect(PanKnobMath.dragged(from: -0.8, deltaX: 0, deltaY: 500, fine: false) == -1.0)
+
+        // 2. PanRotaryKnob 描画: C (真上針) と左振り (-0.6 = L30) でピクセルが異なり、0 リセットで完全一致すること
+        func renderKnobPNG(pan: Float) throws -> Data {
+            let view = NSHostingView(
+                rootView: ThemedRoot {
+                    PanRotaryKnob(pan: pan, trackLabel: "T1", onChange: { _ in }, onReset: {})
+                        .padding(4)
+                }
+            )
+            view.frame = NSRect(x: 0, y: 0, width: 68, height: 28)
+            view.layoutSubtreeIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return try #require(rep.representation(using: .png, properties: [:]))
+        }
+        let centerPNG = try renderKnobPNG(pan: 0)
+        let leftPNG = try renderKnobPNG(pan: -0.6)
+        let resetPNG = try renderKnobPNG(pan: 0)
+        #expect(centerPNG != leftPNG)
+        #expect(resetPNG == centerPNG)
+
+        // 3. TopEdge 統合トランスポート: Produce でのみ Space トグル再生/一時停止・先頭/Loop頭戻し・Loop ON/OFF が効くこと
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ladyland-pan-transport-\(UUID().uuidString)", isDirectory: true)
+        let supportDir = tempDir.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fmt = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)
+        )
+        let stemURL = tempDir.appendingPathComponent("TRACK01_01.wav")
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48_000))
+        pcm.frameLength = 48_000
+        do {
+            let out = try AVAudioFile(forWriting: stemURL, settings: fmt.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try out.write(from: pcm)
+        }
+
+        let database = try RackDatabase.inMemory()
+        let app = AppState(automaticallyLoadsStarterSet: false, supportDirectory: supportDir)
+        await (try app.restoreSession(from: database))?.value
+        _ = await app.importStems(urls: [stemURL])
+
+        // Compose 等では Space を奪わない
+        #expect(app.handleProduceSpaceKey(stage: .compose) == false)
+        #expect(app.rack.stemTransport.isPlaying == false)
+
+        // Produce では Space で Play ⇄ Pause トグル
+        #expect(app.handleProduceSpaceKey(stage: .produce) == true)
+        #expect(app.rack.stemTransport.isPlaying == true)
+        #expect(app.handleProduceSpaceKey(stage: .produce) == true)
+        #expect(app.rack.stemTransport.isPlaying == false)
+
+        // Loop 設定時の先頭戻しは Loop 頭へ、解除後は 0.0s へ戻る
+        app.rack.stemTransport.setLoop(start: 0.25, end: 0.75, enabled: true)
+        app.rack.stemTransport.seek(to: 0.60)
+        app.rewindProduceStemToStart()
+        #expect(abs(app.rack.stemTransport.currentPositionSeconds - 0.25) < 1e-4)
+
+        app.clearProduceStemLoop()
+        #expect(app.rack.stemTransport.loopRange == nil)
+        app.rack.stemTransport.seek(to: 0.60)
+        app.rewindProduceStemToStart()
+        #expect(abs(app.rack.stemTransport.currentPositionSeconds) < 1e-4)
+
+        app.toggleProduceStemLoop()
+        #expect(app.rack.stemTransport.loopEnabled == true)
+        #expect(app.rack.stemTransport.loopRange != nil)
+
+        // 4. 2段コンパクト行高 (<= 80pt) と詳細展開行高 (>= 114pt) の分離
+        #expect(ProduceStemDeckView.compactRowHeight <= 80)
+        #expect(ProduceStemDeckView.expandedRowHeight >= 114)
+
+        // 5. R-Peek「ストリップ → インスペクタ」改名（route "/strip" 後方互換維持）と Bus Pan / Inspector 描画
+        #expect(RightRailTab.strip.route == "/strip")
+        #expect(RightRailTab.strip.localizedTitle(in: .ja) == "インスペクタ")
+        #expect(RightRailTab.strip.localizedTitle(in: .en) == "Inspector")
+
+        let bus0 = app.rack.buses[0]
+        app.setBusPan(bus0, to: 0.4)
+        #expect(abs(bus0.pan - 0.4) < 1e-5)
+
+        // 6. Master リニア音量 (1.0 = 0.0 dB) の dB 表記と、Loop OFF (区間保持) 時の曲末尾再開が 0.0s へ戻ること
+        #expect(AudioGainMath.linearGainDBText(1.0) == "0.0 dB")
+        #expect(AudioGainMath.linearGainDBText(0.0) == "-∞ dB")
+
+        app.rack.stemTransport.setLoop(start: 0.25, end: 0.75, enabled: false)
+        app.rack.stemTransport.seek(to: 1.20) // maxEnd (1.0s) 到達後相当
+        app.toggleProduceStemPlayback()
+        defer { app.rack.stemTransport.pause() }
+        #expect(app.rack.stemTransport.isPlaying == true)
+        #expect(app.rack.stemTransport.currentPositionSeconds < 0.10)
     }
 
     private static func peak(of buffer: AVAudioPCMBuffer) -> Float {

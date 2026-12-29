@@ -409,7 +409,7 @@ private struct MixStageNavPeek: View {
         .buttonStyle(.plain)
 
         NavActionButton(
-            title: language.text("Reset all Peak / Clip", "全ストリップ Peak / Clip リセット", "Alle Peak/Clip zurücksetzen"),
+            title: language.text("Reset all Peak / Clip", "全チャンネル Peak / Clip リセット", "Alle Peak/Clip zurücksetzen"),
             systemImage: "arrow.counterclockwise"
         ) { appState.resetAllPeakHolds() }
     }
@@ -601,7 +601,7 @@ private struct ProduceStageNavPeek: View {
                         .foregroundColor(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     NavActionButton(
-                        title: language.text("Reset all Peak / Clip", "全ストリップ Peak / Clip リセット", "Alle Peak/Clip zurücksetzen"),
+                        title: language.text("Reset all Peak / Clip", "全チャンネル Peak / Clip リセット", "Alle Peak/Clip zurücksetzen"),
                         systemImage: "arrow.counterclockwise"
                     ) { appState.resetAllPeakHolds() }
                 }

@@ -44,6 +44,12 @@ enum AudioGainMath {
         return linear > 0 ? dbText(20 * log10f(linear)) : "-∞ dB"
     }
 
+    /// Master リニア音量（`1.0 = 0.0 dB`）用の dB 表示文字列
+    static func linearGainDBText(_ linear: Float) -> String {
+        guard linear.isFinite, linear > 0 else { return "-∞ dB" }
+        return dbText(20 * log10f(linear))
+    }
+
     // MARK: Pan
 
     /// `AVAudioMixing.pan` のステレオバランスと同じ左右倍率（実測: pan -0.5 → L 1.0 / R 0.5）

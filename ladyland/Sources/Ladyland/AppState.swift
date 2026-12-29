@@ -1940,6 +1940,12 @@ final class AppState: ObservableObject {
         scheduleAutosave()
     }
 
+    func setBusPan(_ bus: BusStrip, to value: Float) {
+        bus.pan = min(1, max(-1, value))
+        xtouch.onChange()
+        scheduleAutosave()
+    }
+
     func setBusColor(_ bus: BusStrip, to color: UInt8?) {
         bus.rotoColor = color
         objectWillChange.send()
@@ -2597,6 +2603,62 @@ final class AppState: ObservableObject {
         xtouch.setProduceStemsActive(shouldFocus)
     }
 
+    /// Produce ステージ統合トランスポート（TopEdge・Space キー・X-Touch CYCLE 共有）
+    func toggleProduceStemPlayback() {
+        guard autosaveReady || !isLoadingStarterSet else { return }
+        if rack.stemTransport.isPlaying {
+            rack.stemTransport.pause()
+        } else {
+            let maxEnd = rack.maxStemTimelineSeconds
+            if maxEnd > 0.05, rack.stemTransport.currentPositionSeconds >= maxEnd {
+                rack.stemTransport.rewindToStart()
+            }
+            rack.stemTransport.play()
+        }
+        refreshTransportReadout()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func rewindProduceStemToStart() {
+        rack.stemTransport.rewindToStart()
+        refreshTransportReadout()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func stopProduceStemPlayback() {
+        rack.stemTransport.pause()
+        panic()
+        refreshTransportReadout()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func toggleProduceStemLoop() {
+        if rack.stemTransport.loopRange == nil {
+            let end = max(4.0, rack.maxStemTimelineSeconds)
+            rack.stemTransport.setLoop(start: 0, end: end, enabled: true)
+        } else {
+            rack.stemTransport.setLoopEnabled(!rack.stemTransport.loopEnabled)
+        }
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    func clearProduceStemLoop() {
+        rack.stemTransport.clearLoop()
+        objectWillChange.send()
+        scheduleAutosave()
+    }
+
+    @discardableResult
+    func handleProduceSpaceKey(stage: WorkspaceTab) -> Bool {
+        guard stage == .produce, !editorModeOn, rack.hasLoadedStems else { return false }
+        toggleProduceStemPlayback()
+        return true
+    }
+
     /// X-Touch（Mackie Control）からの受信イベントを統合処理する（Transport / Cycle / Jog / ミキサーストリップ）
     func handleXTouch(_ event: XTouchMCU.Event) {
         switch event {
@@ -2615,14 +2677,7 @@ final class AppState: ObservableObject {
             scheduleAutosave()
         case .toggleCycle:
             debugLog.append("xtouch: CYCLE toggle", kind: .midi)
-            if rack.stemTransport.loopRange == nil {
-                let end = max(4.0, rack.maxStemTimelineSeconds)
-                rack.stemTransport.setLoop(start: 0, end: end, enabled: true)
-            } else {
-                rack.stemTransport.setLoopEnabled(!rack.stemTransport.loopEnabled)
-            }
-            objectWillChange.send()
-            scheduleAutosave()
+            toggleProduceStemLoop()
         case let .transport(action):
             debugLog.append("xtouch: transport \(action)", kind: .midi)
             transport(action)

@@ -74,8 +74,9 @@ flowchart TB
 - **`Mix` ステージ (`XTouchSurfaceView`)**:
   - 実機 X-Touch の `BUSES` ボタン (`0x43`) と双方向同期する **`Tracks (T1–T64) ⇄ Buses (B1–B8)` 1-tap トグル** と常設右端 **`MASTER`** を備える。
   - 各ストリップから Inserts（Bypass / 画面表示 / 前後挿入 / 削除）、Post-Fader Aux Sends（Bus 間は `rack.canRouteBusSend` で閉路先を自動無効化）、Output 先（`rack.canRouteBusOutput` 閉路防止）、および Peak Hold / Clip バッジリセットを操作できる。
-- **右 Inspector (`/strip`)**:
-  - `rack.activeStrip`（および Master フォーカス）に連動して `TrackEditPanel` / `BusEditPanel` / `MasterEditPanel` を自動切替する。`BusEditPanel` も `InstMatrix` を内蔵し、Bus 上の複数 Audio FX パラメータを ROTO / Keystage 64 席へ横断割り当てできる。
+- **右 Inspector (`/strip`、表示名 `インスペクタ` / `Inspector`)**:
+  - 旧称「ストリップ (`Strip`)」を廃止して **`インスペクタ` (`Inspector`)** に統一（`window.kdl` 後方互換のため内部 route `/strip` は維持）。
+  - 「土台＝トラック層（`T1–T64` のみが持つ素材・席属性）、その上に載る卓の層＝`チャンネル` セクション（`Track` / `Bus 1–8` / `Master` 共通）」の 2 層モデルを採用する。上部の `[Track | Bus 1–8 | Master]` スイッチャーと `rack.activeStrip` に連動し、Track 選択時は **① トラック（`Lady Tape` の `Clip / Offset / Ø` または音源 `Trim`・鍵盤固定）＋ ② チャンネル（`M/S`・`0.0 dB` Volume・真ん中 `C` の `PanRotaryKnob`・インサート FX・Aux Send・Output 先）＋ ③ 折りたたみ `ノブ割当 (8×8)`** を表示し、Bus / Master 選択時は土台を持たず **チャンネルセクション（＋ Bus は折りたたみ `ノブ割当`）** を表示する。
 
 ## 4. `Meta` モジュール（`MetaLayer` × `MetaFocus` — `Studio` + `Settings` 2 サーフェス）
 
@@ -103,3 +104,4 @@ flowchart TB
 - 2026-12-15: `設定 > 外観 > キーボードショートカットを表示する` トグル（`window.kdl` `show-keyboard-shortcuts`、既定 ON）と、枠線・背景なしのシルク刻印 `ShortcutHint`（地側モノスペース刻印）をショートカット付き UI 一式へ統一実装（`mem_1Ci285Y9U8acNWe52b7PFF`）。
 - 2026-12-21: 左 Rail 上段 5 動詞にも L-Peek を持たせ、全 Rail アイコンを VP 方式（クリックで自分の L-Peek を開き、再クリックで畳む）に統一。5 ステージ専用目次ナビと `upEdge` ステージ名ピル、`window.kdl` `left-target` を追加（§2.1、`mem_1CiDToyLhdxBghHR99uxqd`）。
 - 2026-12-28: `Produce` ステージ中央にマルチトラック波形デッキ（`ProduceStemDeckView` & 内蔵ステム音源 `Lady Tape`、[design/24](24-produce-stem-deck.md)）を導入し、パート別録音の一括配置・サンプル同期再生・Air 頭合わせ・その場でのヴォリューム調整に対応（`mem_1CiSW2faGLtUneqfUTJT5x`）。
+- 2026-12-30: `Produce` トランスポートを `upEdge` (`GlobalStageBarView`) に一本化（`Space` 再生/一時停止トグル・先頭/Loop頭戻し・時刻・Loop）し、右 Rail 先頭を「ストリップ」から **`インスペクタ` (`Inspector`)** へ改名のうえ「土台＝トラック層 ＋ 上層＝チャンネルセクション（`0.0 dB` Volume・真ん中 `C` の `PanRotaryKnob`・インサート FX・Send/Output）＋ 折りたたみ `ノブ割当`」構造に刷新（`mem_1CiWJxqxxhpNczrJwEixWU`）。
