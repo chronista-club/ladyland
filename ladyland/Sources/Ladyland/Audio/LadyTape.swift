@@ -1980,6 +1980,8 @@ final class LadyTape: AUAudioUnit, EngineRateFollowing, @unchecked Sendable {
 // MARK: - 単体 AU ビュー（Compose の下段 Focus 等で開いたときのコンパクト波形パネル）
 
 struct LadyTapeView: View {
+    private static let refreshTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+
     @Environment(\.creoTheme) private var theme
     @Environment(\.appLanguage) private var language
     let tape: LadyTape
@@ -2120,7 +2122,7 @@ struct LadyTapeView: View {
         }
         .padding(CreoUITokens.spacingM)
         .background(theme.surfaceSurface)
-        .onReceive(Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(Self.refreshTimer) { _ in
             let latest = tape.snapshot()
             if latest != snap { snap = latest }
         }

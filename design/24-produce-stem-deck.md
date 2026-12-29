@@ -1,7 +1,7 @@
 # 24. Produce マルチトラック波形デッキ & 内蔵ステム音源 `Lady Tape`
 
 > **Status**: Active
-> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`、`mem_1CiWBmjYPEDpPZZrWVEqo1`
+> **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 11](11-host-transport.md)、[design 16](16-builtin-instruments.md)、[design 17](17-plugin-stack-and-bus.md)、[design 18](18-shin-main-window.md)、[design 21](21-fgdp-orbit-and-multisampler.md)、[design 22](22-workspaces.md)、Creo Action `mem_1CiSW2faGLtUneqfUTJT5x`、`mem_1CiTMcoSvyhK24JeLqGuis`、`mem_1CiTV9zjmFV2bvw22EqMFN`、`mem_1CiTdw3pz8iYYkboGbHKC5`、`mem_1CiThM3aNeFUND5qxdG7fS`、`mem_1CiW9YXFrmLngW4g3DEEsm`、`mem_1CiWBmjYPEDpPZZrWVEqo1`、`mem_1CiWF7Vpnnqh1hkKDSRTnx`
 > **対象**: `ladyland/Sources/Ladyland/Audio/StemTransportClock.swift`, `Audio/LadyTape.swift`, `Audio/ProduceSessionModel.swift`, `ProduceStemDeckView.swift`, `XTouchController.swift`, `XTouchMCU.swift`, `XTouchProjection.swift`, `Audio/InstrumentRack.swift`, `Audio/RackDatabase.swift`, `AppState.swift`, `ladyland/Tests/LadylandTests/ProduceStemDeckTests.swift`, `ProduceSessionAndXTouchTests.swift`
 
 バンド演奏のパート別録音（マルチトラックレコーダーの頭揃い WAV 群、および iPhone / Mac 等の別デバイス Air 録り音声・動画）を **`Produce` ステージ中央**に一括で並べ、全トラック完全サンプル同期で同時再生・頭合わせをしながら、その場でヴォリューム・Pan・Mute/Solo（および既存の Audio FX チェーン・Bus・Master WAV バウンス）を使ってミックスできるようにする。
@@ -117,6 +117,7 @@ fileTime = t - startOffsetSeconds
 - `XTouchController` で静電タッチ Note (`0x90 0x68..0x70`) を `.fader` 受理の必須条件にしてしまい、タッチセンサー未発火の X-Touch 実機チャンネルで音量と内部モーター目標レジスタが更新されず物理フェーダーが旧位置へ引き戻される状態にすること、または実機由来のエコー返信にまでホスト抑止窓（200ms）を掛けて連続フェーダー操作を詰まらせること（`hardwareDrivenFaderBytes` でホスト起点モーター移動と実機エコー返信を厳密に区別する）。
 
 - X-Touch の物理フェーダー退避設定（`disabledChannels`）を Workspace SQLite や `.lldata` に保存して他環境や曲データへ混入させたり、テスト用サンドボックス `AppState` で実機の `UserDefaults.standard` を読んでテスト結果を実行マシン状態に依存させること。
+- 30fps の `playheadSeconds` 等で毎フレーム再評価される SwiftUI `View.body` 内にインラインで `Timer.publish(...).autoconnect()` を書いたり、`LadyTape.Snapshot` を `@State` にキャッシュしたまま親からの一括更新時に古い値を描画し続けること（インライン `Timer.publish` は毎フレーム新規インスタンスが生成されて購読が張り直され、33ms より長いタイマーが再生中に永久発火不能になるため、共有 `static let` Publisher と `body` 直読み `tape.snapshot()` を使う）。
 
 ## Status log
 
@@ -128,3 +129,4 @@ fileTime = t - startOffsetSeconds
 - 2026-12-28: 30 分超の長尺ステム群のロード高速化として、ネイティブサンプルレート保持＋RT 4点エルミート補間（オフライン 96kHz リサンプリングとレート変更時再デコードの撤廃）、マルチコア `vDSP` ピーク構築＋ディスクピークキャッシュ（`WaveformPeakDiskCache` `.llpeaks`）、全トラック並列インポート＆16MB超非同期 single-flight 復元を追加（`mem_1CiThM3aNeFUND5qxdG7fS`）。
 - 2026-12-29: X-Touch 実機の特定フェーダー不調時に曲データを汚さず退避できるよう、`Ch 1`〜`Ch 8` のチャンネル個別スキップ（Mac ローカル `UserDefaults` 保存、OFF チャンネルの `-∞` パーク＆入力無視、有効チャンネルへの詰め割り当て＆有効本数単位の `FADER BANK` ページ送り）を追加（`mem_1CiW9YXFrmLngW4g3DEEsm`）。
 - 2026-12-29: 32-bit Float の `+0 dBFS` 超え録音や小音量 Air 録音を音潰れゼロ（等倍スケーリング）でフェーダー `0.0 dB` 基準に整えられるよう、`LadyTape` 非破壊 `clipGainDB`（`-60…+36 dB`）・波形描画連動・`SourcePeakPyramid` 瞬時ピーク算出による単体/一括 `Normalize (-6.0 dBFS)`・旧 JSON 互換セッション永続化を追加（`mem_1CiWBmjYPEDpPZZrWVEqo1`）。
+- 2026-12-30: 再生中（30fps 更新中）でも一括 `適正音量 (-6dB)` 実行と同一フレームで `Clip` dB 表示・スライダー・クリップ帯バッジが即時同期するよう `ProduceStemTrackRow` の `tape.snapshot()` 直読み＆共有 `TimerPublisher` 化を行い、上部ツールバー常時 1 行化（`ViewThatFits` + `fixedSize`）と `TRACK01_01`〜`TRACK07_ST_01` がフル表示される左ヘッダ幅拡張（`348pt`）を適用（`mem_1CiWF7Vpnnqh1hkKDSRTnx`）。
