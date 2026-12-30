@@ -1,7 +1,141 @@
-// mem_1ChzJnkEHuTGzbit227pHK — Moody Blues 指摘 6 件の回帰テスト（RED → GREEN）
+// mem_1ChzJnkEHuTGzbit227pHK, mem_1CiX5JqV8QVpVunbcAJfBx — Moody Blues 回帰テスト & 外部シェル型 AU 復元ガード（RED → GREEN）
 import AVFoundation
 import Testing
 @testable import Ladyland
+
+/// iZotope Ozone 11（`PluginHooksAU` → `iZOzone11Core.bundle` 遅延初期化型 AU）と同じ契約を再現するテスト用外部 Audio FX。
+/// `allocateRenderResources()`（`AudioUnitInitialize`）が一度も走る前に `fullState` を読み書きすると、
+/// 読み出しは未初期化スタブを返し、書き込みは未初期化 Core 違反として記録して拒否する。
+final class TestShellHookAudioFXAU: AUAudioUnit, @unchecked Sendable {
+    static let manufacturer: OSType = 0x4C4C5453 // LLTS（非 CLAD = 外部 AU 扱い）
+    static let subtype: OSType = 0x73686C46      // shlF
+    static let componentDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: subtype,
+        componentManufacturer: manufacturer,
+        componentFlags: 0, componentFlagsMask: 0)
+
+    private static let registration: Void = {
+        AUAudioUnit.registerSubclass(
+            TestShellHookAudioFXAU.self,
+            as: componentDescription,
+            name: "Ladyland Shell Hook FX",
+            version: 1)
+    }()
+    static func register() { _ = registration }
+    static var component: InstrumentComponent {
+        InstrumentComponent(name: "Ladyland Shell Hook FX", manufacturer: "LLTS", description: componentDescription)
+    }
+
+    private static let violationLock = NSLock()
+    nonisolated(unsafe) private static var _uninitializedWriteCount: Int = 0
+    nonisolated(unsafe) private static var _uninitializedReadCount: Int = 0
+    static var uninitializedWriteCount: Int {
+        violationLock.lock(); defer { violationLock.unlock() }
+        return _uninitializedWriteCount
+    }
+    static var uninitializedReadCount: Int {
+        violationLock.lock(); defer { violationLock.unlock() }
+        return _uninitializedReadCount
+    }
+    static func resetViolationCounts() {
+        violationLock.lock()
+        _uninitializedWriteCount = 0
+        _uninitializedReadCount = 0
+        violationLock.unlock()
+    }
+
+    private let inBus: AUAudioUnitBus
+    private let outBus: AUAudioUnitBus
+    private var inBuses: AUAudioUnitBusArray!
+    private var outBuses: AUAudioUnitBusArray!
+    private let lock = NSLock()
+    private var coreInitialized = false
+    private var gain: Float = 1.0
+
+    override init(componentDescription: AudioComponentDescription,
+                  options: AudioComponentInstantiationOptions = []) throws {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+        inBus = try AUAudioUnitBus(format: fmt)
+        outBus = try AUAudioUnitBus(format: fmt)
+        try super.init(componentDescription: componentDescription, options: options)
+        inBuses = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inBus])
+        outBuses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outBus])
+    }
+
+    override var inputBusses: AUAudioUnitBusArray { inBuses }
+    override var outputBusses: AUAudioUnitBusArray { outBuses }
+
+    override func allocateRenderResources() throws {
+        if outBus.format.sampleRate != inBus.format.sampleRate
+            || outBus.format.channelCount != inBus.format.channelCount {
+            try outBus.setFormat(inBus.format)
+        }
+        try super.allocateRenderResources()
+        lock.lock()
+        coreInitialized = true
+        lock.unlock()
+    }
+
+    override var fullState: [String: Any]? {
+        get {
+            lock.lock()
+            let ready = coreInitialized
+            let currentGain = gain
+            lock.unlock()
+            var dict = super.fullState ?? [:]
+            guard ready else {
+                Self.violationLock.lock()
+                Self._uninitializedReadCount += 1
+                Self.violationLock.unlock()
+                dict["stub"] = true
+                return dict
+            }
+            dict["gain"] = currentGain
+            return dict
+        }
+        set {
+            lock.lock()
+            let ready = coreInitialized
+            lock.unlock()
+            guard ready else {
+                Self.violationLock.lock()
+                Self._uninitializedWriteCount += 1
+                Self.violationLock.unlock()
+                return
+            }
+            if let num = newValue?["gain"] as? NSNumber {
+                lock.lock()
+                gain = num.floatValue
+                lock.unlock()
+            }
+        }
+    }
+
+    func setGainForTest(_ value: Float) {
+        lock.lock()
+        gain = value
+        lock.unlock()
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        return { [weak self] _, timestamp, frames, _, output, _, pullInput in
+            guard let self, let pullInput else { return kAudioUnitErr_NoConnection }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pullInput(&flags, timestamp, frames, 0, output)
+            guard status == noErr else { return status }
+            self.lock.lock()
+            let g = self.gain
+            self.lock.unlock()
+            for buf in UnsafeMutableAudioBufferListPointer(output) {
+                guard let ptr = buf.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                let count = Int(frames) * Int(buf.mNumberChannels)
+                for i in 0..<count { ptr[i] *= g }
+            }
+            return noErr
+        }
+    }
+}
 
 @Suite("Step 1 Moody Blues 回帰検証", .serialized)
 @MainActor
@@ -10,6 +144,7 @@ struct PluginStackMoodyRegressionTests {
         TestSteadyToneAU.register()
         TestAudioFXAU.register()
         TestMIDIFXAU.register()
+        TestShellHookAudioFXAU.register()
     }
 
     private func peak(_ rack: InstrumentRack, frames: AVAudioFrameCount = 256) throws -> Float {
@@ -189,5 +324,54 @@ struct PluginStackMoodyRegressionTests {
         try await liveRack.load(TestSteadyToneAU.component, into: liveRack.slots[0])
         liveRack.followOutputRate()
         #expect(liveRack.engine.isRunning)
+    }
+
+    @Test("mem_1CiX5JqV8QVpVunbcAJfBx: 未初期化の外部シェル型 AU（Ozone 11 型）でも fullState 読み書き前に一時初期化され、96kHz restore と信号処理が通る")
+    func externalShellHookAUInitializesBeforeStateAccessAndConnectsAt96kHz() async throws {
+        TestShellHookAudioFXAU.resetViolationCounts()
+
+        // 1) 停止中エンジン・音源未装着席への挿入直後の refreshStateCache でも未初期化スタブを掴まず、終了後は未割当へ戻ること
+        let buildRack = InstrumentRack()
+        buildRack.clearMasterAudioFX()
+        let emptyTrackFX = try await buildRack.insertAudioFX(TestShellHookAudioFXAU.component, into: buildRack.slots[1])
+        #expect(TestShellHookAudioFXAU.uninitializedReadCount == 0)
+        #expect(emptyTrackFX.auAudioUnit.renderResourcesAllocated == false,
+                "一時初期化後は deallocateRenderResources で未割当へ戻し、後続フォーマット接続を妨げないこと")
+        let initialDecoded = try #require(RackStore.decodeState(emptyTrackFX.cachedState))
+        #expect(initialDecoded["stub"] == nil)
+        #expect((initialDecoded["gain"] as? NSNumber)?.floatValue == 1.0)
+        buildRack.removePluginNode(emptyTrackFX.id, from: buildRack.slots[1])
+
+        // 2) Track 0 (×3.0) -> Bus 0 (×2.0) -> Master (×0.5) に積んで保存
+        let slot0 = buildRack.slots[0]
+        slot0.gain = AudioGainMath.unityFader
+        buildRack.buses[0].gain = AudioGainMath.unityFader
+        buildRack.masterGain = 1.0
+        try await buildRack.load(TestSteadyToneAU.component, into: slot0)
+        let trackFX = try await buildRack.insertAudioFX(TestShellHookAudioFXAU.component, into: slot0)
+        let busFX = try await buildRack.insertAudioFX(TestShellHookAudioFXAU.component, into: buildRack.buses[0])
+        let masterFX = try await buildRack.insertMasterAudioFX(TestShellHookAudioFXAU.component)
+        buildRack.setTrackOutput(slot0, to: .bus(0))
+
+        (trackFX.auAudioUnit as? TestShellHookAudioFXAU)?.setGainForTest(3.0)
+        (busFX.auAudioUnit as? TestShellHookAudioFXAU)?.setGainForTest(2.0)
+        (masterFX.auAudioUnit as? TestShellHookAudioFXAU)?.setGainForTest(0.5)
+        buildRack.refreshAllStateCaches()
+        let savedSnap = buildRack.snapshot()
+
+        // 3) 96kHz 稼働ラックへ丸ごと restore しても未初期化 fullState 書き込みが 0 回で、-10865 例外なく 0.10 * 3.0 * 2.0 * 0.5 = 0.30 が鳴ること
+        TestShellHookAudioFXAU.resetViolationCounts()
+        let restoredRack = InstrumentRack()
+        try restoredRack.startOffline(sampleRate: 96_000, maximumFrames: 512)
+        defer { restoredRack.engine.stop() }
+
+        await restoredRack.restore(from: savedSnap, resetGlobals: true, replacingAllSlots: true)
+        #expect(TestShellHookAudioFXAU.uninitializedWriteCount == 0,
+                "Track / Bus / Master いずれの restore でも allocateRenderResources 前に fullState を書き込まないこと")
+        #expect(TestShellHookAudioFXAU.uninitializedReadCount == 0)
+
+        restoredRack.slots[0].sendMIDI([0x90, 60, 100]) // SteadyTone Note 60 -> 0.10
+        let outPeak = try peak(restoredRack)
+        #expect(abs(outPeak - 0.30) < 0.005, "96kHz 接続後に Track(×3) * Bus(×2) * Master(×0.5) の復元状態がすべて生きていること (got \(outPeak))")
     }
 }

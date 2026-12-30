@@ -215,13 +215,37 @@ final class PluginNode: ObservableObject, Identifiable {
         (avAudioUnit as? AVAudioUnitEffect)?.bypass = flag
     }
 
+    /// 外部 AU（iZotope PluginHooksAU 等のシェル遅延ロード型を含む）は、`allocateRenderResources()`
+    /// （`AudioUnitInitialize`）が一度も走る前に `fullState` を読み書きすると、Core 未初期化のまま
+    /// NULL 参照でクラッシュ（SIGSEGV）したり未初期化スタブ辞書を返すものがある。
+    /// 未割当の間だけ一時的に `allocateRenderResources()` → 処理 → `deallocateRenderResources()` で包み、
+    /// Core を安全に初期化しつつ後続の `AVAudioEngine.connect`（96kHz 等のバス形式変更）を妨げない。
+    private func withInitializedExternalAU<T>(_ body: () -> T) -> T {
+        let needsTempAllocation = !AudioUnitLoading.isBuiltIn(description) && !auAudioUnit.renderResourcesAllocated
+        let allocated: Bool
+        if needsTempAllocation {
+            allocated = (try? auAudioUnit.allocateRenderResources()) != nil
+        } else {
+            allocated = false
+        }
+        defer {
+            if allocated && auAudioUnit.renderResourcesAllocated {
+                auAudioUnit.deallocateRenderResources()
+            }
+        }
+        return body()
+    }
+
     func refreshStateCache() {
-        cachedState = RackStore.encodeState(auAudioUnit.fullState)
+        let state = withInitializedExternalAU { auAudioUnit.fullState }
+        cachedState = RackStore.encodeState(state)
     }
 
     func applyState(_ blob: Data?) {
         guard let state = RackStore.decodeState(blob) else { return }
-        auAudioUnit.fullState = state
+        withInitializedExternalAU {
+            auAudioUnit.fullState = state
+        }
         cachedState = blob
     }
 
