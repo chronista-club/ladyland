@@ -2,7 +2,7 @@
 
 > **Status**: Draft
 > **Related**: [spec 05](../spec/05-persistence-ssot.md)、[design 06](06-ladyland-app.md)、[design 11](11-xtouch-surface.md)、`mem_1ChzJnkEHuTGzbit227pHK`（Step 1）、`mem_1ChzJp1bnZ3pUqavgcsAcR`（Step 2）
-> **対象**: `ladyland/Sources/Ladyland/Audio/PluginCatalog.swift`, `Audio/InstrumentRack.swift`, `Audio/RackStore.swift`, `Audio/RackDatabase.swift`, `Snapshot/LlDataSnapshot.swift`, `PluginEditorWindows.swift`, `FocusPane.swift`, `XTouch*`, `FaceKnobs.swift`, `TrackEditView.swift`
+> **対象**: `ladyland/Sources/Ladyland/Audio/PluginCatalog.swift`, `Audio/PluginStack.swift`, `Audio/InstrumentRack.swift`, `Audio/RackStore.swift`, `Audio/RackDatabase.swift`, `Snapshot/LlDataSnapshot.swift`, `PluginEditorWindows.swift`, `FocusPane.swift`, `XTouch*`, `FaceKnobs.swift`, `TrackEditView.swift`
 
 各 Track（T1〜T64・Drum）に **MIDI FX → 音源 → Audio FX** のシリアル・プラグインスタックを導入し、常設 **Bus 1〜Bus 8** と **Master** にも同じ Audio FX 直列スタックと Output / Post-Fader Aux Send ルーティングを備える。
 
@@ -128,6 +128,7 @@ Bus:     inputMixer → [Bus FX… → faderMixer] ─(fader, pan)→ outputMixe
 - 複数 `AVAudioConnectionPoint`（Output + Aux Send）へ Fan-out する `outputMixer` の `outputVolume` でフェーダー/Mute/Solo を掛けようとすること（`AVAudioMixerNode.outputVolume` は多点 Fan-out 先に一様適用されないため、`outputMixer` に入る単一上流接続側の `AVAudioMixing.volume` / `pan` で適用する）。また Audio FX 挿抜で上流終端ノードが切り替わった際、旧終端（`inputMixer` や `instrumentNode`）に旧フェーダー値の `volume` / `pan` を残して二重に掛けること（FX 有りの `instrumentNode` は `volume = trim, pan = 0`、`inputMixer` は `volume = 1.0, pan = 0`）。
 - `AVAudioUnitEffect` を `as? AVAudioMixing` で掴んで音量を掛けたつもりになること（適合せず黙って空振りする。`faderMixer` を通す）。
 - `masterStrip.outputMixer` bus 0 に対して `FloorBurst` と録音・メーター用で別々に `installTap(onBus: 0)` を呼び、`AVAudioNode` の単一 tap 制約違反（ObjC `NSException`）を起こすこと。
+- 外部 AU（iZotope `PluginHooksAU` → `*Core.bundle` のようなシェル遅延初期化型 AUv2 を含む）に対して、`allocateRenderResources()`（`AudioUnitInitialize`）が一度も走る前の未割当状態で `auAudioUnit.fullState` を直接読み書きすること（Core 未初期化のまま `PluginCoreCallback` が NULL 参照 SIGSEGV で落ちるか、未初期化スタブ辞書を掴む）。また一時的に `allocateRenderResources()` したまま `deallocateRenderResources()` で戻さずに `AVAudioEngine.connect` へ渡し、96kHz 等のバス形式変更で `-10865`（`kAudioUnitErr_PropertyNotWritable`）例外を起こすこと（`PluginNode.withInitializedExternalAU` で未割当の間だけ一時割当→処理→解放する）。
 
 ## Status log
 
@@ -136,3 +137,4 @@ Bus:     inputMixer → [Bus FX… → faderMixer] ─(fader, pan)→ outputMixe
 - 2026-12-14: Step 2 制御核実装（`XTouchMCU` `BUSES` 0x43 デコード・LED 投影、`XTouchController` `Tracks ⇄ Buses` 1-tap 切替・タッチ保護、`InstrumentRack.activeStrip`、`KnobControllableStrip` と `FaceKnobMapping.nodeID` による Track/Bus スタック横断マクロノブ、Draft/Default UUID 再マッピング、`RotoService` / Keystage OLED / KDL / `PluginPageDefaults` 対応）。Main Window 画面側の Mixer / Inspector UI は `creo-ui` Principal Layout ベースの「シン・Main Window」エピック（`mem_1ChzXhBNELcyw3j3pKRCM7` / `mem_1ChzXhMaeBDEY7Geg9ZjKD`）へ統合。
 - 2026-12-14: S4 Produce 録音・計測核実装（`MasterAudioRecorder` による RT 非ブロッキング WAV バウンス 24-bit PCM / 32-bit Float、`masterStrip.outputMixer` 単一 tap 多重化、全ストリップ `peakHold` / `clipped` ラッチと一括リセット、Audio FX 挿抜時の非終端ノード二重減衰修正）。
 - 2026-12-26: `0.0 dB` 基準ゲインステージング（INST Trim、フェーダー +6 dB、`v19-inst-trim`）とステレオ・アナログ残光メーター。FX 付き Track / Bus のフェーダー・Pan・Mute が実音に効かなかった不具合を `faderMixer` で修正。
+- 2026-12-30: 外部シェル遅延ロード型 AU（iZotope Ozone 11 等）の起動時 `restore` SIGSEGV（`mem_1CiX5JqV8QVpVunbcAJfBx`）を修正。未割当の外部 AU に対する `fullState` 読み書きを `PluginNode.withInitializedExternalAU`（一時 `allocateRenderResources()` → 処理 → `deallocateRenderResources()`）で保護。

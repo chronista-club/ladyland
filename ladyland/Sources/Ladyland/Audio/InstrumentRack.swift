@@ -10,13 +10,8 @@ import Combine
 import os.lock
 
 enum AudioUnitLoading {
-    static func options(
-        for description: AudioComponentDescription,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        outOfProcessRequired: Bool = Bundle.main.object(forInfoDictionaryKey: "LadylandAUOutOfProcess") as? Bool ?? false
-    ) -> AudioComponentInstantiationOptions {
-        // プロセス内登録の自作音源は hosting service から見えない。
-        let builtIn = [
+    static func isBuiltIn(_ description: AudioComponentDescription) -> Bool {
+        [
             LadySynth.registeredDescription, LadyFM.registeredDescription, LadySampler.registeredDescription,
             LadyMultiSampler.registeredDescription, LadyRed.registeredDescription, LadyTape.registeredDescription,
         ].contains {
@@ -24,7 +19,15 @@ enum AudioUnitLoading {
                 && $0.componentSubType == description.componentSubType
                 && $0.componentManufacturer == description.componentManufacturer
         }
-        return !builtIn && (outOfProcessRequired || environment["LADYLAND_AU_OUT_OF_PROCESS"] == "1")
+    }
+
+    static func options(
+        for description: AudioComponentDescription,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        outOfProcessRequired: Bool = Bundle.main.object(forInfoDictionaryKey: "LadylandAUOutOfProcess") as? Bool ?? false
+    ) -> AudioComponentInstantiationOptions {
+        // プロセス内登録の自作音源は hosting service から見えない。
+        return !isBuiltIn(description) && (outOfProcessRequired || environment["LADYLAND_AU_OUT_OF_PROCESS"] == "1")
             ? .loadOutOfProcess : []
     }
 }
